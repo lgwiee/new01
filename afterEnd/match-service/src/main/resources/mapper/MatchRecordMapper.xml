@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.smartrecruit.match.mapper.MatchRecordMapper">
+
+    <select id="selectByUserId" resultType="com.smartrecruit.match.entity.MatchRecord">
+        SELECT * FROM match_record WHERE user_id = #{userId} ORDER BY created_at DESC
+    </select>
+
+    <select id="selectByResumeId" resultType="com.smartrecruit.match.entity.MatchRecord">
+        SELECT * FROM match_record WHERE resume_id = #{resumeId} ORDER BY created_at DESC
+    </select>
+
+    <select id="selectByUserAndJob" resultType="com.smartrecruit.match.entity.MatchRecord">
+        SELECT * FROM match_record WHERE user_id = #{userId} AND job_id = #{jobId} LIMIT 1
+    </select>
+
+</mapper>

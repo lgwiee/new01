@@ -1,0 +1,42 @@
+<script setup>
+import { onMounted } from 'vue'
+import { useRoute } from 'vue-router'
+import { ElMessage } from 'element-plus'
+import { giteeCallback } from '@/api/user'
+import { setToken } from '@/utils/auth'
+
+const route = useRoute()
+
+onMounted(async () => {
+  const code = route.query.code
+  if (!code) {
+    ElMessage.error('授权失败，未获取到授权码')
+    setTimeout(() => {
+      window.location.href = '/login'
+    }, 2000)
+    return
+  }
+
+  try {
+    const { data } = await giteeCallback(code)
+    setToken(data.token)
+    ElMessage.success('登录成功')
+    setTimeout(() => {
+      window.location.href = '/'
+    }, 500)
+  } catch (error) {
+    ElMessage.error('授权登录失败，请重试')
+    setTimeout(() => {
+      window.location.href = '/login'
+    }, 2000)
+  }
+})
+</script>
+
+<template>
+  <div class="oauth-callback">
+    <div style="text-align: center; padding-top: 100px;">
+      <p>正在处理授权登录...</p>
+    </div>
+  </div>
+</template>

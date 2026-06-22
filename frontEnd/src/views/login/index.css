@@ -1,0 +1,414 @@
+.login-container {
+  min-height: 100vh;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+}
+
+@media (max-width: 1024px) {
+  .login-container {
+    grid-template-columns: 1fr;
+  }
+}
+
+.login-leftPanel {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 48px;
+  overflow: hidden;
+}
+
+@media (max-width: 1024px) {
+  .login-leftPanel {
+    display: none;
+  }
+}
+
+.login-leftTop {
+  position: relative;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 20px;
+  font-weight: 700;
+  color: #ffffff;
+  letter-spacing: 0.5px;
+}
+
+.login-brandMark {
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.12);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  backdrop-filter: blur(8px);
+}
+
+.login-brandName {
+  color: #ffffff;
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: 1px;
+}
+
+.login-charactersArea {
+  position: relative;
+  z-index: 20;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  height: 500px;
+}
+
+.login-decorBlur1 {
+  position: absolute;
+  top: 15%;
+  right: 10%;
+  width: 300px;
+  height: 300px;
+  background: rgba(59, 130, 246, 0.25);
+  border-radius: 50%;
+  filter: blur(80px);
+  pointer-events: none;
+  z-index: 0;
+}
+
+.login-decorBlur2 {
+  position: absolute;
+  bottom: 10%;
+  left: 5%;
+  width: 400px;
+  height: 400px;
+  background: rgba(30, 64, 175, 0.3);
+  border-radius: 50%;
+  filter: blur(100px);
+  pointer-events: none;
+  z-index: 0;
+}
+
+.login-decorGrid {
+  position: absolute;
+  inset: 0;
+  background-image:
+    linear-gradient(rgba(255, 255, 255, 0.03) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255, 255, 255, 0.03) 1px, transparent 1px);
+  background-size: 40px 40px;
+  pointer-events: none;
+  z-index: 1;
+}
+
+.login-rightPanel {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 48px;
+  background:
+    radial-gradient(circle at 20% 0%, rgba(241, 245, 255, 0.9), transparent 35%),
+    radial-gradient(circle at 90% 80%, rgba(221, 255, 246, 0.9), transparent 40%),
+    linear-gradient(160deg, #f8fafc 0%, #eef2ff 52%, #ecfeff 100%);
+}
+
+.login-formWrapper {
+  width: 100%;
+  max-width: 430px;
+  border-radius: 24px;
+  background: rgba(255, 255, 255, 0.86);
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  box-shadow: 0 24px 50px rgba(30, 41, 59, 0.12);
+  backdrop-filter: blur(14px);
+  padding: 36px 32px 30px;
+}
+
+.login-panelTag {
+  margin: 0 0 16px;
+  text-align: center;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  color: #0f766e;
+}
+
+.login-mobileLogo {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font-size: 18px;
+  font-weight: 700;
+  color: #0f172a;
+  margin-bottom: 24px;
+}
+
+@media (max-width: 1024px) {
+  .login-mobileLogo {
+    display: flex;
+  }
+}
+
+.login-mobileLogoIcon {
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  background: linear-gradient(135deg, #dbeafe 0%, #ccfbf1 100%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.login-formHeader {
+  text-align: center;
+  margin-bottom: 28px;
+}
+
+.login-formTitle {
+  font-size: 28px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  color: #0b1220;
+  margin: 0 0 8px 0;
+  line-height: 1.3;
+}
+
+.login-formSubtitle {
+  font-size: 14px;
+  color: #64748b;
+  margin: 0;
+  line-height: 1.6;
+}
+
+.login-form .el-form-item {
+  margin-bottom: 20px;
+}
+
+.login-form .el-input__wrapper {
+  height: 50px;
+  background: rgba(248, 250, 252, 0.95);
+  border: 1px solid #d8dee8;
+  border-radius: 14px;
+  box-shadow: none !important;
+  transition: border-color 0.2s, box-shadow 0.2s, background 0.2s;
+}
+
+.login-form .el-input__wrapper:hover {
+  border-color: #14b8a6;
+  background: #ffffff;
+}
+
+.login-form .el-input__wrapper.is-focus,
+.login-form .el-input__wrapper:focus {
+  border-color: #0f766e !important;
+  box-shadow: 0 0 0 4px rgba(20, 184, 166, 0.15) !important;
+  background: #ffffff;
+}
+
+.login-form .el-input__inner {
+  background: transparent !important;
+  font-size: 14px !important;
+  color: #111827 !important;
+}
+
+.login-form .el-input__inner::placeholder {
+  color: #9aa4b2 !important;
+}
+
+.login-form .el-form-item__error {
+  font-size: 13px !important;
+  margin-top: 4px !important;
+}
+
+.login-fieldLabel {
+  font-size: 13px;
+  font-weight: 600;
+  color: #334155;
+  margin-bottom: 6px;
+  letter-spacing: 0.3px;
+  text-transform: uppercase;
+}
+
+.login-prefixIcon {
+  color: #94a3b8;
+  font-size: 15px;
+}
+
+.login-eyeToggle {
+  color: #64748b;
+  cursor: pointer;
+  font-size: 16px;
+  display: flex;
+  align-items: center;
+  transition: color 0.2s;
+}
+
+.login-eyeToggle:hover {
+  color: #0f766e;
+}
+
+.login-errorBox {
+  padding: 11px 14px;
+  font-size: 13px;
+  color: #b91c1c;
+  background: #fff1f2;
+  border: 1px solid #fecdd3;
+  border-radius: 12px;
+  margin-bottom: 16px;
+}
+
+.login-submitBtn {
+  height: 52px !important;
+  font-size: 15px !important;
+  font-weight: 600 !important;
+  border-radius: 14px !important;
+  background: linear-gradient(135deg, #0f766e 0%, #14b8a6 55%, #22d3ee 100%) !important;
+  border: none !important;
+  letter-spacing: 0.5px;
+  box-shadow: 0 14px 26px rgba(15, 118, 110, 0.24);
+  transition: transform 0.2s, box-shadow 0.2s, opacity 0.2s !important;
+  cursor: pointer;
+  width: 100%;
+}
+
+.login-submitBtn:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 16px 28px rgba(15, 118, 110, 0.32);
+  opacity: 1 !important;
+}
+
+.login-submitBtn:active {
+  transform: translateY(1px);
+  opacity: 0.85 !important;
+}
+
+/* 第三方登录 */
+.login-socialDivider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 22px 0 18px;
+}
+
+.login-socialDividerLine {
+  flex: 1;
+  height: 1px;
+  background: #e2e8f0;
+}
+
+.login-socialDividerText {
+  font-size: 12px;
+  color: #94a3b8;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.login-giteeBtn {
+  width: 100%;
+  height: 48px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  font-size: 14px;
+  font-weight: 600;
+  color: #c2410c;
+  background: #fff7ed;
+  border: 1px solid #fed7aa;
+  border-radius: 14px;
+  cursor: pointer;
+  transition: background 0.2s, border-color 0.2s, box-shadow 0.2s, transform 0.15s;
+}
+
+.login-giteeBtn:hover {
+  background: #ffedd5;
+  border-color: #fdba74;
+  box-shadow: 0 4px 14px rgba(194, 65, 12, 0.12);
+  transform: translateY(-1px);
+}
+
+.login-giteeBtn:active {
+  transform: translateY(1px);
+}
+
+.login-giteeBtn:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+  transform: none;
+}
+
+.login-giteeIcon {
+  flex-shrink: 0;
+}
+
+/* 协议与页脚 */
+.login-agreementRow {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 20px 0 16px;
+  cursor: pointer;
+}
+
+.login-agreementCheck {
+  flex-shrink: 0;
+  margin-top: 2px;
+  width: 15px;
+  height: 15px;
+  accent-color: #0f766e;
+  cursor: pointer;
+}
+
+.login-agreementText {
+  font-size: 12px;
+  color: #64748b;
+  line-height: 1.7;
+}
+
+.login-agreementLink {
+  color: #0f766e;
+  text-decoration: none;
+  font-weight: 500;
+}
+
+.login-agreementLink:hover {
+  text-decoration: underline;
+}
+
+/* 表单切换过渡 */
+.login-formSwitch-enter-active,
+.login-formSwitch-leave-active {
+  transition: all 0.28s ease;
+}
+
+.login-formSwitch-enter-from {
+  opacity: 0;
+  transform: translateX(24px);
+}
+
+.login-formSwitch-leave-to {
+  opacity: 0;
+  transform: translateX(-24px);
+}
+
+/* 登录 / 注册切换 */
+.login-toggleRow {
+  text-align: center;
+  font-size: 13px;
+  color: #64748b;
+  margin: 18px 0 0;
+}
+
+.login-toggleLink {
+  color: #0f766e;
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+  margin-left: 4px;
+}
+
+.login-toggleLink:hover {
+  text-decoration: underline;
+}
