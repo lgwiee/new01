@@ -45,7 +45,7 @@ const isPasswordGuardMode = computed(() => passwordFocused.value)
 const agreed = ref(false)
 
 // Gitee OAuth 配置
-const GITEE_CLIENT_ID = 'your_client_id'
+const GITEE_CLIENT_ID = '57cd8b38945cf90bdf4f7c951560315bbd88e087f0c4419ac77171ea62a08140'
 const GITEE_REDIRECT_URI = encodeURIComponent(window.location.origin + '/oauth/callback')
 
 // 登录表单状态

@@ -5,6 +5,7 @@ import com.smartrecruit.common.utils.JwtUtils;
 import com.smartrecruit.user.dto.LoginRequest;
 import com.smartrecruit.user.dto.RegisterRequest;
 import com.smartrecruit.user.dto.UserInfoResponse;
+import com.smartrecruit.user.service.GiteeOAuthService;
 import com.smartrecruit.user.service.UserService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -22,6 +23,7 @@ import java.util.Map;
 public class UserController {
 
     private final UserService userService;
+    private final GiteeOAuthService giteeOAuthService;
 
     @PostMapping("/login")
     public Result<Map<String, String>> login(@RequestBody LoginRequest request) {
@@ -54,5 +56,14 @@ public class UserController {
     @GetMapping("/list")
     public Result<List<UserInfoResponse>> listAllUsers() {
         return Result.success(userService.listAllUsers());
+    }
+
+    @PostMapping("/oauth/gitee")
+    public Result<Map<String, String>> giteeCallback(@RequestBody Map<String, String> params) {
+        String code = params.get("code");
+        String token = giteeOAuthService.loginByGitee(code);
+        Map<String, String> result = new HashMap<>();
+        result.put("token", token);
+        return Result.success(result);
     }
 }

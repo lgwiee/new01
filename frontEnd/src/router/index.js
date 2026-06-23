@@ -6,9 +6,53 @@ const routes = [
     component: () => import('@/layouts/DefaultLayout.vue'),
     children: [
       {
+        path: '',
+        redirect: '/seeker/home'
+      },
+      {
         path: 'seeker/home',
         name: 'SeekerHome',
         component: () => import('@/views/seeker/Home.vue')
+      },
+      {
+        path: 'seeker/jobs',
+        name: 'JobList',
+        component: () => import('@/views/seeker/JobList.vue')
+      },
+      {
+        path: 'seeker/jobs/:id',
+        name: 'JobDetail',
+        component: () => import('@/views/seeker/JobDetail.vue')
+      },
+      {
+        path: 'seeker/resume',
+        name: 'ResumeManage',
+        component: () => import('@/views/seeker/ResumeUpload.vue')
+      },
+      {
+        path: 'seeker/resume/edit',
+        name: 'ResumeEdit',
+        component: () => import('@/views/seeker/ResumeEdit.vue')
+      },
+      {
+        path: 'seeker/match',
+        name: 'MatchRecommend',
+        component: () => import('@/views/seeker/MatchRecommend.vue')
+      },
+      {
+        path: 'seeker/match/history',
+        name: 'MatchHistory',
+        component: () => import('@/views/seeker/MatchHistory.vue')
+      },
+      {
+        path: 'seeker/match/optimize',
+        name: 'Optimize',
+        component: () => import('@/views/seeker/Optimize.vue')
+      },
+      {
+        path: 'seeker/profile',
+        name: 'Profile',
+        component: () => import('@/views/seeker/Profile.vue')
       },
       {
         path: 'admin/dashboard',

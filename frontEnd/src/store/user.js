@@ -1,4 +1,5 @@
 import { defineStore } from 'pinia'
+import { removeToken } from '@/utils/auth'
 
 export const useUserStore = defineStore('user', {
   state: () => ({
@@ -12,6 +13,15 @@ export const useUserStore = defineStore('user', {
     },
     setUserInfo(info) {
       this.userInfo = info
+    },
+    setRole(role) {
+      this.role = role
+    },
+    logout() {
+      this.token = ''
+      this.userInfo = null
+      this.role = ''
+      removeToken()
     }
   }
 })

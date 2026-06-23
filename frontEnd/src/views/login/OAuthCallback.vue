@@ -1,18 +1,19 @@
 <script setup>
 import { onMounted } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { giteeCallback } from '@/api/user'
 import { setToken } from '@/utils/auth'
 
 const route = useRoute()
+const router = useRouter()
 
 onMounted(async () => {
   const code = route.query.code
   if (!code) {
     ElMessage.error('授权失败，未获取到授权码')
     setTimeout(() => {
-      window.location.href = '/login'
+      router.push({ name: 'Login' })
     }, 2000)
     return
   }
@@ -22,12 +23,12 @@ onMounted(async () => {
     setToken(data.token)
     ElMessage.success('登录成功')
     setTimeout(() => {
-      window.location.href = '/'
+      router.push({ name: 'SeekerHome' })
     }, 500)
   } catch (error) {
     ElMessage.error('授权登录失败，请重试')
     setTimeout(() => {
-      window.location.href = '/login'
+      router.push({ name: 'Login' })
     }, 2000)
   }
 })

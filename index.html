@@ -1,0 +1,671 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>个人空间 - 极简风格</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        html, body {
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background: #ffffff;
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
+            cursor: none;
+        }
+
+        /* WebGL Canvas */
+        #gl-canvas {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            z-index: 1;
+            pointer-events: none;
+        }
+
+        /* 主内容区域 */
+        .main-content {
+            position: relative;
+            z-index: 2;
+            width: 100%;
+            height: 100%;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            pointer-events: none;
+        }
+
+        .hero-section {
+            text-align: center;
+            opacity: 0;
+            transform: translateY(30px);
+            animation: fadeInUp 1s ease-out 0.5s forwards;
+        }
+
+        .hero-title {
+            font-size: 48px;
+            font-weight: 300;
+            color: #1a1a1a;
+            margin-bottom: 20px;
+            letter-spacing: 2px;
+        }
+
+        .hero-subtitle {
+            font-size: 18px;
+            font-weight: 300;
+            color: #666;
+            letter-spacing: 1px;
+        }
+
+        @keyframes fadeInUp {
+            to {
+                opacity: 1;
+                transform: translateY(0);
+            }
+        }
+
+        /* 底部导航 */
+        .bottom-nav {
+            position: fixed;
+            bottom: 40px;
+            left: 50%;
+            transform: translateX(-50%);
+            z-index: 10;
+            background: rgba(255, 255, 255, 0.9);
+            backdrop-filter: blur(20px);
+            -webkit-backdrop-filter: blur(20px);
+            border-radius: 50px;
+            padding: 12px 24px;
+            box-shadow: 0 8px 32px rgba(0, 0, 0, 0.1);
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            pointer-events: auto;
+        }
+
+        .nav-arrow {
+            width: 32px;
+            height: 32px;
+            border-radius: 50%;
+            background: transparent;
+            border: none;
+            cursor: none;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            color: #999;
+            transition: all 0.3s ease;
+            font-size: 16px;
+        }
+
+        .nav-arrow:hover {
+            background: #f5f5f5;
+            color: #333;
+        }
+
+        .nav-items {
+            display: flex;
+            gap: 4px;
+            overflow: hidden;
+            max-width: 500px;
+        }
+
+        .nav-item {
+            padding: 8px 16px;
+            border-radius: 20px;
+            background: transparent;
+            border: none;
+            color: #666;
+            font-size: 14px;
+            cursor: none;
+            white-space: nowrap;
+            transition: all 0.3s ease;
+            font-weight: 400;
+        }
+
+        .nav-item:hover {
+            background: #f0f0f0;
+            color: #333;
+        }
+
+        .nav-item.active {
+            background: #1a1a1a;
+            color: #fff;
+        }
+
+        /* 自定义光标 */
+        .custom-cursor {
+            position: fixed;
+            width: 20px;
+            height: 20px;
+            border: 2px solid #1a1a1a;
+            border-radius: 50%;
+            pointer-events: none;
+            z-index: 9999;
+            transition: transform 0.15s ease-out, width 0.2s ease, height 0.2s ease, border-color 0.2s ease;
+            transform: translate(-50%, -50%);
+            mix-blend-mode: difference;
+        }
+
+        .custom-cursor.hover {
+            width: 40px;
+            height: 40px;
+            border-color: #fff;
+        }
+
+        .cursor-dot {
+            position: fixed;
+            width: 6px;
+            height: 6px;
+            background: #1a1a1a;
+            border-radius: 50%;
+            pointer-events: none;
+            z-index: 9999;
+            transform: translate(-50%, -50%);
+            mix-blend-mode: difference;
+        }
+
+        /* 内容页面 */
+        .content-page {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            opacity: 0;
+            pointer-events: none;
+            transition: opacity 0.5s ease;
+            z-index: 3;
+        }
+
+        .content-page.active {
+            opacity: 1;
+            pointer-events: auto;
+        }
+
+        .content-title {
+            font-size: 36px;
+            font-weight: 300;
+            color: #1a1a1a;
+            margin-bottom: 30px;
+            letter-spacing: 2px;
+        }
+
+        .content-grid {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 30px;
+            max-width: 900px;
+            padding: 0 40px;
+        }
+
+        .content-card {
+            background: #fafafa;
+            border-radius: 16px;
+            padding: 30px;
+            text-align: center;
+            transition: all 0.3s ease;
+            cursor: none;
+        }
+
+        .content-card:hover {
+            transform: translateY(-5px);
+            box-shadow: 0 10px 40px rgba(0, 0, 0, 0.1);
+        }
+
+        .card-icon {
+            font-size: 48px;
+            margin-bottom: 15px;
+        }
+
+        .card-title {
+            font-size: 18px;
+            font-weight: 500;
+            color: #333;
+            margin-bottom: 10px;
+        }
+
+        .card-desc {
+            font-size: 14px;
+            color: #888;
+            line-height: 1.6;
+        }
+
+        /* 响应式 */
+        @media (max-width: 768px) {
+            .hero-title {
+                font-size: 32px;
+            }
+            .hero-subtitle {
+                font-size: 16px;
+            }
+            .content-grid {
+                grid-template-columns: 1fr;
+                gap: 20px;
+            }
+            .nav-items {
+                max-width: 250px;
+            }
+            .bottom-nav {
+                bottom: 20px;
+                padding: 10px 16px;
+            }
+        }
+    </style>
+</head>
+<body>
+    <!-- WebGL Canvas 墨水效果 -->
+    <canvas id="gl-canvas"></canvas>
+
+    <!-- 自定义光标 -->
+    <div class="custom-cursor" id="cursor"></div>
+    <div class="cursor-dot" id="cursor-dot"></div>
+
+    <!-- 主内容 -->
+    <div class="main-content" id="home-page">
+        <div class="hero-section">
+            <h1 class="hero-title">你好呀～</h1>
+            <p class="hero-subtitle">今天需要做什么？</p>
+        </div>
+    </div>
+
+    <!-- 导航站页面 -->
+    <div class="content-page" id="nav-page">
+        <h2 class="content-title">导航站</h2>
+        <div class="content-grid">
+            <div class="content-card">
+                <div class="card-icon">🎨</div>
+                <h3 class="card-title">设计资源</h3>
+                <p class="card-desc">精选设计网站与素材库</p>
+            </div>
+            <div class="content-card">
+                <div class="card-icon">📚</div>
+                <h3 class="card-title">学习教程</h3>
+                <p class="card-desc">从入门到精通的学习路径</p>
+            </div>
+            <div class="content-card">
+                <div class="card-icon">🔧</div>
+                <h3 class="card-title">实用工具</h3>
+                <p class="card-desc">提升效率的在线工具集合</p>
+            </div>
+        </div>
+    </div>
+
+    <!-- 美术资源页面 -->
+    <div class="content-page" id="art-page">
+        <h2 class="content-title">美术资源</h2>
+        <div class="content-grid">
+            <div class="content-card">
+                <div class="card-icon">🖼️</div>
+                <h3 class="card-title">明日方舟</h3>
+                <p class="card-desc">游戏美术资源整理</p>
+            </div>
+            <div class="content-card">
+                <div class="card-icon">🎮</div>
+                <h3 class="card-title">终末地</h3>
+                <p class="card-desc">官方美术素材下载</p>
+            </div>
+            <div class="content-card">
+                <div class="card-icon">✨</div>
+                <h3 class="card-title">个人设计</h3>
+                <p class="card-desc">原创设计作品展示</p>
+            </div>
+        </div>
+    </div>
+
+    <!-- 字体库页面 -->
+    <div class="content-page" id="font-page">
+        <h2 class="content-title">字体库</h2>
+        <div class="content-grid">
+            <div class="content-card">
+                <div class="card-icon">🔤</div>
+                <h3 class="card-title">中文字体</h3>
+                <p class="card-desc">精选免费商用中文字体</p>
+            </div>
+            <div class="content-card">
+                <div class="card-icon">🔡</div>
+                <h3 class="card-title">英文字体</h3>
+                <p class="card-desc">优质英文字体推荐</p>
+            </div>
+            <div class="content-card">
+                <div class="card-icon">🎯</div>
+                <h3 class="card-title">字体搭配</h3>
+                <p class="card-desc">经典字体组合方案</p>
+            </div>
+        </div>
+    </div>
+
+    <!-- 底部导航 -->
+    <nav class="bottom-nav">
+        <button class="nav-arrow" id="prev-btn">‹</button>
+        <div class="nav-items" id="nav-items">
+            <button class="nav-item active" data-page="home">主页</button>
+            <button class="nav-item" data-page="nav">导航站</button>
+            <button class="nav-item" data-page="art">美术资源</button>
+            <button class="nav-item" data-page="font">字体库</button>
+        </div>
+        <button class="nav-arrow" id="next-btn">›</button>
+    </nav>
+
+    <script>
+        // ==================== 自定义光标 ====================
+        const cursor = document.getElementById('cursor');
+        const cursorDot = document.getElementById('cursor-dot');
+        let mouseX = 0, mouseY = 0;
+        let cursorX = 0, cursorY = 0;
+        let dotX = 0, dotY = 0;
+
+        document.addEventListener('mousemove', (e) => {
+            mouseX = e.clientX;
+            mouseY = e.clientY;
+        });
+
+        function animateCursor() {
+            cursorX += (mouseX - cursorX) * 0.15;
+            cursorY += (mouseY - cursorY) * 0.15;
+            cursor.style.left = cursorX + 'px';
+            cursor.style.top = cursorY + 'px';
+
+            dotX += (mouseX - dotX) * 0.3;
+            dotY += (mouseY - dotY) * 0.3;
+            cursorDot.style.left = dotX + 'px';
+            cursorDot.style.top = dotY + 'px';
+
+            requestAnimationFrame(animateCursor);
+        }
+        animateCursor();
+
+        const hoverElements = document.querySelectorAll('button, .content-card');
+        hoverElements.forEach(el => {
+            el.addEventListener('mouseenter', () => cursor.classList.add('hover'));
+            el.addEventListener('mouseleave', () => cursor.classList.remove('hover'));
+        });
+
+        // ==================== 导航交互 ====================
+        const navItems = document.querySelectorAll('.nav-item');
+        const pages = {
+            'home': document.getElementById('home-page'),
+            'nav': document.getElementById('nav-page'),
+            'art': document.getElementById('art-page'),
+            'font': document.getElementById('font-page')
+        };
+
+        let currentPage = 'home';
+
+        navItems.forEach(item => {
+            item.addEventListener('click', () => {
+                const pageName = item.dataset.page;
+                if (pageName === currentPage) return;
+
+                navItems.forEach(nav => nav.classList.remove('active'));
+                item.classList.add('active');
+
+                pages[currentPage].classList.remove('active');
+                pages[pageName].classList.add('active');
+                currentPage = pageName;
+            });
+        });
+
+        const navItemsContainer = document.getElementById('nav-items');
+        const prevBtn = document.getElementById('prev-btn');
+        const nextBtn = document.getElementById('next-btn');
+
+        prevBtn.addEventListener('click', () => {
+            navItemsContainer.scrollBy({ left: -100, behavior: 'smooth' });
+        });
+
+        nextBtn.addEventListener('click', () => {
+            navItemsContainer.scrollBy({ left: 100, behavior: 'smooth' });
+        });
+
+        // ==================== WebGL 墨水效果 ====================
+        const canvas = document.getElementById('gl-canvas');
+        const gl = canvas.getContext('webgl') || canvas.getContext('experimental-webgl');
+
+        if (gl) {
+            function resizeCanvas() {
+                canvas.width = window.innerWidth * window.devicePixelRatio;
+                canvas.height = window.innerHeight * window.devicePixelRatio;
+                gl.viewport(0, 0, canvas.width, canvas.height);
+            }
+            resizeCanvas();
+            window.addEventListener('resize', resizeCanvas);
+
+            const vertexShaderSource = `
+                attribute vec2 a_position;
+                void main() {
+                    gl_Position = vec4(a_position, 0.0, 1.0);
+                }
+            `;
+
+            const fragmentShaderSource = `
+                precision highp float;
+                uniform vec2 u_resolution;
+                uniform vec2 u_mouse;
+                uniform float u_time;
+                uniform float u_mouseSpeed;
+
+                float noise(vec2 p) {
+                    return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453);
+                }
+
+                float smoothNoise(vec2 p) {
+                    vec2 i = floor(p);
+                    vec2 f = fract(p);
+                    f = f * f * (3.0 - 2.0 * f);
+                    float a = noise(i);
+                    float b = noise(i + vec2(1.0, 0.0));
+                    float c = noise(i + vec2(0.0, 1.0));
+                    float d = noise(i + vec2(1.0, 1.0));
+                    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+                }
+
+                float fbm(vec2 p) {
+                    float value = 0.0;
+                    float amplitude = 0.5;
+                    float frequency = 1.0;
+                    for (int i = 0; i < 5; i++) {
+                        value += amplitude * smoothNoise(p * frequency);
+                        amplitude *= 0.5;
+                        frequency *= 2.0;
+                    }
+                    return value;
+                }
+
+                void main() {
+                    vec2 uv = gl_FragCoord.xy / u_resolution;
+                    vec2 mouseUV = u_mouse / u_resolution;
+                    mouseUV.y = 1.0 - mouseUV.y;
+
+                    float dist = length(uv - mouseUV);
+                    float inkRadius = 0.15 + u_mouseSpeed * 0.05;
+                    float ink = smoothstep(inkRadius, 0.0, dist);
+
+                    vec2 noiseUV = uv * 8.0 + u_time * 0.02;
+                    float noiseVal = fbm(noiseUV);
+
+                    float inkEdge = ink * (0.7 + 0.3 * noiseVal);
+                    inkEdge = smoothstep(0.3, 0.7, inkEdge);
+
+                    vec3 inkColor = vec3(0.1, 0.1, 0.12);
+
+                    float bgNoise = fbm(uv * 3.0 + u_time * 0.01) * 0.03;
+                    vec3 bgColor = vec3(1.0) - bgNoise;
+
+                    vec3 finalColor = mix(bgColor, inkColor, inkEdge * 0.15);
+
+                    float trail = 0.0;
+                    for (int i = 0; i < 3; i++) {
+                        float offset = float(i) * 0.05;
+                        float trailDist = length(uv - mouseUV + vec2(sin(u_time * 0.5 + offset) * 0.02, cos(u_time * 0.3 + offset) * 0.02));
+                        float trailInk = smoothstep(0.1 + offset * 0.5, 0.0, trailDist);
+                        trail += trailInk * (0.3 - offset);
+                    }
+
+                    finalColor = mix(finalColor, inkColor, trail * 0.1);
+                    gl_FragColor = vec4(finalColor, 1.0);
+                }
+            `;
+
+            function createShader(gl, type, source) {
+                const shader = gl.createShader(type);
+                gl.shaderSource(shader, source);
+                gl.compileShader(shader);
+                if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+                    console.error('着色器编译错误:', gl.getShaderInfoLog(shader));
+                    return null;
+                }
+                return shader;
+            }
+
+            function createProgram(gl, vertexShader, fragmentShader) {
+                const program = gl.createProgram();
+                gl.attachShader(program, vertexShader);
+                gl.attachShader(program, fragmentShader);
+                gl.linkProgram(program);
+                if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+                    console.error('程序链接错误:', gl.getProgramInfoLog(program));
+                    return null;
+                }
+                return program;
+            }
+
+            const vertexShader = createShader(gl, gl.VERTEX_SHADER, vertexShaderSource);
+            const fragmentShader = createShader(gl, gl.FRAGMENT_SHADER, fragmentShaderSource);
+            const program = createProgram(gl, vertexShader, fragmentShader);
+
+            const positionLocation = gl.getAttribLocation(program, 'a_position');
+            const resolutionLocation = gl.getUniformLocation(program, 'u_resolution');
+            const mouseLocation = gl.getUniformLocation(program, 'u_mouse');
+            const timeLocation = gl.getUniformLocation(program, 'u_time');
+            const mouseSpeedLocation = gl.getUniformLocation(program, 'u_mouseSpeed');
+
+            const positionBuffer = gl.createBuffer();
+            gl.bindBuffer(gl.ARRAY_BUFFER, positionBuffer);
+            gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([
+                -1, -1, 1, -1, -1, 1,
+                -1, 1, 1, -1, 1, 1
+            ]), gl.STATIC_DRAW);
+
+            let mousePosX = window.innerWidth / 2;
+            let mousePosY = window.innerHeight / 2;
+            let lastMouseX = mousePosX;
+            let lastMouseY = mousePosY;
+            let mouseSpeed = 0;
+
+            document.addEventListener('mousemove', (e) => {
+                mousePosX = e.clientX * window.devicePixelRatio;
+                mousePosY = e.clientY * window.devicePixelRatio;
+            });
+
+            let startTime = Date.now();
+
+            function render() {
+                const time = (Date.now() - startTime) / 1000;
+
+                const dx = mousePosX - lastMouseX;
+                const dy = mousePosY - lastMouseY;
+                const speed = Math.sqrt(dx * dx + dy * dy);
+                mouseSpeed += (speed - mouseSpeed) * 0.1;
+                lastMouseX = mousePosX;
+                lastMouseY = mousePosY;
+
+                gl.clearColor(1, 1, 1, 1);
+                gl.clear(gl.COLOR_BUFFER_BIT);
+
+                gl.useProgram(program);
+
+                gl.enableVertexAttribArray(positionLocation);
+                gl.bindBuffer(gl.ARRAY_BUFFER, positionBuffer);
+                gl.vertexAttribPointer(positionLocation, 2, gl.FLOAT, false, 0, 0);
+
+                gl.uniform2f(resolutionLocation, canvas.width, canvas.height);
+                gl.uniform2f(mouseLocation, mousePosX, mousePosY);
+                gl.uniform1f(timeLocation, time);
+                gl.uniform1f(mouseSpeedLocation, mouseSpeed / 100);
+
+                gl.drawArrays(gl.TRIANGLES, 0, 6);
+
+                requestAnimationFrame(render);
+            }
+
+            render();
+        } else {
+            const ctx = canvas.getContext('2d');
+            canvas.width = window.innerWidth;
+            canvas.height = window.innerHeight;
+
+            let mouseX = window.innerWidth / 2;
+            let mouseY = window.innerHeight / 2;
+            const inkDrops = [];
+
+            document.addEventListener('mousemove', (e) => {
+                mouseX = e.clientX;
+                mouseY = e.clientY;
+                if (Math.random() > 0.7) {
+                    inkDrops.push({
+                        x: mouseX + (Math.random() - 0.5) * 20,
+                        y: mouseY + (Math.random() - 0.5) * 20,
+                        radius: Math.random() * 30 + 10,
+                        alpha: 0.1,
+                        growth: 0.5 + Math.random() * 0.5
+                    });
+                }
+            });
+
+            function animate() {
+                ctx.fillStyle = 'rgba(255, 255, 255, 0.02)';
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+                for (let i = inkDrops.length - 1; i >= 0; i--) {
+                    const drop = inkDrops[i];
+                    drop.radius += drop.growth;
+                    drop.alpha -= 0.002;
+
+                    if (drop.alpha <= 0) {
+                        inkDrops.splice(i, 1);
+                        continue;
+                    }
+
+                    ctx.beginPath();
+                    ctx.arc(drop.x, drop.y, drop.radius, 0, Math.PI * 2);
+                    ctx.fillStyle = `rgba(20, 20, 25, ${drop.alpha})`;
+                    ctx.fill();
+                }
+
+                const gradient = ctx.createRadialGradient(mouseX, mouseY, 0, mouseX, mouseY, 80);
+                gradient.addColorStop(0, 'rgba(20, 20, 25, 0.15)');
+                gradient.addColorStop(0.5, 'rgba(20, 20, 25, 0.05)');
+                gradient.addColorStop(1, 'rgba(20, 20, 25, 0)');
+
+                ctx.beginPath();
+                ctx.arc(mouseX, mouseY, 80, 0, Math.PI * 2);
+                ctx.fillStyle = gradient;
+                ctx.fill();
+
+                requestAnimationFrame(animate);
+            }
+
+            animate();
+
+            window.addEventListener('resize', () => {
+                canvas.width = window.innerWidth;
+                canvas.height = window.innerHeight;
+            });
+        }
+    </script>
+</body>
+</html>
