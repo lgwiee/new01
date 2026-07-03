@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { ElDropdown, ElDropdownMenu, ElDropdownItem, ElAvatar, ElIcon } from 'element-plus'
 import {
@@ -11,11 +11,16 @@ import {
 } from '@element-plus/icons-vue'
 import { useUserStore } from '@/store/user'
 import { storeToRefs } from 'pinia'
+import { getToken } from '@/utils/auth'
 
 const router = useRouter()
 const route = useRoute()
 const userStore = useUserStore()
 const { userInfo } = storeToRefs(userStore)
+
+const isAdmin = computed(() => userInfo.value?.role === 1)
+
+const isLoggedIn = computed(() => !!getToken())
 
 const isScrolled = ref(false)
 
@@ -26,6 +31,12 @@ const handleScroll = () => {
 if (typeof window !== 'undefined') {
   window.addEventListener('scroll', handleScroll)
 }
+
+onMounted(() => {
+  if (getToken() && !userInfo.value) {
+    userStore.fetchUserInfo()
+  }
+})
 
 const navLinks = [
   { path: '/seeker/home', label: '首页' },
@@ -45,6 +56,9 @@ const handleCommand = async (command) => {
       break
     case 'resume':
       router.push('/seeker/resume')
+      break
+    case 'admin':
+      router.push('/admin/dashboard')
       break
     case 'logout':
       userStore.logout()
@@ -87,31 +101,43 @@ const getInitials = (name) => {
 
       <!-- User Menu -->
       <div class="navbar__user">
-        <el-dropdown trigger="click" @command="handleCommand">
-          <button class="navbar__userBtn">
-            <el-avatar :size="32" class="navbar__avatar">
-              {{ getInitials(userInfo?.name || userInfo?.username || 'U') }}
-            </el-avatar>
-            <span class="navbar__username">{{ userInfo?.name || userInfo?.username || '用户' }}</span>
-            <el-icon class="navbar__arrow"><ArrowDown /></el-icon>
-          </button>
-          <template #dropdown>
-            <el-dropdown-menu>
-              <el-dropdown-item command="profile">
-                <el-icon><User /></el-icon>
-                个人中心
-              </el-dropdown-item>
-              <el-dropdown-item command="resume">
-                <el-icon><Document /></el-icon>
-                我的简历
-              </el-dropdown-item>
-              <el-dropdown-item command="logout" divided>
-                <el-icon><SwitchButton /></el-icon>
-                退出登录
-              </el-dropdown-item>
-            </el-dropdown-menu>
-          </template>
-        </el-dropdown>
+        <!-- 已登录：显示头像下拉 -->
+        <template v-if="isLoggedIn">
+          <el-dropdown trigger="click" @command="handleCommand">
+            <button class="navbar__userBtn">
+              <el-avatar :size="32" class="navbar__avatar">
+                {{ getInitials(userInfo?.name || userInfo?.username || 'U') }}
+              </el-avatar>
+              <span class="navbar__username">{{ userInfo?.name || userInfo?.username || '用户' }}</span>
+              <el-icon class="navbar__arrow"><ArrowDown /></el-icon>
+            </button>
+            <template #dropdown>
+              <el-dropdown-menu>
+                <el-dropdown-item command="profile">
+                  <el-icon><User /></el-icon>
+                  个人中心
+                </el-dropdown-item>
+                <el-dropdown-item command="resume">
+                  <el-icon><Document /></el-icon>
+                  我的简历
+                </el-dropdown-item>
+                <el-dropdown-item v-if="isAdmin" command="admin" divided>
+                  <el-icon><Setting /></el-icon>
+                  进入后台
+                </el-dropdown-item>
+                <el-dropdown-item command="logout" divided>
+                  <el-icon><SwitchButton /></el-icon>
+                  退出登录
+                </el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
+        </template>
+
+        <!-- 未登录：显示登录/注册按钮 -->
+        <template v-else>
+          <router-link to="/login" class="navbar__authBtn">登录 / 注册</router-link>
+        </template>
       </div>
     </div>
   </header>
@@ -230,6 +256,32 @@ const getInitials = (name) => {
 .navbar__arrow {
   font-size: 12px;
   color: #78716c;
+}
+
+.navbar__authBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 8px 20px;
+  font-size: 14px;
+  font-weight: 600;
+  color: #ffffff;
+  background: #f97316;
+  border-radius: 9999px;
+  text-decoration: none;
+  transition: all 0.2s ease;
+  letter-spacing: 0.01em;
+}
+
+.navbar__authBtn:hover {
+  background: #ea580c;
+  transform: translateY(-1px);
+  box-shadow: 0 4px 12px rgba(249, 115, 22, 0.35);
+}
+
+.navbar__authBtn:active {
+  transform: translateY(0);
+  box-shadow: none;
 }
 
 :deep(.el-dropdown-menu__item) {

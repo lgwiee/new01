@@ -4,9 +4,11 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { giteeCallback } from '@/api/user'
 import { setToken } from '@/utils/auth'
+import { useUserStore } from '@/store/user'
 
 const route = useRoute()
 const router = useRouter()
+const userStore = useUserStore()
 
 onMounted(async () => {
   const code = route.query.code
@@ -21,6 +23,7 @@ onMounted(async () => {
   try {
     const { data } = await giteeCallback(code)
     setToken(data.token)
+    userStore.fetchUserInfo()
     ElMessage.success('登录成功')
     setTimeout(() => {
       router.push({ name: 'SeekerHome' })

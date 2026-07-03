@@ -1,49 +1,89 @@
 <script setup>
-import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
-import gsap from 'gsap'
-import { ScrollTrigger } from 'gsap/ScrollTrigger'
-import { mockJobs, filterOptions } from '@/mock/jobs'
+import { ref, computed, onMounted } from 'vue'
+import { useRoute } from 'vue-router'
+import { getJobList, getFilterOptions, getJobDetail } from '@/api/job'
 import {
+  Search,
   Location,
   Money,
   Briefcase,
-  OfficeBuilding,
   Clock,
-  User,
-  ArrowRight
+  ArrowRight,
+  Loading
 } from '@element-plus/icons-vue'
 
-gsap.registerPlugin(ScrollTrigger)
-
 const route = useRoute()
-const router = useRouter()
+
+// 数据状态
+const jobs = ref([])
+const loading = ref(false)
+const total = ref(0)
+const currentPage = ref(1)
+const pageSize = ref(10)
+
+// 详情弹窗
+const showDetail = ref(false)
+const selectedJob = ref(null)
+const detailLoading = ref(false)
 
 // 筛选状态
 const activeFilters = ref({
-  location: '',
-  salary: '',
-  type: '',
-  industry: ''
+  city: '',
+  experience: '',
+  education: ''
 })
 const searchKeyword = ref('')
+const filterInput = ref({ city: '', experience: '', education: '' })
 
-// 筛选后的职位
-const filteredJobs = computed(() => {
-  return mockJobs.filter(job => {
-    if (activeFilters.value.location && job.location !== activeFilters.value.location) return false
-    if (activeFilters.value.type && job.type !== activeFilters.value.type) return false
-    if (activeFilters.value.industry && job.industry !== activeFilters.value.industry) return false
-    if (searchKeyword.value) {
-      const kw = searchKeyword.value.toLowerCase()
-      const match = job.title.toLowerCase().includes(kw) ||
-        job.company.toLowerCase().includes(kw) ||
-        job.tags.some(t => t.toLowerCase().includes(kw))
-      if (!match) return false
-    }
-    return true
-  })
+// 筛选选项（从接口获取）
+const filterOptions = ref({
+  city: [],
+  experience: [],
+  education: []
 })
+
+// 获取筛选选项
+async function fetchFilterOptions() {
+  try {
+    const res = await getFilterOptions()
+    filterOptions.value = res.data || { city: [], experience: [], education: [] }
+  } catch (e) {
+    console.error('获取筛选选项失败', e)
+  }
+}
+
+// 自定义筛选输入
+function applyCustomFilter(key) {
+  const val = filterInput.value[key]?.trim()
+  if (val) {
+    activeFilters.value[key] = val
+    filterInput.value[key] = ''
+    currentPage.value = 1
+    fetchJobs()
+  }
+}
+
+// 获取职位列表
+async function fetchJobs() {
+  loading.value = true
+  try {
+    const res = await getJobList({
+      page: currentPage.value,
+      size: pageSize.value,
+      keyword: searchKeyword.value || undefined,
+      city: activeFilters.value.city || undefined,
+      experience: activeFilters.value.experience || undefined,
+      education: activeFilters.value.education || undefined
+    })
+    jobs.value = res.data.records || []
+    total.value = res.data.total || 0
+  } catch (e) {
+    console.error('获取职位列表失败', e)
+    jobs.value = []
+  } finally {
+    loading.value = false
+  }
+}
 
 // 激活的筛选器数量
 const activeFilterCount = computed(() => {
@@ -52,74 +92,81 @@ const activeFilterCount = computed(() => {
 
 function setFilter(key, value) {
   activeFilters.value[key] = activeFilters.value[key] === value ? '' : value
+  currentPage.value = 1
+  fetchJobs()
 }
 
 function clearAll() {
-  activeFilters.value = { location: '', salary: '', type: '', industry: '' }
+  activeFilters.value = { city: '', experience: '', education: '' }
   searchKeyword.value = ''
+  currentPage.value = 1
+  fetchJobs()
 }
 
-function goDetail(id) {
-  router.push(`/seeker/jobs/${id}`)
+function handleSearch() {
+  currentPage.value = 1
+  fetchJobs()
 }
 
-// GSAP 动效
-let ctx = null
-const listRef = ref(null)
+function handlePageChange(page) {
+  currentPage.value = page
+  fetchJobs()
+  window.scrollTo({ top: 0, behavior: 'smooth' })
+}
 
-function initAnimation() {
-  if (!listRef.value) return
-  const prefersReduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches
-  if (prefersReduced) return
+async function openDetail(id) {
+  showDetail.value = true
+  detailLoading.value = true
+  selectedJob.value = null
+  document.body.style.overflow = 'hidden'
+  try {
+    const res = await getJobDetail(id)
+    selectedJob.value = res.data
+  } catch (e) {
+    console.error('获取职位详情失败', e)
+    showDetail.value = false
+  } finally {
+    detailLoading.value = false
+  }
+}
 
-  ctx = gsap.context(() => {
-    const cards = listRef.value.querySelectorAll('.job-card')
-    gsap.fromTo(
-      cards,
-      { opacity: 0, y: 28 },
-      {
-        opacity: 1,
-        y: 0,
-        duration: 0.55,
-        ease: 'power3.out',
-        stagger: 0.07,
-        scrollTrigger: {
-          trigger: listRef.value,
-          start: 'top 90%',
-          once: true
-        }
-      }
-    )
-  }, listRef.value)
+function closeDetail() {
+  showDetail.value = false
+  selectedJob.value = null
+  document.body.style.overflow = ''
+}
+
+// 计算距离发布天数
+function daysAgo(dateStr) {
+  if (!dateStr) return ''
+  const pub = new Date(dateStr)
+  const now = new Date()
+  const diff = Math.floor((now - pub) / (1000 * 60 * 60 * 24))
+  if (diff <= 0) return '今天发布'
+  if (diff === 1) return '1天前发布'
+  return `${diff}天前发布`
+}
+
+// 公司名取前两字做logo
+function companyLogo(name) {
+  if (!name) return '??'
+  return name.slice(0, 2)
+}
+
+// 公司配色 - 基于公司名
+function companyColor(name) {
+  if (!name) return '#6366f1'
+  const colors = ['#f97316', '#6366f1', '#07c160', '#1677ff', '#e1251b', '#00b8ff', '#ff2442', '#fe2c55']
+  let hash = 0
+  for (let i = 0; i < name.length; i++) hash = name.charCodeAt(i) + ((hash << 5) - hash)
+  return colors[Math.abs(hash) % colors.length]
 }
 
 onMounted(() => {
   if (route.query.q) searchKeyword.value = route.query.q
-  initAnimation()
+  fetchFilterOptions()
+  fetchJobs()
 })
-
-onUnmounted(() => {
-  ctx?.revert()
-})
-
-watch(filteredJobs, () => {
-  if (ctx) {
-    ctx.revert()
-    ctx = null
-  }
-  setTimeout(initAnimation, 50)
-})
-
-// 公司配色
-const companyColors = {
-  '字节跳动': '#fe2c55',
-  '美团': '#07c160',
-  '蚂蚁集团': '#1677ff',
-  '小红书': '#ff2442',
-  '阿里云': '#00b8ff',
-  '拼多多': '#e1251b',
-  '腾讯': '#07c160'
-}
 </script>
 
 <template>
@@ -146,9 +193,14 @@ const companyColors = {
               size="large"
               class="search-input"
               clearable
+              @keyup.enter="handleSearch"
+              @clear="handleSearch"
             >
               <template #prefix>
-                <el-icon><Location /></el-icon>
+                <el-icon><Search /></el-icon>
+              </template>
+              <template #append>
+                <el-button type="primary" @click="handleSearch">搜索</el-button>
               </template>
             </el-input>
           </div>
@@ -158,36 +210,54 @@ const companyColors = {
             <span class="filter-label">筛选：</span>
 
             <div class="filter-group">
-              <span class="filter-group__title">地点</span>
+              <span class="filter-group__title">城市</span>
               <button
-                v-for="loc in filterOptions.location"
+                v-for="loc in filterOptions.city"
                 :key="loc"
                 class="filter-tag"
-                :class="{ 'filter-tag--active': activeFilters.location === loc }"
-                @click="setFilter('location', loc)"
+                :class="{ 'filter-tag--active': activeFilters.city === loc }"
+                @click="setFilter('city', loc)"
               >{{ loc }}</button>
+              <input
+                v-model="filterInput.city"
+                class="filter-input"
+                placeholder="自定义..."
+                @keyup.enter="applyCustomFilter('city')"
+              />
             </div>
 
             <div class="filter-group">
-              <span class="filter-group__title">类型</span>
+              <span class="filter-group__title">经验</span>
               <button
-                v-for="t in filterOptions.type"
-                :key="t"
+                v-for="exp in filterOptions.experience"
+                :key="exp"
                 class="filter-tag"
-                :class="{ 'filter-tag--active': activeFilters.type === t }"
-                @click="setFilter('type', t)"
-              >{{ t }}</button>
+                :class="{ 'filter-tag--active': activeFilters.experience === exp }"
+                @click="setFilter('experience', exp)"
+              >{{ exp }}</button>
+              <input
+                v-model="filterInput.experience"
+                class="filter-input"
+                placeholder="自定义..."
+                @keyup.enter="applyCustomFilter('experience')"
+              />
             </div>
 
             <div class="filter-group">
-              <span class="filter-group__title">行业</span>
+              <span class="filter-group__title">学历</span>
               <button
-                v-for="ind in filterOptions.industry"
-                :key="ind"
+                v-for="edu in filterOptions.education"
+                :key="edu"
                 class="filter-tag"
-                :class="{ 'filter-tag--active': activeFilters.industry === ind }"
-                @click="setFilter('industry', ind)"
-              >{{ ind }}</button>
+                :class="{ 'filter-tag--active': activeFilters.education === edu }"
+                @click="setFilter('education', edu)"
+              >{{ edu }}</button>
+              <input
+                v-model="filterInput.education"
+                class="filter-input"
+                placeholder="自定义..."
+                @keyup.enter="applyCustomFilter('education')"
+              />
             </div>
 
             <button
@@ -198,10 +268,8 @@ const companyColors = {
           </div>
         </div>
 
-        <!-- Result Count -->
-        <div class="result-meta">
-          <span class="result-count">共 <strong>{{ filteredJobs.length }}</strong> 个职位</span>
-          <span v-if="activeFilterCount > 0" class="filter-badge">{{ activeFilterCount }} 个筛选</span>
+        <div v-if="activeFilterCount > 0" class="result-meta">
+          <span class="filter-badge">{{ activeFilterCount }} 个筛选</span>
         </div>
       </div>
     </section>
@@ -209,27 +277,30 @@ const companyColors = {
     <!-- Job List -->
     <section class="job-list-section">
       <div class="container">
-        <div ref="listRef" class="job-grid">
+        <!-- Loading -->
+        <div v-if="loading" class="loading-state">
+          <el-icon class="loading-icon" :size="32"><Loading /></el-icon>
+          <p>加载中...</p>
+        </div>
+
+        <!-- Job Grid -->
+        <div v-else class="job-grid">
           <article
-            v-for="job in filteredJobs"
+            v-for="job in jobs"
             :key="job.id"
             class="job-card"
-            @click="goDetail(job.id)"
+            @click="openDetail(job.id)"
           >
             <!-- Card Header -->
             <div class="job-card__header">
               <div
                 class="job-card__logo"
-                :style="{ background: companyColors[job.company] || '#6366f1' }"
-              >{{ job.logo }}</div>
+                :style="{ background: companyColor(job.companyName) }"
+              >{{ companyLogo(job.companyName) }}</div>
               <div class="job-card__meta">
                 <div class="job-card__posted">
                   <el-icon><Clock /></el-icon>
-                  {{ job.postedDays }}天前发布
-                </div>
-                <div class="job-card__applicants">
-                  <el-icon><User /></el-icon>
-                  {{ job.applicants }} 人投递
+                  {{ daysAgo(job.publishedAt) }}
                 </div>
               </div>
             </div>
@@ -237,29 +308,29 @@ const companyColors = {
             <!-- Card Body -->
             <div class="job-card__body">
               <h3 class="job-card__title">{{ job.title }}</h3>
-              <div class="job-card__company">{{ job.company }}</div>
+              <div class="job-card__company">{{ job.companyName }}</div>
               <div class="job-card__salary">
                 <el-icon><Money /></el-icon>
-                {{ job.salary }}
+                {{ job.salaryRange }}
               </div>
             </div>
 
             <!-- Card Tags -->
             <div class="job-card__tags">
               <span class="job-tag job-tag--location">
-                <el-icon><Location /></el-icon>{{ job.location }}
+                <el-icon><Location /></el-icon>{{ job.city }}
               </span>
-              <span class="job-tag job-tag--type">
-                <el-icon><Briefcase /></el-icon>{{ job.type }}
+              <span v-if="job.experienceRequired" class="job-tag job-tag--type">
+                <el-icon><Briefcase /></el-icon>{{ job.experienceRequired }}
               </span>
-              <span class="job-tag job-tag--industry">{{ job.industry }}</span>
+              <span v-if="job.educationRequired" class="job-tag job-tag--industry">{{ job.educationRequired }}</span>
             </div>
 
             <!-- Card Footer -->
             <div class="job-card__footer">
               <div class="job-card__skillTags">
                 <span
-                  v-for="tag in job.tags.slice(0, 3)"
+                  v-for="tag in (job.skills || []).slice(0, 4)"
                   :key="tag"
                   class="skill-tag"
                 >{{ tag }}</span>
@@ -271,8 +342,20 @@ const companyColors = {
           </article>
         </div>
 
+        <!-- Pagination -->
+        <div v-if="total > pageSize" class="pagination-wrap">
+          <el-pagination
+            v-model:current-page="currentPage"
+            :page-size="pageSize"
+            :total="total"
+            layout="prev, pager, next"
+            background
+            @current-change="handlePageChange"
+          />
+        </div>
+
         <!-- Empty State -->
-        <div v-if="filteredJobs.length === 0" class="empty-state">
+        <div v-if="!loading && jobs.length === 0" class="empty-state">
           <div class="empty-state__icon">
             <svg width="64" height="64" viewBox="0 0 64 64" fill="none">
               <circle cx="32" cy="32" r="30" stroke="#e7e5e4" stroke-width="2"/>
@@ -285,10 +368,79 @@ const companyColors = {
         </div>
       </div>
     </section>
+
+    <!-- Job Detail Modal -->
+    <Teleport to="body">
+      <Transition name="detail-fade">
+        <div v-if="showDetail" class="detail-overlay" @click.self="closeDetail">
+          <div class="detail-panel">
+            <button class="detail-close" @click="closeDetail">
+              <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
+                <path d="M15 5L5 15M5 5l10 10" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+              </svg>
+            </button>
+
+            <div v-if="detailLoading" class="detail-loading">
+              <el-icon class="loading-icon" :size="28"><Loading /></el-icon>
+              <p>加载中...</p>
+            </div>
+
+            <template v-if="selectedJob && !detailLoading">
+              <div class="detail-header">
+                <div
+                  class="detail-company-logo"
+                  :style="{ background: companyColor(selectedJob.companyName) }"
+                >{{ companyLogo(selectedJob.companyName) }}</div>
+                <div class="detail-header-info">
+                  <h2 class="detail-title">{{ selectedJob.title }}</h2>
+                  <div class="detail-company-name">{{ selectedJob.companyName }}</div>
+                </div>
+              </div>
+
+              <div class="detail-body">
+                <section class="detail-section">
+                  <div class="detail-info-row">
+                    <span class="detail-salary">
+                      <el-icon><Money /></el-icon> {{ selectedJob.salaryRange }}
+                    </span>
+                    <span class="detail-info-item">
+                      <el-icon><Location /></el-icon> {{ selectedJob.city }}
+                    </span>
+                    <span v-if="selectedJob.experienceRequired" class="detail-info-item">
+                      <el-icon><Briefcase /></el-icon> {{ selectedJob.experienceRequired }}
+                    </span>
+                  </div>
+                  <div v-if="selectedJob.educationRequired" class="detail-info-row">
+                    <span class="detail-info-item detail-edu">{{ selectedJob.educationRequired }}</span>
+                  </div>
+                </section>
+
+                <section v-if="selectedJob.skills && selectedJob.skills.length" class="detail-section">
+                  <h4 class="detail-section__title">技能要求</h4>
+                  <div class="detail-skills">
+                    <span v-for="skill in selectedJob.skills" :key="skill" class="detail-skill-chip">{{ skill }}</span>
+                  </div>
+                </section>
+
+                <section v-if="selectedJob.description" class="detail-section">
+                  <h4 class="detail-section__title">职位描述</h4>
+                  <div class="detail-desc" v-html="selectedJob.description.replace(/\n/g, '<br>')"></div>
+                </section>
+
+                <section v-if="selectedJob.welfare" class="detail-section">
+                  <h4 class="detail-section__title">福利待遇</h4>
+                  <p class="detail-welfare">{{ selectedJob.welfare }}</p>
+                </section>
+              </div>
+            </template>
+          </div>
+        </div>
+      </Transition>
+    </Teleport>
   </div>
 </template>
 
-<style scoped>
+<style scoped lang="scss">
 @import '@/assets/styles/variables.scss';
 
 .job-list-page {
@@ -349,7 +501,7 @@ const companyColors = {
 }
 
 .search-wrap {
-  max-width: 400px;
+  max-width: 480px;
 }
 
 .search-input {
@@ -432,6 +584,30 @@ const companyColors = {
   color: #ffffff;
 }
 
+.filter-input {
+  width: 80px;
+  padding: 4px 8px;
+  border-radius: 9999px;
+  border: 1px dashed #d6d3d1;
+  background: transparent;
+  font-size: 12px;
+  color: #57534e;
+  outline: none;
+  transition: all 0.18s ease;
+  font-family: inherit;
+  line-height: 1.4;
+}
+
+.filter-input::placeholder {
+  color: #d6d3d1;
+}
+
+.filter-input:focus {
+  border-style: solid;
+  border-color: #f97316;
+  width: 100px;
+}
+
 .clear-btn {
   padding: 5px 14px;
   border-radius: 9999px;
@@ -458,16 +634,6 @@ const companyColors = {
   padding: 12px 0;
 }
 
-.result-count {
-  font-size: 14px;
-  color: #78716c;
-}
-
-.result-count strong {
-  color: #18181b;
-  font-weight: 600;
-}
-
 .filter-badge {
   padding: 2px 10px;
   border-radius: 9999px;
@@ -481,6 +647,22 @@ const companyColors = {
 .job-list-section {
   padding: 16px 0 80px;
   background: #fafaf9;
+}
+
+/* Loading */
+.loading-state {
+  text-align: center;
+  padding: 80px 0;
+  color: #a8a29e;
+}
+
+.loading-icon {
+  animation: spin 0.8s linear infinite;
+}
+
+@keyframes spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
 }
 
 .job-grid {
@@ -556,8 +738,7 @@ const companyColors = {
   gap: 4px;
 }
 
-.job-card__posted,
-.job-card__applicants {
+.job-card__posted {
   display: flex;
   align-items: center;
   gap: 4px;
@@ -677,6 +858,17 @@ const companyColors = {
   transform: translateX(2px);
 }
 
+/* Pagination */
+.pagination-wrap {
+  display: flex;
+  justify-content: center;
+  padding: 32px 0 16px;
+}
+
+:deep(.el-pagination.is-background .el-pager li:not(.is-disabled).is-active) {
+  background-color: #f97316;
+}
+
 /* Empty State */
 .empty-state {
   text-align: center;
@@ -723,6 +915,225 @@ const companyColors = {
   background: #ea580c;
 }
 
+/* ========== Detail Modal ========== */
+.detail-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  background: rgba(0, 0, 0, 0.35);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+
+.detail-panel {
+  background: #ffffff;
+  border: 1px solid #e7e5e4;
+  border-radius: 20px;
+  width: 100%;
+  max-width: 720px;
+  max-height: calc(100vh - 80px);
+  overflow-y: auto;
+  position: relative;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.14);
+}
+
+.detail-close {
+  position: absolute;
+  top: 16px;
+  right: 16px;
+  width: 36px;
+  height: 36px;
+  border-radius: 8px;
+  border: 1px solid #e7e5e4;
+  background: #ffffff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  color: #78716c;
+  transition: all 0.18s ease;
+  z-index: 1;
+}
+
+.detail-close:hover {
+  background: #fafaf9;
+  border-color: #d6d3d1;
+  color: #292524;
+}
+
+.detail-loading {
+  text-align: center;
+  padding: 80px 0;
+  color: #a8a29e;
+}
+
+.detail-loading .loading-icon {
+  animation: spin 0.8s linear infinite;
+}
+
+.detail-header {
+  padding: 28px 28px 0;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.detail-company-logo {
+  width: 52px;
+  height: 52px;
+  border-radius: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: white;
+  font-weight: 700;
+  font-size: 16px;
+  flex-shrink: 0;
+}
+
+.detail-header-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.detail-title {
+  font-size: 1.375rem;
+  font-weight: 700;
+  color: #18181b;
+  letter-spacing: -0.02em;
+  margin: 0;
+  line-height: 1.3;
+}
+
+.detail-company-name {
+  font-size: 14px;
+  color: #78716c;
+  font-weight: 500;
+  margin-top: 4px;
+}
+
+.detail-body {
+  padding: 20px 28px 32px;
+}
+
+.detail-section {
+  margin-bottom: 24px;
+}
+
+.detail-section:last-child {
+  margin-bottom: 0;
+}
+
+.detail-section__title {
+  font-size: 13px;
+  font-weight: 600;
+  color: #78716c;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  margin: 0 0 12px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid #f5f5f4;
+}
+
+.detail-info-row {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+
+.detail-info-row:last-child {
+  margin-bottom: 0;
+}
+
+.detail-salary {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 18px;
+  font-weight: 700;
+  color: #f97316;
+}
+
+.detail-info-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  border-radius: 6px;
+  font-size: 13px;
+  background: #fafaf9;
+  color: #57534e;
+  font-weight: 500;
+}
+
+.detail-edu {
+  background: #faf5ff;
+  color: #9333ea;
+}
+
+.detail-skills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.detail-skill-chip {
+  padding: 5px 14px;
+  border-radius: 6px;
+  background: #fff7ed;
+  border: 1px solid #fed7aa;
+  font-size: 13px;
+  color: #c2410c;
+  font-weight: 500;
+}
+
+.detail-desc {
+  font-size: 14px;
+  color: #44403c;
+  line-height: 1.7;
+}
+
+.detail-welfare {
+  font-size: 14px;
+  color: #44403c;
+  line-height: 1.6;
+  margin: 0;
+}
+
+/* Transition */
+.detail-fade-enter-active,
+.detail-fade-leave-active {
+  transition: opacity 0.25s ease;
+}
+
+.detail-fade-enter-active .detail-panel,
+.detail-fade-leave-active .detail-panel {
+  transition: transform 0.25s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.25s ease;
+}
+
+.detail-fade-enter-from {
+  opacity: 0;
+}
+
+.detail-fade-enter-from .detail-panel {
+  transform: scale(0.95) translateY(8px);
+  opacity: 0;
+}
+
+.detail-fade-leave-to {
+  opacity: 0;
+}
+
+.detail-fade-leave-to .detail-panel {
+  transform: scale(0.95) translateY(8px);
+  opacity: 0;
+}
+
 /* Responsive */
 @media (max-width: 768px) {
   .page-header {
@@ -753,6 +1164,23 @@ const companyColors = {
 
   .job-grid {
     grid-template-columns: 1fr;
+  }
+
+  .detail-overlay {
+    padding: 16px;
+  }
+
+  .detail-panel {
+    max-height: calc(100vh - 32px);
+    border-radius: 16px;
+  }
+
+  .detail-header {
+    padding: 24px 20px 0;
+  }
+
+  .detail-body {
+    padding: 16px 20px 24px;
   }
 }
 </style>

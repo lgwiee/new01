@@ -1,27 +1,139 @@
 <script setup>
 import { ref, computed, onMounted, onUnmounted, nextTick } from 'vue'
+import { useRouter } from 'vue-router'
 import gsap from 'gsap'
 import { ScrollTrigger } from 'gsap/ScrollTrigger'
-import { mockMatches, mockMatchStats } from '@/mock/matches'
 import { Location, Money, TrendCharts, RefreshRight } from '@element-plus/icons-vue'
+import { useUserStore } from '@/store/user'
+import { getResumeList } from '@/api/resume'
+import { getRecommend } from '@/api/match'
 
 gsap.registerPlugin(ScrollTrigger)
 
+const router = useRouter()
+const userStore = useUserStore()
+
+const loading = ref(false)
+const noResume = ref(false)
+const matches = ref([])
+const errorMsg = ref('')
 const listRef = ref(null)
-const statsRef = ref(null)
 const ctx = ref(null)
 
+const dimensionLabels = {
+  skillScore: '技能匹配',
+  salaryScore: '薪资匹配',
+  cityScore: '城市匹配',
+  experienceScore: '经验匹配',
+  educationScore: '学历匹配',
+  titleScore: '标题匹配'
+}
+
+const dimensionMax = {
+  skillScore: 50,
+  salaryScore: 15,
+  cityScore: 10,
+  experienceScore: 10,
+  educationScore: 10,
+  titleScore: 5
+}
+
+// 统计
+const stats = ref({ totalMatches: 0, avgScore: 0 })
+
+// 按分数降序
 const sortedMatches = computed(() =>
-  [...mockMatches].sort((a, b) => b.matchScore - a.matchScore)
+  [...matches.value].sort((a, b) => b.matchScore - a.matchScore)
 )
 
-const stats = ref({
-  totalMatches: 0,
-  avgScore: 0,
-  updatedAt: ''
-})
+function buildReasons(dimensions) {
+  if (!dimensions) return []
+  return Object.entries(dimensions)
+    .filter(([, score]) => score > 0)
+    .sort((a, b) => b[1] - a[1])
+    .map(([key, score]) => ({
+      label: dimensionLabels[key] || key,
+      score: Math.round(score * 10) / 10,
+      max: dimensionMax[key] || 10
+    }))
+}
 
-// SVG ring 颜色
+// -- 数据加载 --
+async function loadRecommend() {
+  loading.value = true
+  errorMsg.value = ''
+  noResume.value = false
+
+  try {
+    // 1. 确保用户信息已加载
+    await userStore.fetchUserInfo()
+    const userId = userStore.userInfo?.id
+    if (!userId) {
+      errorMsg.value = '请先登录'
+      loading.value = false
+      return
+    }
+
+    // 2. 获取用户最新简历
+
+    const resResume = await getResumeList()
+    const resumes = resResume?.data
+    if (!resumes || resumes.length === 0) {
+      noResume.value = true
+      loading.value = false
+      return
+    }
+    // 取最新一份
+
+    const latestResume = resumes[0]
+    if (latestResume.parseStatus !== 1) {
+      errorMsg.value = '简历解析尚未完成，请稍后再试'
+      loading.value = false
+      return
+    }
+
+    // 3. 调用推荐接口
+    
+    const resMatch = await getRecommend(userId, latestResume.id)
+    const rawMatches = resMatch?.data || []
+
+    // 4. 转换为页面格式
+    matches.value = rawMatches.map(m => ({
+      jobId: m.jobId,
+      resumeId: latestResume.id,
+      title: m.title,
+      matchScore: m.matchScore,
+      company: {
+        name: m.companyName,
+        logo: (m.companyName || '?').charAt(0),
+        color: '#f97316'
+      },
+      location: m.city || '',
+      salary: m.salaryRange || '',
+      welfare: m.welfare || '',
+      skills: m.skills || [],
+      reasons: buildReasons(m.scoreDetail ? JSON.parse(m.scoreDetail).dimensions : null)
+    }))
+
+    // 统计
+    const total = matches.value.length
+    const avg = total > 0
+      ? Math.round(matches.value.reduce((s, m) => s + m.matchScore, 0) / total)
+      : 0
+    stats.value = { totalMatches: total, avgScore: avg }
+
+    // 动画
+    nextTick(initAnimation)
+    nextTick(animateRings)
+  } catch (e) {
+    console.error('加载推荐失败:', e)
+    errorMsg.value = '加载失败，请检查网络后重试'
+  } finally {
+    loading.value = false
+  }
+}
+
+// -- 动画 --
 function getScoreColor(score) {
   if (score >= 85) return '#f97316'
   if (score >= 70) return '#f59e0b'
@@ -43,53 +155,30 @@ function getScoreBg(score) {
   return '#f8fafc'
 }
 
-// SVG dash offset
 function dashOffset(radius, percent) {
   const circumference = 2 * Math.PI * radius
   return circumference - (percent / 100) * circumference
 }
 
-// 数字动画
-function animateStats() {
-  const prefersReduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches
-  if (prefersReduced) {
-    stats.value = { ...mockMatchStats }
-    return
-  }
-  const obj = { total: 0, avg: 0 }
-  gsap.to(obj, {
-    total: mockMatchStats.totalMatches,
-    avg: mockMatchStats.avgScore,
-    duration: 1.8,
-    ease: 'power2.out',
-    onUpdate() {
-      stats.value.totalMatches = Math.round(obj.total)
-      stats.value.avgScore = Math.round(obj.avg)
-    },
-    onComplete() {
-      stats.value = { ...mockMatchStats }
-    }
-  })
-}
-
-// 圆环动画
-const ringRefs = ref([])
-const ringProgresses = ref(mockMatches.map(() => 0))
+const ringProgresses = ref([])
 const ringAnimated = ref(false)
+
+function resetRings() {
+  ringProgresses.value = matches.value.map(() => 0)
+  ringAnimated.value = false
+}
 
 function animateRings() {
   const prefersReduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches
-
   if (prefersReduced) {
-    ringProgresses.value = mockMatches.map(m => m.matchScore)
+    ringProgresses.value = matches.value.map(m => m.matchScore)
     ringAnimated.value = true
     return
   }
-
-  if (ringAnimated.value) return
+  if (ringAnimated.value || matches.value.length === 0) return
   ringAnimated.value = true
 
-  mockMatches.forEach((match, i) => {
+  matches.value.forEach((match, i) => {
     const start = { val: 0 }
     gsap.to(start, {
       val: match.matchScore,
@@ -108,7 +197,6 @@ function initAnimation() {
   const prefersReduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches
 
   ctx.value = gsap.context(() => {
-    // 卡片 stagger
     const cards = listRef.value.querySelectorAll('.match-card')
     gsap.fromTo(
       cards,
@@ -122,17 +210,21 @@ function initAnimation() {
         scrollTrigger: {
           trigger: listRef.value,
           start: 'top 85%',
-          once: true,
-          onEnter: animateRings
+          once: true
         }
       }
     )
   }, listRef.value)
 }
 
+// 跳转匹配详情
+function goJobDetail(jobId, resumeId) {
+  router.push(`/seeker/match/${resumeId}/${jobId}`)
+}
+
 onMounted(() => {
-  animateStats()
-  nextTick(initAnimation)
+  resetRings()
+  loadRecommend()
 })
 
 onUnmounted(() => {
@@ -155,135 +247,176 @@ onUnmounted(() => {
       </div>
     </section>
 
-    <!-- Stats Bar -->
-    <section class="stats-section">
-      <div class="container">
-        <div ref="statsRef" class="stats-bar">
-          <div class="stat-item">
-            <div class="stat-value">{{ stats.totalMatches }}</div>
-            <div class="stat-label">为你匹配</div>
-          </div>
-          <div class="stat-divider" />
-          <div class="stat-item">
-            <div class="stat-value">{{ stats.avgScore }}%</div>
-            <div class="stat-label">平均匹配度</div>
-          </div>
-          <div class="stat-divider" />
-          <div class="stat-item">
-            <div class="stat-value stat-value--accent">Top 3</div>
-            <div class="stat-label">推荐优先查看</div>
-          </div>
-          <div class="stat-right">
-            <div class="stat-updated">
-              <el-icon><RefreshRight /></el-icon>
-              {{ mockMatchStats.updatedAt }}
-            </div>
-          </div>
-        </div>
+    <!-- Loading -->
+    <section v-if="loading" class="match-section">
+      <div class="container" style="text-align:center;padding:48px 0;color:#a8a29e;">
+        正在为你智能匹配...
       </div>
     </section>
 
-    <!-- Match Cards -->
-    <section class="match-section">
-      <div class="container">
-        <div ref="listRef" class="match-list">
-          <article
-            v-for="(match, index) in sortedMatches"
-            :key="match.id"
-            class="match-card"
-          >
-            <!-- Ring -->
-            <div class="match-ring-wrap">
-              <svg class="match-ring" viewBox="0 0 100 100" width="100" height="100">
-                <!-- Track -->
-                <circle
-                  cx="50" cy="50" r="40"
-                  fill="none"
-                  stroke="#f5f5f4"
-                  stroke-width="8"
-                />
-                <!-- Progress -->
-                <circle
-                  cx="50" cy="50" r="40"
-                  fill="none"
-                  :stroke="getScoreColor(match.matchScore)"
-                  stroke-width="8"
-                  stroke-linecap="round"
-                  :stroke-dasharray="2 * Math.PI * 40"
-                  :stroke-dashoffset="dashOffset(40, ringProgresses[index])"
-                  transform="rotate(-90 50 50)"
-                  style="transition: stroke-dashoffset 0.05s linear;"
-                />
-              </svg>
-              <div class="match-ring__inner">
-                <div class="match-ring__scoreRow">
-                  <span
-                    class="match-ring__score"
-                    :style="{ color: getScoreColor(match.matchScore) }"
-                  >{{ ringProgresses[index] }}</span>
-                  <span class="match-ring__pct">%</span>
+    <!-- 无简历 -->
+    <section v-else-if="noResume" class="match-section">
+      <div class="container" style="text-align:center;padding:48px 0;">
+        <p style="color:#78716c;font-size:16px;margin-bottom:16px;">还没有上传简历，无法进行匹配</p>
+        <button class="action-btn" @click="$router.push('/seeker/resume')">去上传简历</button>
+      </div>
+    </section>
+
+    <!-- 错误 -->
+    <section v-else-if="errorMsg" class="match-section">
+      <div class="container" style="text-align:center;padding:48px 0;">
+        <p style="color:#ef4444;font-size:16px;">{{ errorMsg }}</p>
+        <button class="action-btn" style="margin-top:16px;" @click="loadRecommend">重试</button>
+      </div>
+    </section>
+
+    <!-- 无匹配结果 -->
+    <section v-else-if="matches.length === 0" class="match-section">
+      <div class="container" style="text-align:center;padding:48px 0;color:#a8a29e;">
+        暂无在招岗位数据
+      </div>
+    </section>
+
+    <template v-else>
+      <!-- Stats Bar -->
+      <section class="stats-section">
+        <div class="container">
+          <div class="stats-bar">
+            <div class="stat-item">
+              <div class="stat-value">{{ stats.totalMatches }}</div>
+              <div class="stat-label">为你匹配</div>
+            </div>
+            <div class="stat-divider" />
+            <div class="stat-item">
+              <div class="stat-value">{{ stats.avgScore }}%</div>
+              <div class="stat-label">平均匹配度</div>
+            </div>
+            <div class="stat-divider" />
+            <div class="stat-item">
+              <div class="stat-value stat-value--accent">Top 3</div>
+              <div class="stat-label">推荐优先查看</div>
+            </div>
+            <div class="stat-right">
+              <button class="refresh-btn" @click="loadRecommend">
+                <el-icon><RefreshRight /></el-icon>
+                刷新
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Match Cards -->
+      <section class="match-section">
+        <div class="container">
+          <div ref="listRef" class="match-list">
+            <article
+              v-for="(match, index) in sortedMatches"
+              :key="match.jobId"
+              class="match-card"
+            >
+              <!-- Ring -->
+              <div class="match-ring-wrap">
+                <svg class="match-ring" viewBox="0 0 100 100" width="100" height="100">
+                  <circle
+                    cx="50" cy="50" r="40"
+                    fill="none"
+                    stroke="#f5f5f4"
+                    stroke-width="8"
+                  />
+                  <circle
+                    cx="50" cy="50" r="40"
+                    fill="none"
+                    :stroke="getScoreColor(match.matchScore)"
+                    stroke-width="8"
+                    stroke-linecap="round"
+                    :stroke-dasharray="2 * Math.PI * 40"
+                    :stroke-dashoffset="dashOffset(40, ringProgresses[index] || 0)"
+                    transform="rotate(-90 50 50)"
+                    style="transition: stroke-dashoffset 0.05s linear;"
+                  />
+                </svg>
+                <div class="match-ring__inner">
+                  <div class="match-ring__scoreRow">
+                    <span
+                      class="match-ring__score"
+                      :style="{ color: getScoreColor(match.matchScore) }"
+                    >{{ ringProgresses[index] || 0 }}</span>
+                    <span class="match-ring__pct">%</span>
+                  </div>
                 </div>
               </div>
-            </div>
 
-            <!-- Info -->
-            <div class="match-info">
-              <div class="match-info__top">
-                <div class="match-rank" v-if="index < 3">TOP {{ index + 1 }}</div>
-                <div
-                  class="match-badge"
-                  :style="{
-                    background: getScoreBg(match.matchScore),
-                    color: getScoreColor(match.matchScore)
-                  }"
-                >{{ getScoreLabel(match.matchScore) }}</div>
+              <!-- Info -->
+              <div class="match-info">
+                <div class="match-info__top">
+                  <div class="match-rank" v-if="index < 3">TOP {{ index + 1 }}</div>
+                  <div
+                    class="match-badge"
+                    :style="{
+                      background: getScoreBg(match.matchScore),
+                      color: getScoreColor(match.matchScore)
+                    }"
+                  >{{ getScoreLabel(match.matchScore) }}</div>
+                </div>
+
+                <h3 class="match-title">{{ match.title }}</h3>
+
+                <div class="match-company">
+                  <span
+                    class="company-logo"
+                    :style="{ background: match.company.color }"
+                  >{{ match.company.logo }}</span>
+                  <span class="company-name">{{ match.company.name }}</span>
+                </div>
+
+                <div class="match-meta">
+                  <span class="match-meta__item">
+                    <el-icon><Location /></el-icon>
+                    {{ match.location }}
+                  </span>
+                  <span class="match-meta__item">
+                    <el-icon><Money /></el-icon>
+                    {{ match.salary }}
+                  </span>
+                </div>
               </div>
 
-              <h3 class="match-title">{{ match.title }}</h3>
-
-              <div class="match-company">
-                <span
-                  class="company-logo"
-                  :style="{ background: match.company.color }"
-                >{{ match.company.logo }}</span>
-                <span class="company-name">{{ match.company.name }}</span>
+              <!-- Reasons (维度评分) -->
+              <div class="match-reasons">
+                <div class="reasons-title">匹配维度</div>
+                <ul class="reasons-list">
+                  <li
+                    v-for="reason in match.reasons"
+                    :key="reason.label"
+                    class="reason-item"
+                  >
+                    <div class="reason-header">
+                      <span class="reason-label">{{ reason.label }}</span>
+                      <span class="reason-score">{{ reason.score }}<span class="reason-max">/{{ reason.max }}</span></span>
+                    </div>
+                    <div class="reason-bar-wrap">
+                      <div
+                        class="reason-bar"
+                        :style="{
+                          width: (reason.score / reason.max * 100) + '%',
+                          background: getScoreColor(reason.score / reason.max * 100)
+                        }"
+                      />
+                    </div>
+                  </li>
+                </ul>
               </div>
 
-              <div class="match-meta">
-                <span class="match-meta__item">
-                  <el-icon><Location /></el-icon>
-                  {{ match.location }}
-                </span>
-                <span class="match-meta__item">
-                  <el-icon><Money /></el-icon>
-                  {{ match.salary }}
-                </span>
+              <!-- Action -->
+              <div class="match-action">
+                <button class="action-btn" @click="goJobDetail(match.jobId, match.resumeId)">查看详情</button>
               </div>
-            </div>
-
-            <!-- Reasons -->
-            <div class="match-reasons">
-              <div class="reasons-title">匹配原因</div>
-              <ul class="reasons-list">
-                <li
-                  v-for="reason in match.reasons"
-                  :key="reason"
-                  class="reason-item"
-                >
-                  <span class="reason-dot" :style="{ background: getScoreColor(match.matchScore) }" />
-                  {{ reason }}
-                </li>
-              </ul>
-            </div>
-
-            <!-- Action -->
-            <div class="match-action">
-              <button class="action-btn">查看详情</button>
-            </div>
-          </article>
+            </article>
+          </div>
         </div>
-      </div>
-    </section>
+      </section>
+    </template>
   </div>
 </template>
 
@@ -391,12 +524,24 @@ onUnmounted(() => {
   margin-left: auto;
 }
 
-.stat-updated {
+.refresh-btn {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
+  background: none;
+  border: 1px solid #e7e5e4;
+  border-radius: 8px;
+  padding: 6px 14px;
   font-size: 13px;
-  color: #a8a29e;
+  color: #78716c;
+  cursor: pointer;
+  font-family: inherit;
+  transition: all 0.2s;
+}
+
+.refresh-btn:hover {
+  background: #f5f5f4;
+  color: #57534e;
 }
 
 /* Match List */
@@ -420,17 +565,12 @@ onUnmounted(() => {
   gap: 24px;
   align-items: center;
   transition: all 0.25s cubic-bezier(0.16, 1, 0.3, 1);
-  cursor: pointer;
 }
 
 .match-card:hover {
   border-color: #fdba74;
   box-shadow: 0 8px 28px rgba(249,115,22,0.08), 0 2px 8px rgba(0,0,0,0.05);
   transform: translateY(-2px);
-}
-
-.match-card:active {
-  transform: translateY(0) scale(0.995);
 }
 
 /* Ring */
@@ -512,6 +652,11 @@ onUnmounted(() => {
   letter-spacing: -0.01em;
   margin: 0;
   line-height: 1.3;
+  cursor: pointer;
+}
+
+.match-title:hover {
+  color: #f97316;
 }
 
 .match-company {
@@ -575,24 +720,52 @@ onUnmounted(() => {
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 10px;
 }
 
 .reason-item {
   display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  font-size: 13px;
-  color: #57534e;
-  line-height: 1.4;
+  flex-direction: column;
+  gap: 4px;
 }
 
-.reason-dot {
-  width: 6px;
+.reason-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.reason-label {
+  font-size: 13px;
+  color: #57534e;
+  font-weight: 500;
+}
+
+.reason-score {
+  font-size: 13px;
+  font-weight: 600;
+  color: #18181b;
+}
+
+.reason-max {
+  font-size: 11px;
+  font-weight: 400;
+  color: #a8a29e;
+  margin-left: 1px;
+}
+
+.reason-bar-wrap {
+  width: 100%;
   height: 6px;
-  border-radius: 50%;
-  flex-shrink: 0;
-  margin-top: 5px;
+  background: #f5f5f4;
+  border-radius: 3px;
+  overflow: hidden;
+}
+
+.reason-bar {
+  height: 100%;
+  border-radius: 3px;
+  transition: width 0.6s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 /* Action */
