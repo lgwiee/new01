@@ -6,9 +6,11 @@ import { User, Lock, View, Hide } from '@element-plus/icons-vue'
 import AnimatedCharacters from '@/components/common/AnimatedCharacters.vue'
 import { login, register } from '@/api/user'
 import { setToken } from '@/utils/auth'
+import { useUserStore } from '@/store/user'
 import './index.css'
 
 const router = useRouter()
+const userStore = useUserStore()
 
 // 模式切换
 const isRegistering = ref(false)
@@ -45,7 +47,7 @@ const isPasswordGuardMode = computed(() => passwordFocused.value)
 const agreed = ref(false)
 
 // Gitee OAuth 配置
-const GITEE_CLIENT_ID = 'your_client_id'
+const GITEE_CLIENT_ID =  'your-gitee-client-id'
 const GITEE_REDIRECT_URI = encodeURIComponent(window.location.origin + '/oauth/callback')
 
 // 登录表单状态
@@ -137,6 +139,7 @@ const handleLogin = async (formEl) => {
   try {
     const { data } = await login(formState)
     setToken(data.token)
+    userStore.fetchUserInfo()
     ElMessage.success('登录成功')
     setTimeout(() => {
       router.push({ name: 'SeekerHome' })
@@ -171,6 +174,7 @@ const handleRegister = async (formEl) => {
       password: regFormState.password
     })
     setToken(data.token)
+    userStore.fetchUserInfo()
     ElMessage.success('注册成功，已自动登录')
     setTimeout(() => {
       router.push({ name: 'SeekerHome' })
