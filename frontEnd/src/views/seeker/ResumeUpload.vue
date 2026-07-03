@@ -2,17 +2,16 @@
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import gsap from 'gsap'
 import { ScrollTrigger } from 'gsap/ScrollTrigger'
+import { ElMessage } from 'element-plus'
 import { mockResumes, mockResumeStats } from '@/mock/resumes'
+import { uploadResume, getResumeList, deleteResume } from '@/api/resume'
 import {
   Upload,
   Document,
   Clock,
   User,
   Check,
-  EditPen,
   Warning,
-  RefreshRight,
-  Download,
   Delete
 } from '@element-plus/icons-vue'
 
@@ -20,9 +19,136 @@ gsap.registerPlugin(ScrollTrigger)
 
 const listRef = ref(null)
 const ctx = ref(null)
+const uploading = ref(false)
+const loadingList = ref(false)
+const pollTimer = ref(null)
 
-const resumes = ref([...mockResumes])
-const stats = ref({ ...mockResumeStats })
+const resumes = ref([])
+
+// 后端正忙时兜底用 Mock
+const USE_MOCK_FALLBACK = true
+
+// 状态映射：后端 parseStatus -> 前端 status
+function mapParseStatus(parseStatus) {
+  if (parseStatus === 1) return 'parsed'
+  if (parseStatus === 2) return 'pending' // 解析失败，可重试
+  return 'pending' // 0 = 解析中
+}
+
+// 从 education 对象生成展示文本
+function formatEducation(education) {
+  if (!education) return ''
+  const parts = [education.schoolName, education.degree, education.major].filter(Boolean)
+  return parts.join(' · ')
+}
+
+// 从 summary 中简单提取技能关键词
+function extractSkills(summary) {
+  if (!summary) return []
+  const keywords = ['Java', 'Spring', 'Spring Boot', 'MyBatis', 'MySQL', 'Redis',
+    'Vue', 'React', 'TypeScript', 'JavaScript', 'Node.js', 'Docker', 'K8s',
+    'UniApp', 'Python', 'Linux', 'Git', 'MongoDB', 'Nginx', '微服务']
+  return keywords.filter(k => summary.toLowerCase().includes(k.toLowerCase())).slice(0, 5)
+}
+
+// 后端 ResumeVO -> 前端展示格式
+function transformResume(r) {
+  const status = mapParseStatus(r.parseStatus)
+  const createdAt = r.createdAt ? new Date(r.createdAt) : new Date()
+  const daysAgo = Math.max(0, Math.floor((Date.now() - createdAt.getTime()) / (1000 * 60 * 60 * 24)))
+  const filename = r.fileUrl ? r.fileUrl.split('/').pop() : '未知文件'
+
+  return {
+    id: r.id,
+    fileUrl: r.fileUrl,
+    name: filename,
+    displayName: r.fullName || filename,
+    uploadTime: createdAt.toLocaleString('zh-CN'),
+    uploadDaysAgo: daysAgo,
+    status,
+    matchCount: 0,
+    // 原始数据保留，供详情弹窗使用
+    raw: {
+      fullName: r.fullName,
+      email: r.email,
+      phone: r.phone,
+      expectedCity: r.expectedCity,
+      expectedSalary: r.expectedSalary,
+      summary: r.summary,
+      education: r.education,
+      experiences: r.experiences || [],
+      skills: r.skills || []
+    },
+    parseInfo: {
+      skills: r.skills || extractSkills(r.summary),
+      experience: r.summary || '',
+      education: formatEducation(r.education)
+    }
+  }
+}
+
+async function fetchResumes() {
+  loadingList.value = true
+  try {
+    const res = await getResumeList()
+    if (res.code === 200 && Array.isArray(res.data)) {
+      resumes.value = res.data.map(transformResume)
+      return
+    }
+  } catch (e) {
+    console.warn('获取简历列表失败:', e.message)
+  }
+  // 兜底 Mock
+  if (USE_MOCK_FALLBACK && resumes.value.length === 0) {
+    resumes.value = [...mockResumes]
+  }
+  loadingList.value = false
+}
+
+// 开始轮询：检测是否有待解析的简历
+function startPolling() {
+  if (pollTimer.value) return // 已在轮询中
+  pollTimer.value = setInterval(async () => {
+    const hasPending = resumes.value.some(r => r.status === 'pending')
+    if (!hasPending) {
+      stopPolling()
+      return
+    }
+    await fetchResumes()
+  }, 5000)
+}
+
+// 停止轮询
+function stopPolling() {
+  if (pollTimer.value) {
+    clearInterval(pollTimer.value)
+    pollTimer.value = null
+  }
+}
+
+// 详情弹窗
+const showDetail = ref(false)
+const selectedResume = ref(null)
+
+function openDetail(resume) {
+  selectedResume.value = resume
+  showDetail.value = true
+  document.body.style.overflow = 'hidden'
+}
+
+function closeDetail() {
+  showDetail.value = false
+  document.body.style.overflow = ''
+}
+
+// 统计数据实时计算
+const stats = computed(() => {
+  const total = resumes.value.length
+  const parsed = resumes.value.filter(r => r.status === 'parsed').length
+  const pending = resumes.value.filter(r => r.status === 'pending').length
+  const totalMatches = resumes.value.reduce((sum, r) => sum + (r.matchCount || 0), 0)
+  return { total, parsed, pending, totalMatches }
+})
 
 // 状态配置
 const statusConfig = {
@@ -31,12 +157,6 @@ const statusConfig = {
     icon: Check,
     color: '#16a34a',
     bg: '#f0fdf4'
-  },
-  optimized: {
-    label: '已优化',
-    icon: EditPen,
-    color: '#2563eb',
-    bg: '#eff6ff'
   },
   pending: {
     label: '待解析',
@@ -48,7 +168,7 @@ const statusConfig = {
 
 // 按状态分组
 const groupedByStatus = computed(() => {
-  const groups = { optimized: [], parsed: [], pending: [] }
+  const groups = { parsed: [], pending: [] }
   resumes.value.forEach(r => {
     if (groups[r.status]) groups[r.status].push(r)
   })
@@ -66,13 +186,50 @@ function getRelativeTime(daysAgo) {
 }
 
 function handleUpload() {
-  // Mock 上传行为
+  const input = document.createElement('input')
+  input.type = 'file'
+  input.accept = '.pdf,.doc,.docx,.txt'
+  input.onchange = async (e) => {
+    const file = e.target.files[0]
+    if (!file) return
+
+    const maxSize = 50 * 1024 * 1024
+    if (file.size > maxSize) {
+      ElMessage.warning('文件大小不能超过 50MB')
+      return
+    }
+
+    uploading.value = true
+    try {
+      const formData = new FormData()
+      formData.append('file', file)
+      const res = await uploadResume(formData)
+      if (res.code === 200) {
+        ElMessage.success('上传成功，正在解析简历...')
+        await fetchResumes()
+        startPolling()
+      } else {
+        ElMessage.error(res.message || '上传失败')
+      }
+    } catch (e) {
+      ElMessage.error('上传失败：' + (e.response?.data?.message || e.message))
+    } finally {
+      uploading.value = false
+    }
+  }
+  input.click()
 }
 
-function handleDelete(id) {
-  resumes.value = resumes.value.filter(r => r.id !== id)
-  stats.value.total -= 1
-  stats.value[resumes.value.find(r => r.id === id)?.status || 'parsed'] -= 1
+async function handleDelete(id) {
+  const resume = resumes.value.find(r => r.id === id)
+  if (!resume) return
+  try {
+    await deleteResume(id)
+    ElMessage.success('删除成功')
+    await fetchResumes()
+  } catch (e) {
+    ElMessage.error('删除失败：' + (e.response?.data?.message || e.message))
+  }
 }
 
 function initAnimation() {
@@ -102,10 +259,12 @@ function initAnimation() {
 }
 
 onMounted(() => {
+  fetchResumes()
   initAnimation()
 })
 
 onUnmounted(() => {
+  stopPolling()
   ctx.value?.revert()
 })
 </script>
@@ -123,9 +282,9 @@ onUnmounted(() => {
             <h1 class="page-title">简历管理</h1>
             <p class="page-subtitle">统一管理多版本简历，追踪匹配情况</p>
           </div>
-          <button class="upload-btn" @click="handleUpload">
+          <button class="upload-btn" :disabled="uploading" @click="handleUpload">
             <el-icon><Upload /></el-icon>
-            上传简历
+            {{ uploading ? '上传中...' : '上传简历' }}
           </button>
         </div>
       </div>
@@ -139,13 +298,6 @@ onUnmounted(() => {
             <div class="stat-card__num">{{ stats.total }}</div>
             <div class="stat-card__label">简历总数</div>
           </div>
-          <div class="stat-card stat-card--optimized">
-            <div class="stat-card__icon" style="color:#2563eb;background:#eff6ff;">
-              <EditPen />
-            </div>
-            <div class="stat-card__num" style="color:#2563eb;">{{ stats.optimized }}</div>
-            <div class="stat-card__label">已优化</div>
-          </div>
           <div class="stat-card stat-card--parsed">
             <div class="stat-card__icon" style="color:#16a34a;background:#f0fdf4;">
               <Check />
@@ -158,7 +310,7 @@ onUnmounted(() => {
               <Warning />
             </div>
             <div class="stat-card__num" style="color:#d97706;">{{ stats.pending }}</div>
-            <div class="stat-card__label">待解析</div>
+            <div class="stat-card__label">解析中</div>
           </div>
           <div class="stat-card stat-card--matches">
             <div class="stat-card__icon" style="color:#f97316;background:#fff7ed;">
@@ -179,6 +331,7 @@ onUnmounted(() => {
             v-for="resume in resumes"
             :key="resume.id"
             class="resume-card"
+            @click="openDetail(resume)"
           >
             <!-- Status indicator bar -->
             <div
@@ -252,12 +405,6 @@ onUnmounted(() => {
 
               <!-- Right: Actions -->
               <div class="resume-card__actions">
-                <button class="action-icon-btn" title="下载">
-                  <Download />
-                </button>
-                <button class="action-icon-btn action-icon-btn--edit" title="编辑">
-                  <EditPen />
-                </button>
                 <button
                   class="action-icon-btn action-icon-btn--delete"
                   title="删除"
@@ -282,13 +429,127 @@ onUnmounted(() => {
           </div>
           <h3 class="empty-state__title">还没有简历</h3>
           <p class="empty-state__desc">上传第一份简历，开始智能匹配</p>
-          <button class="empty-state__btn" @click="handleUpload">
+          <button class="empty-state__btn" :disabled="uploading" @click="handleUpload">
             <el-icon><Upload /></el-icon>
-            上传简历
+            {{ uploading ? '上传中...' : '上传简历' }}
           </button>
         </div>
       </div>
     </section>
+
+    <!-- Detail Modal -->
+    <Teleport to="body">
+      <Transition name="detail-fade">
+        <div v-if="showDetail" class="detail-overlay" @click.self="closeDetail">
+          <div class="detail-panel">
+            <button class="detail-close" @click="closeDetail">
+              <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
+                <path d="M15 5L5 15M5 5l10 10" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+              </svg>
+            </button>
+
+            <!-- Header -->
+            <div class="detail-header">
+              <div class="detail-name">
+                {{ selectedResume?.raw.fullName || selectedResume?.displayName }}
+              </div>
+              <span
+                class="detail-status"
+                :style="{
+                  background: getStatusCfg(selectedResume?.status).bg,
+                  color: getStatusCfg(selectedResume?.status).color
+                }"
+              >
+                <el-icon>
+                  <component :is="getStatusCfg(selectedResume?.status).icon" />
+                </el-icon>
+                {{ getStatusCfg(selectedResume?.status).label }}
+              </span>
+            </div>
+
+            <div class="detail-body">
+              <!-- Basic Info -->
+              <section class="detail-section">
+                <h4 class="detail-section__title">基本信息</h4>
+                <div class="detail-grid">
+                  <div class="detail-field">
+                    <span class="detail-field__label">邮箱</span>
+                    <span class="detail-field__value">{{ selectedResume?.raw.email || '未填写' }}</span>
+                  </div>
+                  <div class="detail-field">
+                    <span class="detail-field__label">电话</span>
+                    <span class="detail-field__value">{{ selectedResume?.raw.phone || '未填写' }}</span>
+                  </div>
+                  <div class="detail-field">
+                    <span class="detail-field__label">期望城市</span>
+                    <span class="detail-field__value">{{ selectedResume?.raw.expectedCity || '未填写' }}</span>
+                  </div>
+                  <div class="detail-field">
+                    <span class="detail-field__label">期望薪资</span>
+                    <span class="detail-field__value">{{ selectedResume?.raw.expectedSalary || '未填写' }}</span>
+                  </div>
+                </div>
+              </section>
+
+              <!-- Summary -->
+              <section v-if="selectedResume?.raw.summary" class="detail-section">
+                <h4 class="detail-section__title">自我评价</h4>
+                <p class="detail-summary">{{ selectedResume?.raw.summary }}</p>
+              </section>
+
+              <!-- Education -->
+              <section v-if="selectedResume?.raw.education" class="detail-section">
+                <h4 class="detail-section__title">教育背景</h4>
+                <div class="detail-edu-card">
+                  <div class="detail-edu-card__main">
+                    <span class="detail-edu-card__school">{{ selectedResume?.raw.education.schoolName }}</span>
+                    <span class="detail-edu-card__sep">·</span>
+                    <span class="detail-edu-card__major">{{ selectedResume?.raw.education.major }}</span>
+                  </div>
+                  <div class="detail-edu-card__meta">
+                    <span class="detail-edu-meta-tag">{{ selectedResume?.raw.education.degree }}</span>
+                    <span class="detail-edu-card__sep">·</span>
+                    <span>{{ selectedResume?.raw.education.duration }}</span>
+                  </div>
+                  <p v-if="selectedResume?.raw.education.description" class="detail-edu-card__desc">
+                    {{ selectedResume?.raw.education.description }}
+                  </p>
+                </div>
+              </section>
+
+              <!-- Work Experiences -->
+              <section v-if="selectedResume?.raw.experiences?.length" class="detail-section">
+                <h4 class="detail-section__title">工作 / 实践经历</h4>
+                <div
+                  v-for="(exp, idx) in selectedResume?.raw.experiences"
+                  :key="idx"
+                  class="detail-exp-card"
+                >
+                  <div class="detail-exp-card__top">
+                    <span class="detail-exp-card__company">{{ exp.companyName }}</span>
+                    <span class="detail-exp-card__position">{{ exp.position }}</span>
+                  </div>
+                  <div class="detail-exp-card__duration">{{ exp.duration }}</div>
+                  <p class="detail-exp-card__desc">{{ exp.description }}</p>
+                </div>
+              </section>
+
+              <!-- Skills -->
+              <section v-if="selectedResume?.raw.skills?.length" class="detail-section">
+                <h4 class="detail-section__title">技能标签</h4>
+                <div class="detail-skills">
+                  <span
+                    v-for="skill in selectedResume?.raw.skills"
+                    :key="skill"
+                    class="detail-skill-chip"
+                  >{{ skill }}</span>
+                </div>
+              </section>
+            </div>
+          </div>
+        </div>
+      </Transition>
+    </Teleport>
   </div>
 </template>
 
@@ -380,6 +641,12 @@ onUnmounted(() => {
   transform: translateY(0) scale(0.98);
 }
 
+.upload-btn:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+  transform: none;
+}
+
 /* Stats */
 .stats-section {
   padding: 0 0 24px;
@@ -387,7 +654,7 @@ onUnmounted(() => {
 
 .stats-grid {
   display: grid;
-  grid-template-columns: 2fr 1fr 1fr 1fr 1fr;
+  grid-template-columns: 2fr 1fr 1fr 1fr;
   gap: 12px;
 }
 
@@ -631,12 +898,6 @@ onUnmounted(() => {
   color: #57534e;
 }
 
-.action-icon-btn--edit:hover {
-  background: #eff6ff;
-  border-color: #bfdbfe;
-  color: #2563eb;
-}
-
 .action-icon-btn--delete:hover {
   background: #fef2f2;
   border-color: #fca5a5;
@@ -645,6 +906,289 @@ onUnmounted(() => {
 
 .action-icon-btn:active {
   transform: scale(0.92);
+}
+
+/* ========== Detail Modal ========== */
+.detail-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  background: rgba(0, 0, 0, 0.35);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+
+.detail-panel {
+  background: #ffffff;
+  border: 1px solid #e7e5e4;
+  border-radius: 20px;
+  width: 100%;
+  max-width: 680px;
+  max-height: calc(100vh - 80px);
+  overflow-y: auto;
+  position: relative;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.14);
+}
+
+.detail-close {
+  position: absolute;
+  top: 16px;
+  right: 16px;
+  width: 36px;
+  height: 36px;
+  border-radius: 8px;
+  border: 1px solid #e7e5e4;
+  background: #ffffff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  color: #78716c;
+  transition: all 0.18s ease;
+  z-index: 1;
+}
+
+.detail-close:hover {
+  background: #fafaf9;
+  border-color: #d6d3d1;
+  color: #292524;
+}
+
+/* Header */
+.detail-header {
+  padding: 28px 28px 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.detail-name {
+  font-size: 1.375rem;
+  font-weight: 700;
+  color: #18181b;
+  letter-spacing: -0.02em;
+}
+
+.detail-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 12px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+/* Body */
+.detail-body {
+  padding: 20px 28px 32px;
+}
+
+/* Sections */
+.detail-section {
+  margin-bottom: 24px;
+}
+
+.detail-section:last-child {
+  margin-bottom: 0;
+}
+
+.detail-section__title {
+  font-size: 13px;
+  font-weight: 600;
+  color: #78716c;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  margin: 0 0 12px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid #f5f5f4;
+}
+
+/* Grid fields */
+.detail-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+
+.detail-field {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.detail-field__label {
+  font-size: 12px;
+  color: #a8a29e;
+  font-weight: 500;
+}
+
+.detail-field__value {
+  font-size: 14px;
+  color: #292524;
+  font-weight: 500;
+}
+
+/* Summary */
+.detail-summary {
+  font-size: 14px;
+  color: #44403c;
+  line-height: 1.7;
+  margin: 0;
+}
+
+/* Education card */
+.detail-edu-card {
+  background: #fafaf9;
+  border: 1px solid #e7e5e4;
+  border-radius: 12px;
+  padding: 16px;
+}
+
+.detail-edu-card__main {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.detail-edu-card__school {
+  font-size: 14px;
+  font-weight: 600;
+  color: #18181b;
+}
+
+.detail-edu-card__sep {
+  color: #d6d3d1;
+  font-size: 12px;
+}
+
+.detail-edu-card__major {
+  font-size: 14px;
+  color: #57534e;
+}
+
+.detail-edu-card__meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: #78716c;
+  margin-bottom: 8px;
+}
+
+.detail-edu-meta-tag {
+  padding: 1px 8px;
+  border-radius: 4px;
+  background: #f97316;
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.detail-edu-card__desc {
+  font-size: 13px;
+  color: #78716c;
+  line-height: 1.6;
+  margin: 0;
+}
+
+/* Experience card */
+.detail-exp-card {
+  background: #fafaf9;
+  border: 1px solid #e7e5e4;
+  border-radius: 12px;
+  padding: 16px;
+  margin-bottom: 10px;
+}
+
+.detail-exp-card:last-child {
+  margin-bottom: 0;
+}
+
+.detail-exp-card__top {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 4px;
+}
+
+.detail-exp-card__company {
+  font-size: 14px;
+  font-weight: 600;
+  color: #18181b;
+}
+
+.detail-exp-card__position {
+  padding: 1px 8px;
+  border-radius: 4px;
+  background: #fef3c7;
+  color: #92400e;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.detail-exp-card__duration {
+  font-size: 12px;
+  color: #a8a29e;
+  margin-bottom: 8px;
+}
+
+.detail-exp-card__desc {
+  font-size: 13px;
+  color: #57534e;
+  line-height: 1.65;
+  margin: 0;
+}
+
+/* Skills */
+.detail-skills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.detail-skill-chip {
+  padding: 5px 14px;
+  border-radius: 6px;
+  background: #fff7ed;
+  border: 1px solid #fed7aa;
+  font-size: 13px;
+  color: #c2410c;
+  font-weight: 500;
+}
+
+/* Transition */
+.detail-fade-enter-active,
+.detail-fade-leave-active {
+  transition: opacity 0.25s ease;
+}
+
+.detail-fade-enter-active .detail-panel,
+.detail-fade-leave-active .detail-panel {
+  transition: transform 0.25s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.25s ease;
+}
+
+.detail-fade-enter-from {
+  opacity: 0;
+}
+
+.detail-fade-enter-from .detail-panel {
+  transform: scale(0.95) translateY(8px);
+  opacity: 0;
+}
+
+.detail-fade-leave-to {
+  opacity: 0;
+}
+
+.detail-fade-leave-to .detail-panel {
+  transform: scale(0.95) translateY(8px);
+  opacity: 0;
 }
 
 /* Empty State */

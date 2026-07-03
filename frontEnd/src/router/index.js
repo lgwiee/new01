@@ -35,6 +35,11 @@ const routes = [
         component: () => import('@/views/seeker/ResumeEdit.vue')
       },
       {
+        path: 'seeker/match/:resumeId/:jobId',
+        name: 'MatchDetail',
+        component: () => import('@/views/seeker/MatchDetail.vue')
+      },
+      {
         path: 'seeker/match',
         name: 'MatchRecommend',
         component: () => import('@/views/seeker/MatchRecommend.vue')
@@ -55,9 +60,25 @@ const routes = [
         component: () => import('@/views/seeker/Profile.vue')
       },
       {
-        path: 'admin/dashboard',
-        name: 'AdminDashboard',
-        component: () => import('@/views/admin/Dashboard.vue')
+        path: 'admin',
+        component: () => import('@/layouts/AdminLayout.vue'),
+        children: [
+          {
+            path: 'dashboard',
+            name: 'AdminDashboard',
+            component: () => import('@/views/admin/Dashboard.vue')
+          },
+          {
+            path: 'jobs',
+            name: 'AdminJobs',
+            component: () => import('@/views/admin/JobManage.vue')
+          },
+          {
+            path: 'seekers',
+            name: 'AdminSeekers',
+            component: () => import('@/views/admin/SeekerManage.vue')
+          }
+        ]
       }
     ]
   },
