@@ -27,6 +27,10 @@ public class Resume {
     @TableField("parse_status")
     private Integer parseStatus;
 
+    /** 解析失败原因，解析成功时为 null。让前端能区分"文件坏了"和"AI 服务不可用"。 */
+    @TableField("error_message")
+    private String errorMessage;
+
     @TableField("full_name")
     private String fullName;
 

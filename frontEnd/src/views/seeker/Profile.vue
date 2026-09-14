@@ -4,10 +4,21 @@ import { ElMessage } from 'element-plus'
 import {
   User,
   Lock,
-  Edit
+  Edit,
+  MagicStick
 } from '@element-plus/icons-vue'
 import { useUserStore } from '@/store/user'
-import { checkOauthStatus, updateEmail, updateUsername, verifyPassword, changePassword } from '@/api/user'
+import {
+  checkOauthStatus,
+  updateEmail,
+  updateUsername,
+  verifyPassword,
+  changePassword,
+  getAiConfig,
+  saveAiConfig,
+  testAiConfig,
+  getAiQuota
+} from '@/api/user'
 import { storeToRefs } from 'pinia'
 import gsap from 'gsap'
 
@@ -19,7 +30,8 @@ const activeTab = ref('profile')
 const tabs = computed(() => {
   const allTabs = [
     { id: 'profile', label: '基本信息', icon: User },
-    { id: 'security', label: '账号安全', icon: Lock }
+    { id: 'security', label: '账号安全', icon: Lock },
+    { id: 'ai', label: 'AI 设置', icon: MagicStick }
   ]
   return isOauthUser.value ? allTabs.filter(t => t.id !== 'security') : allTabs
 })
@@ -150,6 +162,9 @@ onMounted(async () => {
     console.warn('获取 OAuth 状态失败:', e)
   }
 
+  // AI 配置独立加载：失败也不影响基本信息/账号安全两个 Tab
+  loadAiConfig()
+
   ctx = gsap.context(() => {
     // 页面标题入场
     gsap.from('.profile__header', {
@@ -211,6 +226,127 @@ const handleTabChange = (tabId) => {
 const getInitials = (name) => {
   if (!name) return 'U'
   return name.slice(0, 1).toUpperCase()
+}
+
+// ==================== AI 设置（T16 / P2） ====================
+// 设计口径：每用户一次免费额度（平台内置 Key）；用完必须填自己的 Key。
+// 没填 Key 且免费用尽时，规则匹配照常可用，只是没有 AI 增强文案——所以这里
+// 所有请求都是"失败也不影响页面其余部分"的。
+const aiConfig = ref(null)
+const aiQuota = ref(null)
+const aiLoading = ref(false)
+const aiSaving = ref(false)
+const aiTesting = ref(false)
+const aiTestResult = ref(null)
+const aiForm = ref({
+  provider: 'deepseek',
+  baseUrl: 'https://api.deepseek.com',
+  model: 'deepseek-chat',
+  // 永远不回填明文：后端只给脱敏值，这里留空表示"不修改已保存的 Key"
+  apiKey: ''
+})
+
+const applyAiConfig = (cfg) => {
+  if (!cfg) return
+  aiConfig.value = cfg
+  aiForm.value = {
+    provider: cfg.provider || 'deepseek',
+    baseUrl: cfg.baseUrl || 'https://api.deepseek.com',
+    model: cfg.model || 'deepseek-chat',
+    apiKey: ''
+  }
+}
+
+const loadAiConfig = async () => {
+  aiLoading.value = true
+  try {
+    const res = await getAiConfig()
+    if (res?.code === 200) applyAiConfig(res.data)
+  } catch (e) {
+    console.warn('读取 AI 配置失败（不影响页面其余部分）:', e)
+  } finally {
+    aiLoading.value = false
+  }
+  try {
+    const q = await getAiQuota()
+    if (q?.code === 200) aiQuota.value = q.data
+  } catch (e) {
+    console.warn('读取 AI 额度失败（不影响页面其余部分）:', e)
+  }
+}
+
+const saveAiConfigForm = async () => {
+  aiSaving.value = true
+  try {
+    const res = await saveAiConfig({
+      provider: aiForm.value.provider,
+      baseUrl: aiForm.value.baseUrl,
+      model: aiForm.value.model,
+      // 空字符串 = 保持不变（后端约定）；这也是"只想改模型名"时的正确姿势
+      apiKey: aiForm.value.apiKey
+    })
+    if (res?.code === 200) {
+      applyAiConfig(res.data)
+      ElMessage.success('AI 配置已保存')
+      const q = await getAiQuota()
+      if (q?.code === 200) aiQuota.value = q.data
+    } else {
+      ElMessage.error(res?.message || '保存失败')
+    }
+  } catch (e) {
+    ElMessage.error('保存失败：' + (e.response?.data?.message || e.message))
+  } finally {
+    aiSaving.value = false
+  }
+}
+
+const testAiConnection = async () => {
+  aiTesting.value = true
+  aiTestResult.value = null
+  try {
+    // apiKey 留空时后端会用"已保存的 Key"，或平台内置 Key（如果还有免费额度）
+    const payload = { baseUrl: aiForm.value.baseUrl, model: aiForm.value.model }
+    if (aiForm.value.apiKey) payload.apiKey = aiForm.value.apiKey
+    const res = await testAiConfig(payload)
+    if (res?.code === 200) {
+      aiTestResult.value = res.data
+      if (res.data?.ok) {
+        ElMessage.success(res.data.message || '连接成功')
+      } else {
+        // 失败原因如实展示（401 Key 无效 / 402 余额不足 / 429 限流…）
+        ElMessage.warning(res.data?.message || '连接失败')
+      }
+    } else {
+      aiTestResult.value = { ok: false, message: res?.message || '测试失败' }
+      ElMessage.error(res?.message || '测试失败')
+    }
+  } catch (e) {
+    aiTestResult.value = { ok: false, message: e.response?.data?.message || e.message }
+    ElMessage.error('测试失败：' + (e.response?.data?.message || e.message))
+  } finally {
+    aiTesting.value = false
+  }
+}
+
+const clearAiKey = async () => {
+  try {
+    // null = 清除（后端约定）
+    const res = await saveAiConfig({
+      provider: aiForm.value.provider,
+      baseUrl: aiForm.value.baseUrl,
+      model: aiForm.value.model,
+      apiKey: null
+    })
+    if (res?.code === 200) {
+      applyAiConfig(res.data)
+      aiTestResult.value = null
+      ElMessage.success('已清除保存的 API Key')
+      const q = await getAiQuota()
+      if (q?.code === 200) aiQuota.value = q.data
+    }
+  } catch (e) {
+    ElMessage.error('清除失败：' + (e.response?.data?.message || e.message))
+  }
 }
 </script>
 
@@ -289,6 +425,81 @@ const getInitials = (name) => {
                 </div>
                 <span class="profile__securityAction">修改密码</span>
               </div>
+            </div>
+          </div>
+
+          <!-- AI 设置（T16 / P2） -->
+          <div v-else-if="activeTab === 'ai'" class="tab-content" key="ai">
+            <!-- 额度状态 -->
+            <div class="ai-quota motion-card">
+              <div class="ai-quota__row">
+                <span class="ai-quota__label">AI 增强</span>
+                <span
+                  class="ai-quota__badge"
+                  :class="aiQuota?.canUseAI ? 'ai-quota__badge--ok' : 'ai-quota__badge--off'"
+                >{{ aiQuota?.canUseAI ? '可用' : '不可用' }}</span>
+              </div>
+              <p class="ai-quota__desc">
+                {{ aiQuota?.reason || (aiLoading ? '正在读取额度状态…' : '规则匹配始终可用；AI 文案为可选的增强功能。') }}
+              </p>
+              <div class="ai-quota__meta">
+                <span>免费额度：{{ aiQuota?.freeUsed ? '已用完' : '还剩 1 次' }}</span>
+                <span>今日已用：{{ aiQuota?.usedToday ?? 0 }} 次</span>
+                <span v-if="aiQuota?.apiKeyMasked">我的 Key：{{ aiQuota.apiKeyMasked }}</span>
+                <span v-else>我的 Key：未填写</span>
+              </div>
+              <p v-if="!aiQuota?.platformKeyConfigured" class="ai-quota__warn">
+                服务端未配置平台内置 Key，免费体验通道不可用；填自己的 Key 即可正常使用。
+              </p>
+            </div>
+
+            <!-- 配置表单 -->
+            <div class="profile__infoList ai-form motion-card">
+              <div class="password-form__row">
+                <label>Provider（服务商）</label>
+                <el-input v-model="aiForm.provider" placeholder="deepseek" />
+              </div>
+              <div class="password-form__row">
+                <label>Base URL</label>
+                <el-input v-model="aiForm.baseUrl" placeholder="https://api.deepseek.com" />
+              </div>
+              <div class="password-form__row">
+                <label>Model</label>
+                <el-input v-model="aiForm.model" placeholder="deepseek-chat" />
+              </div>
+              <div class="password-form__row">
+                <label>API Key</label>
+                <el-input
+                  v-model="aiForm.apiKey"
+                  type="password"
+                  show-password
+                  :placeholder="aiConfig?.hasOwnKey ? '已保存（' + (aiConfig.apiKeyMasked || '••••') + '），留空表示不修改' : '粘贴你的 DeepSeek API Key'"
+                />
+                <p class="ai-form__hint">
+                  留空 = 不修改已保存的 Key；Key 在服务端以 AES/GCM 加密存储，页面与日志都不会回显完整值。
+                </p>
+              </div>
+
+              <div class="ai-form__actions">
+                <el-button :loading="aiTesting" @click="testAiConnection">测试连接</el-button>
+                <el-button type="primary" :loading="aiSaving" @click="saveAiConfigForm">保存</el-button>
+                <el-button
+                  v-if="aiConfig?.hasOwnKey"
+                  text
+                  type="danger"
+                  @click="clearAiKey"
+                >清除已保存的 Key</el-button>
+              </div>
+
+              <p
+                v-if="aiTestResult"
+                class="ai-form__result"
+                :class="aiTestResult.ok ? 'ai-form__result--ok' : 'ai-form__result--bad'"
+              >
+                {{ aiTestResult.message }}
+                <span v-if="aiTestResult.httpStatus">（HTTP {{ aiTestResult.httpStatus }}）</span>
+                <span v-if="aiTestResult.latencyMs != null"> · {{ aiTestResult.latencyMs }}ms</span>
+              </p>
             </div>
           </div>
         </transition>
@@ -698,6 +909,114 @@ const getInitials = (name) => {
   font-size: 13px;
   color: #78716c;
   margin: 0;
+}
+
+/* AI 设置（T16 / P2） */
+.ai-quota {
+  background: #ffffff;
+  border: 1px solid #e7e5e4;
+  border-radius: 16px;
+  padding: 18px 20px;
+  margin-bottom: 12px;
+}
+
+.ai-quota__row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.ai-quota__label {
+  font-size: 14px;
+  font-weight: 600;
+  color: #18181b;
+}
+
+.ai-quota__badge {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 4px;
+  border: 1px solid transparent;
+}
+
+.ai-quota__badge--ok {
+  color: #15803d;
+  background: #f0fdf4;
+  border-color: #bbf7d0;
+}
+
+.ai-quota__badge--off {
+  color: #b45309;
+  background: #fffbeb;
+  border-color: #fde68a;
+}
+
+.ai-quota__desc {
+  font-size: 13px;
+  color: #78716c;
+  margin: 8px 0 0;
+  line-height: 1.6;
+}
+
+.ai-quota__meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  margin-top: 10px;
+  font-size: 12px;
+  color: #a8a29e;
+}
+
+.ai-quota__warn {
+  margin: 10px 0 0;
+  font-size: 12px;
+  color: #b45309;
+  background: #fffbeb;
+  border: 1px dashed #fde68a;
+  border-radius: 8px;
+  padding: 8px 10px;
+  line-height: 1.6;
+}
+
+.ai-form {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.ai-form__hint {
+  font-size: 12px;
+  color: #a8a29e;
+  margin: 6px 0 0;
+  line-height: 1.6;
+}
+
+.ai-form__actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ai-form__result {
+  margin: 0;
+  font-size: 13px;
+  border-radius: 8px;
+  padding: 10px 12px;
+  line-height: 1.6;
+}
+
+.ai-form__result--ok {
+  color: #15803d;
+  background: #f0fdf4;
+  border: 1px solid #bbf7d0;
+}
+
+.ai-form__result--bad {
+  color: #b91c1c;
+  background: #fef2f2;
+  border: 1px solid #fecaca;
 }
 
 /* 响应式 */

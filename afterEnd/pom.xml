@@ -30,6 +30,7 @@
         <module>resume-service</module>
         <module>job-service</module>
         <module>match-service</module>
+        <module>admin-service</module>
     </modules>
     <scm>
         <connection/>
@@ -58,6 +59,14 @@
         <dependency>
             <groupId>com.baomidou</groupId>
             <artifactId>mybatis-plus-spring-boot3-starter</artifactId>
+            <version>${mybatis-plus.version}</version>
+        </dependency>
+        <!-- 分页插件：MyBatis-Plus 3.5.9+ 把 PaginationInnerInterceptor 从
+             mybatis-plus-extension 拆到了独立模块，不显式引入会导致
+             分页失效（total 恒为 0、SQL 不追加 LIMIT）。 -->
+        <dependency>
+            <groupId>com.baomidou</groupId>
+            <artifactId>mybatis-plus-jsqlparser</artifactId>
             <version>${mybatis-plus.version}</version>
         </dependency>
 
@@ -146,6 +155,7 @@
                                 <path>
                                     <groupId>org.projectlombok</groupId>
                                     <artifactId>lombok</artifactId>
+                                    <version>${lombok.version}</version>
                                 </path>
                             </annotationProcessorPaths>
                         </configuration>
@@ -161,6 +171,7 @@
                                 <path>
                                     <groupId>org.projectlombok</groupId>
                                     <artifactId>lombok</artifactId>
+                                    <version>${lombok.version}</version>
                                 </path>
                             </annotationProcessorPaths>
                         </configuration>

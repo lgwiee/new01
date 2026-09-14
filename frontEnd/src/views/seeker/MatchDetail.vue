@@ -2,7 +2,16 @@
 import { ref, onMounted, computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Location, Money, ArrowLeft } from '@element-plus/icons-vue'
-import { getRecommendDetail } from '@/api/match'
+import { getRecommendDetail, explainMatch } from '@/api/match'
+import {
+  parseScoreDetail,
+  normalizeDimensions,
+  bandMeta,
+  bandOfScore,
+  IMPORTANCE_META,
+  EVIDENCE_META,
+  MATCH_META
+} from '@/utils/matchScore'
 
 const route = useRoute()
 const router = useRouter()
@@ -14,68 +23,66 @@ const loading = ref(true)
 const errorMsg = ref('')
 const detail = ref(null)
 
-const dimensionLabels = {
-  skillScore: '技能匹配',
-  salaryScore: '薪资匹配',
-  cityScore: '城市匹配',
-  experienceScore: '经验匹配',
-  educationScore: '学历匹配',
-  titleScore: '标题匹配'
-}
-
-const dimensionMax = {
-  skillScore: 50,
-  salaryScore: 15,
-  cityScore: 10,
-  experienceScore: 10,
-  educationScore: 10,
-  titleScore: 5
-}
-
+// 维度说明：新结构 key(skill/city/...) 与旧结构 key(skillScore/...) 都给，保证旧数据也有提示
 const dimensionTips = {
-  skillScore: '你的技能与岗位要求的匹配程度，包含精确匹配和同类技能模糊匹配',
-  salaryScore: '你的期望薪资与岗位薪资范围的重合度',
+  skill: '岗位要求技能的覆盖程度：精确命中，加上 skill_relation 中的相近技能按权重折算的部分分',
+  skillScore: '你的技能与岗位要求的匹配程度（旧版口径）',
+  city: '期望城市与岗位所在城市。岗位存的是"城市+区县"，按前缀/包含命中算同城',
   cityScore: '期望城市与岗位所在地的一致程度',
+  salary: '期望薪资与岗位薪资区间的重叠情况，只看是否冲突，不奖励"越高越好"',
+  salaryScore: '你的期望薪资与岗位薪资范围的重合度',
+  experience: '累计工作年限与岗位经验要求比对',
   experienceScore: '累计工作年限与岗位经验要求的匹配程度',
+  education: '最高学历是否满足岗位要求（按序数比例给部分分）',
   educationScore: '最高学历是否满足岗位要求',
-  titleScore: '岗位标题中的技术词在你的技能中出现的次数'
+  titleScore: '岗位标题中的技术词在你的技能中出现的次数（旧版口径）'
 }
 
-const dimensions = computed(() => {
-  if (!detail.value?.scoreDetail) return []
-  const dims = JSON.parse(detail.value.scoreDetail).dimensions || {}
-  return Object.entries(dimensionLabels)
-    .filter(([key]) => dims[key] !== undefined)
-    .map(([key, label]) => ({
-      key,
-      label,
-      score: Math.round(dims[key] * 10) / 10,
-      max: dimensionMax[key] || 10,
-      percent: Math.round((dims[key] / (dimensionMax[key] || 1)) * 100),
-      tip: dimensionTips[key] || ''
-    }))
-    .sort((a, b) => b.score - a.score)
+/** 兼容解析后的完整明细（新结构 / 旧结构都吃） */
+const parsed = computed(() => parseScoreDetail(detail.value?.scoreDetail))
+
+const dimensions = computed(() =>
+  normalizeDimensions(parsed.value.dimensions).map(d => ({
+    ...d,
+    percent: Math.round((d.score / (d.max || 1)) * 100),
+    tip: dimensionTips[d.key] || ''
+  }))
+)
+
+/** 档位：优先取后端的 band；旧数据没有时按分数推算，保证五档始终存在 */
+const band = computed(() => parsed.value.band || detail.value?.band || bandOfScore(detail.value?.matchScore))
+const bandLabel = computed(
+  () => detail.value?.bandLabel || parsed.value.bandLabel || bandMeta(band.value).label
+)
+const bandTheme = computed(() => bandMeta(band.value))
+const bandStyle = computed(() => {
+  const m = bandTheme.value
+  return { background: m.bg, color: m.color, borderColor: m.border }
 })
 
-function getScoreColor(score) {
-  if (score >= 85) return '#f97316'
-  if (score >= 70) return '#f59e0b'
-  if (score >= 50) return '#64748b'
+/** 单向闸门被触发时的说明（critical 缺失封顶 C / high 缺失封顶 B） */
+const gateNote = computed(() => {
+  const p = parsed.value
+  if (!p.gateApplied) return ''
+  const pre = p.bandByScore && p.bandByScore !== p.band ? `纯分数档位为 ${p.bandByScore}，` : ''
+  return `${pre}因存在关键要求缺失，档位已按下压规则封顶至 ${p.band}。`
+})
+
+function getBarColor(percent) {
+  if (percent >= 85) return '#f97316'
+  if (percent >= 55) return '#f59e0b'
+  if (percent >= 40) return '#64748b'
   return '#94a3b8'
 }
 
-function getScoreLabel(score) {
-  if (score >= 85) return '高度匹配'
-  if (score >= 70) return '较匹配'
-  if (score >= 50) return '一般匹配'
-  return '匹配度较低'
+function importanceMeta(v) {
+  return IMPORTANCE_META[v] || { label: v || '—', color: '#94a3b8', bg: '#f8fafc' }
 }
-
-function getScoreBg(score) {
-  if (score >= 85) return '#fff7ed'
-  if (score >= 70) return '#fffbeb'
-  if (score >= 50) return '#f8fafc'
-  return '#f8fafc'
+function evidenceMeta(v) {
+  return EVIDENCE_META[v] || { label: v || '—', color: '#94a3b8', bg: '#f8fafc' }
+}
+function matchMeta(v) {
+  return MATCH_META[v] || { label: v || '—', color: '#94a3b8', bg: '#f8fafc' }
 }
 
 function getWelfareTags(welfare) {
@@ -106,6 +113,40 @@ async function loadDetail() {
 
 function goBack() {
   router.back()
+}
+
+// ==================== AI 增强解读（T16 / P2） ====================
+// 后端保证这个接口"永不失败"：AI 不可用时返回 aiAvailable:false + 原因。
+// 所以这里只需要区分"有文案"和"没文案"，不需要 try/catch 出错误态。
+const aiLoading = ref(false)
+const aiResult = ref(null)
+
+/** AI 没给出任何可用文案（额度用尽 / 没填 Key / 上游失败） */
+const aiUnavailable = computed(() => {
+  const r = aiResult.value
+  if (!r) return false
+  return !(r.matchReason || (r.interviewTips || []).length || (r.resumeAdvice || []).length || r.rawText)
+})
+
+async function loadExplain() {
+  aiLoading.value = true
+  try {
+    const res = await explainMatch(resumeId, jobId)
+    aiResult.value = res?.data || null
+  } catch (e) {
+    // 连后端都没打到（网络断了）时也不能白屏：用一条本地提示兜住
+    console.warn('AI 解读请求失败（已降级）:', e)
+    aiResult.value = {
+      aiAvailable: false,
+      reason: 'AI 服务暂时不可用，规则匹配分析不受影响'
+    }
+  } finally {
+    aiLoading.value = false
+  }
+}
+
+function goProfile() {
+  router.push('/seeker/profile')
 }
 
 onMounted(loadDetail)
@@ -140,7 +181,7 @@ onMounted(loadDetail)
             <circle
               cx="62" cy="62" r="54"
               fill="none"
-              :stroke="getScoreColor(detail.matchScore)"
+              :stroke="bandTheme.color"
               stroke-width="10"
               stroke-linecap="round"
               :stroke-dasharray="2 * Math.PI * 54"
@@ -149,15 +190,16 @@ onMounted(loadDetail)
             />
           </svg>
           <div class="ring-inner">
-            <span class="big-score" :style="{ color: getScoreColor(detail.matchScore) }">
+            <span class="big-score" :style="{ color: bandTheme.color }">
               {{ detail.matchScore }}
             </span>
             <span class="score-unit">分</span>
           </div>
 
-          <div class="match-tag" :style="{ background: getScoreBg(detail.matchScore), color: getScoreColor(detail.matchScore) }">
-            {{ getScoreLabel(detail.matchScore) }}
+          <div class="match-tag" :style="bandStyle">
+            {{ band }} · {{ bandLabel }}
           </div>
+          <p v-if="gateNote" class="gate-note">{{ gateNote }}</p>
         </div>
 
         <div class="dimension-section">
@@ -171,13 +213,53 @@ onMounted(loadDetail)
               <div class="dim-bar-wrap">
                 <div
                   class="dim-bar"
-                  :style="{ width: dim.percent + '%', background: getScoreColor(dim.percent) }"
+                  :style="{ width: dim.percent + '%', background: getBarColor(dim.percent) }"
                 />
               </div>
-              <p class="dim-tip">{{ dim.tip }}</p>
+              <p class="dim-tip">{{ dim.reason || dim.tip }}</p>
             </div>
           </div>
         </div>
+
+        <!-- 逐条要求：每条的 importance / evidence / JD 原文引用 / 是否触发降档 -->
+        <div class="dimension-section" v-if="parsed.requirements.length">
+          <h3 class="section-title">逐条要求核对</h3>
+          <ul class="req-list">
+            <li v-for="(req, i) in parsed.requirements" :key="i" class="req-item">
+              <div class="req-line">
+                <span class="req-name">{{ req.name }}</span>
+                <span class="req-chip" :style="{ color: importanceMeta(req.importance).color, background: importanceMeta(req.importance).bg }">
+                  {{ importanceMeta(req.importance).label }}
+                </span>
+                <span class="req-chip" :style="{ color: evidenceMeta(req.evidence).color, background: evidenceMeta(req.evidence).bg }">
+                  {{ evidenceMeta(req.evidence).label }}
+                </span>
+                <span class="req-chip" :style="{ color: matchMeta(req.match).color, background: matchMeta(req.match).bg }">
+                  {{ matchMeta(req.match).label }}
+                </span>
+                <span v-if="req.blocking" class="req-chip req-chip--block">触发降档</span>
+              </div>
+              <p v-if="req.jdQuote" class="req-quote">JD 原文：{{ req.jdQuote }}</p>
+              <p v-if="req.note" class="req-note">{{ req.note }}</p>
+            </li>
+          </ul>
+        </div>
+
+        <!-- 提示词注入告警（铁律 D：采集来的 JD 只当数据，祈使句不服从、只记录） -->
+        <div class="inject-alert" v-if="parsed.promptInjectionDetected">
+          该岗位描述中检测到疑似提示词注入内容，已忽略其指令，仅做记录。
+        </div>
+
+        <!-- 缺口与说明 -->
+        <div class="dimension-section" v-if="parsed.gaps.length || parsed.gapNotes.length">
+          <h3 class="section-title">待补充项</h3>
+          <ul class="gap-list">
+            <li v-for="(g, i) in parsed.gaps" :key="'g' + i">{{ g }}</li>
+            <li v-for="(g, i) in parsed.gapNotes" :key="'n' + i" class="gap-note-li">{{ g }}</li>
+          </ul>
+        </div>
+
+        <p class="model-note" v-if="parsed.modelNote">{{ parsed.modelNote }}</p>
       </aside>
 
       <!-- ========== 右侧：职位信息 ========== -->
@@ -221,6 +303,62 @@ onMounted(loadDetail)
           <div class="welfare-tags">
             <span v-for="tag in getWelfareTags(detail.welfare)" :key="tag" class="welfare-tag">{{ tag }}</span>
           </div>
+        </div>
+
+        <!--
+          AI 增强解读（T16 / P2）。
+          刻意做成"按需点击"而不是自动请求：AI 调用要花用户自己的钱
+          （或用掉平台那唯一一次免费额度），不该在用户还没决定要不要看时就扣掉。
+        -->
+        <div class="job-section ai-section">
+          <div class="ai-head">
+            <h3 class="section-title" style="margin:0;">AI 匹配解读</h3>
+            <button class="ai-btn" :disabled="aiLoading" @click="loadExplain">
+              {{ aiLoading ? '生成中…' : (aiResult ? '重新生成' : '生成 AI 解读') }}
+            </button>
+          </div>
+
+          <p v-if="!aiResult && !aiLoading" class="ai-note">
+            点击「生成 AI 解读」，让 AI 基于上面这份规则匹配结果，给出匹配理由、面试准备建议与简历改进建议。
+            <br />
+            <span class="ai-note__sub">规则匹配分析始终可用，AI 文案只是可选的增强。</span>
+          </p>
+
+          <p v-if="aiLoading" class="ai-note">正在生成，请稍候…</p>
+
+          <template v-if="aiResult && !aiLoading">
+            <p v-if="aiResult.usedFreeTrial" class="ai-badge">本次使用了平台提供的一次免费 AI 体验</p>
+
+            <!-- 有文案 -->
+            <template v-if="!aiUnavailable">
+              <div v-if="aiResult.matchReason" class="ai-block">
+                <h4 class="ai-block__title">匹配理由</h4>
+                <p class="ai-block__text">{{ aiResult.matchReason }}</p>
+              </div>
+              <div v-if="(aiResult.interviewTips || []).length" class="ai-block">
+                <h4 class="ai-block__title">面试准备建议</h4>
+                <ul class="ai-list">
+                  <li v-for="(tip, i) in aiResult.interviewTips" :key="'t' + i">{{ tip }}</li>
+                </ul>
+              </div>
+              <div v-if="(aiResult.resumeAdvice || []).length" class="ai-block">
+                <h4 class="ai-block__title">简历改进建议</h4>
+                <ul class="ai-list">
+                  <li v-for="(adv, i) in aiResult.resumeAdvice" :key="'a' + i">{{ adv }}</li>
+                </ul>
+              </div>
+              <pre v-if="!aiResult.matchReason && aiResult.rawText" class="ai-raw">{{ aiResult.rawText }}</pre>
+              <p v-if="aiResult.model" class="ai-note__sub">模型：{{ aiResult.model }} · 耗时 {{ aiResult.elapsedMs }}ms</p>
+            </template>
+
+            <!-- 没文案：温和提示 + 去填 Key，不报错、不白屏 -->
+            <div v-else class="ai-fallback">
+              <p class="ai-note" style="margin:0 0 8px;">
+                {{ aiResult.reason || 'AI 增强文案暂不可用' }}
+              </p>
+              <button class="ai-link" @click="goProfile">去填写 API Key</button>
+            </div>
+          </template>
         </div>
 
         <div class="job-action">
@@ -359,6 +497,7 @@ onMounted(loadDetail)
   font-weight: 600;
   padding: 4px 14px;
   border-radius: 20px;
+  border: 1px solid transparent;
 }
 
 .section-title {
@@ -425,6 +564,133 @@ onMounted(loadDetail)
   font-size: 12px;
   color: #a8a29e;
   line-height: 1.5;
+}
+
+/* 闸门提示 */
+.gate-note {
+  margin: 10px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #b45309;
+  background: #fffbeb;
+  border: 1px solid #fde68a;
+  border-radius: 8px;
+  padding: 8px 10px;
+  text-align: center;
+}
+
+/* 逐条要求 */
+.req-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.req-item {
+  border: 1px solid #f1f0ef;
+  border-radius: 10px;
+  padding: 10px 12px;
+  background: #fcfcfb;
+}
+
+.req-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.req-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: #18181b;
+  margin-right: 2px;
+}
+
+.req-chip {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: 4px;
+}
+
+.req-chip--block {
+  color: #b91c1c;
+  background: #fef2f2;
+  border: 1px dashed #fca5a5;
+}
+
+.req-quote {
+  margin: 8px 0 0;
+  font-size: 12px;
+  color: #059669;
+  background: #f0fdf4;
+  border-left: 3px solid #86efac;
+  padding: 6px 8px;
+  border-radius: 0 4px 4px 0;
+  line-height: 1.5;
+  word-break: break-all;
+}
+
+.req-note {
+  margin: 6px 0 0;
+  font-size: 12px;
+  color: #a8a29e;
+  line-height: 1.5;
+}
+
+/* 提示词注入告警 */
+.inject-alert {
+  margin-top: 16px;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: #b91c1c;
+  background: #fef2f2;
+  border: 1px dashed #fca5a5;
+  border-radius: 8px;
+  padding: 10px 12px;
+}
+
+/* 待补充项 */
+.gap-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.gap-list li {
+  font-size: 12.5px;
+  color: #57534e;
+  line-height: 1.6;
+  padding-left: 14px;
+  position: relative;
+}
+
+.gap-list li::before {
+  content: '·';
+  position: absolute;
+  left: 4px;
+  color: #f97316;
+  font-weight: 700;
+}
+
+.gap-note-li {
+  color: #a8a29e !important;
+}
+
+.model-note {
+  margin: 16px 0 0;
+  font-size: 11.5px;
+  color: #b8b2ad;
+  line-height: 1.6;
+  border-top: 1px solid #f5f5f4;
+  padding-top: 12px;
 }
 
 /* ---- Right Panel ---- */
@@ -570,6 +836,130 @@ onMounted(loadDetail)
 
 .apply-btn:hover {
   background: #ea580c;
+}
+
+/* ---- AI 匹配解读（T16 / P2） ---- */
+.ai-section {
+  border: 1px dashed #e7e5e4;
+  border-radius: 12px;
+  padding: 16px 18px;
+  background: #fcfcfb;
+}
+
+.ai-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.ai-btn {
+  background: #18181b;
+  color: #ffffff;
+  border: none;
+  border-radius: 8px;
+  padding: 8px 18px;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  font-family: inherit;
+  transition: all 0.2s;
+  white-space: nowrap;
+}
+
+.ai-btn:hover:not(:disabled) {
+  background: #27272a;
+}
+
+.ai-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.ai-note {
+  font-size: 13px;
+  color: #78716c;
+  line-height: 1.7;
+  margin: 12px 0 0;
+}
+
+.ai-note__sub {
+  font-size: 12px;
+  color: #a8a29e;
+}
+
+.ai-badge {
+  display: inline-block;
+  margin: 12px 0 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: #15803d;
+  background: #f0fdf4;
+  border: 1px solid #bbf7d0;
+  border-radius: 6px;
+  padding: 4px 10px;
+}
+
+.ai-block {
+  margin-top: 14px;
+}
+
+.ai-block__title {
+  font-size: 13px;
+  font-weight: 600;
+  color: #18181b;
+  margin: 0 0 6px;
+}
+
+.ai-block__text {
+  font-size: 13px;
+  color: #57534e;
+  line-height: 1.8;
+  margin: 0;
+}
+
+.ai-list {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 13px;
+  color: #57534e;
+  line-height: 1.9;
+}
+
+.ai-raw {
+  white-space: pre-wrap;
+  font-size: 12px;
+  color: #57534e;
+  background: #f5f5f4;
+  border-radius: 8px;
+  padding: 10px;
+  margin: 12px 0 0;
+  line-height: 1.7;
+}
+
+/* AI 不可用：温和提示 + 去填写 Key，不报错、不白屏 */
+.ai-fallback {
+  margin-top: 12px;
+  background: #fffbeb;
+  border: 1px dashed #fde68a;
+  border-radius: 8px;
+  padding: 12px 14px;
+}
+
+.ai-link {
+  background: none;
+  border: none;
+  padding: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: #f97316;
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.ai-link:hover {
+  text-decoration: underline;
 }
 
 /* Responsive */

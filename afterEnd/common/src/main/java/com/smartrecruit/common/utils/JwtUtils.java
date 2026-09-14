@@ -117,31 +117,4 @@ public class JwtUtils {
         return null;
     }
 
-    /**
-     * 验证 Token 是否有效
-     */
-    public static boolean validateToken(String token) {
-        try {
-            Claims claims = parseToken(token);
-            if (claims == null) {
-                return false;
-            }
-            // 检查是否过期
-            return !claims.getExpiration().before(new Date());
-        } catch (Exception e) {
-            log.error("Token验证失败：", e);
-            return false;
-        }
-    }
-
-    /**
-     * 检查 Token 是否过期
-     */
-    public static boolean isExpired(String token) {
-        Claims claims = parseToken(token);
-        if (claims == null) {
-            return true;
-        }
-        return claims.getExpiration().before(new Date());
-    }
 }

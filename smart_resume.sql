@@ -177,6 +177,7 @@ CREATE TABLE `resume`  (
   `version` int NOT NULL DEFAULT 1 COMMENT '版本号',
   `file_url` varchar(500) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NULL DEFAULT NULL COMMENT '原始简历文件OSS地址',
   `parse_status` tinyint NOT NULL DEFAULT 0 COMMENT '解析状态：0=解析中, 1=成功, 2=失败',
+  `error_message` varchar(500) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NULL DEFAULT NULL COMMENT '解析失败原因',
   `full_name` varchar(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NULL DEFAULT NULL COMMENT '姓名',
   `email` varchar(50) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NULL DEFAULT NULL COMMENT '简历中的邮箱',
   `phone` varchar(11) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NULL DEFAULT NULL COMMENT '简历中的电话',
@@ -512,6 +513,33 @@ CREATE TABLE `spider_log`  (
 ) ENGINE = InnoDB CHARACTER SET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci COMMENT = '爬虫去重日志表' ROW_FORMAT = Dynamic;
 
 -- ----------------------------
+-- Table structure for crawl_task
+-- ----------------------------
+DROP TABLE IF EXISTS `crawl_task`;
+CREATE TABLE `crawl_task`  (
+  `id` bigint NOT NULL AUTO_INCREMENT COMMENT '任务ID',
+  `query` varchar(50) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NOT NULL COMMENT '搜索关键词',
+  `city` varchar(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NULL DEFAULT NULL COMMENT '城市',
+  `pages` int NULL DEFAULT 1 COMMENT '计划采集页数',
+  `status` tinyint NOT NULL DEFAULT 0 COMMENT '状态：0=运行中, 1=成功, 2=失败, 3=已停止',
+  `fetched` int NOT NULL DEFAULT 0 COMMENT '从采集端拉取条数',
+  `inserted` int NOT NULL DEFAULT 0 COMMENT '新增入库条数',
+  `duplicated` int NOT NULL DEFAULT 0 COMMENT '重复跳过条数',
+  `failed` int NOT NULL DEFAULT 0 COMMENT '入库失败条数',
+  `error_message` varchar(500) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NULL DEFAULT NULL COMMENT '失败或中断原因',
+  `started_at` datetime(0) NULL DEFAULT NULL COMMENT '开始时间',
+  `finished_at` datetime(0) NULL DEFAULT NULL COMMENT '结束时间',
+  `created_at` datetime(0) NOT NULL DEFAULT CURRENT_TIMESTAMP(0) COMMENT '创建时间',
+  PRIMARY KEY (`id`) USING BTREE,
+  INDEX `idx_status`(`status`) USING BTREE,
+  INDEX `idx_created_at`(`created_at`) USING BTREE
+) ENGINE = InnoDB CHARACTER SET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci COMMENT = '采集任务表' ROW_FORMAT = Dynamic;
+
+-- ----------------------------
+-- Records of crawl_task
+-- ----------------------------
+
+-- ----------------------------
 -- Records of spider_log
 -- ----------------------------
 
@@ -568,5 +596,29 @@ CREATE TABLE `user_oauth`  (
 -- Records of user_oauth
 -- ----------------------------
 INSERT INTO `user_oauth` VALUES (1, 5, 'gitee', '15920912', 'a36987985371013897d2044bb26ac254', NULL, '2026-07-05 16:09:55', '2026-06-22 09:18:27');
+
+-- ----------------------------
+-- Table structure for user_ai_config
+-- T16/P2 新增：每用户自带 DeepSeek API Key + 一次性免费额度。
+-- 详细字段说明见 afterEnd/user_ai_config.sql。
+-- ----------------------------
+DROP TABLE IF EXISTS `user_ai_config`;
+CREATE TABLE `user_ai_config`  (
+  `id` bigint NOT NULL AUTO_INCREMENT COMMENT '主键',
+  `user_id` bigint NOT NULL COMMENT '用户ID（一用户一条）',
+  `provider` varchar(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NOT NULL DEFAULT 'deepseek' COMMENT '服务商，默认 deepseek',
+  `base_url` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NOT NULL DEFAULT 'https://api.deepseek.com' COMMENT '接口地址（OpenAI 兼容）',
+  `model` varchar(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NOT NULL DEFAULT 'deepseek-chat' COMMENT '模型名',
+  `api_key_cipher` varchar(512) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NULL DEFAULT NULL COMMENT '加密后的 API Key（Base64(IV||GCM密文)），绝不存明文；NULL=未填',
+  `daily_quota` int NOT NULL DEFAULT 0 COMMENT '每日调用上限，0=不限',
+  `used_today` int NOT NULL DEFAULT 0 COMMENT '当日已用次数',
+  `last_used_date` date NULL DEFAULT NULL COMMENT '最近一次 AI 调用日期，用于跨天重置 used_today',
+  `free_used` tinyint NOT NULL DEFAULT 0 COMMENT '平台免费额度是否已用：0=未用, 1=已用',
+  `created_at` datetime(0) NOT NULL DEFAULT CURRENT_TIMESTAMP(0) COMMENT '创建时间',
+  `updated_at` datetime(0) NOT NULL DEFAULT CURRENT_TIMESTAMP(0) ON UPDATE CURRENT_TIMESTAMP(0) COMMENT '更新时间',
+  PRIMARY KEY (`id`) USING BTREE,
+  UNIQUE INDEX `uk_user_id`(`user_id`) USING BTREE,
+  CONSTRAINT `fk_ai_config_user` FOREIGN KEY (`user_id`) REFERENCES `sys_user` (`id`) ON DELETE CASCADE ON UPDATE RESTRICT
+) ENGINE = InnoDB CHARACTER SET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci COMMENT = '用户 AI Key 配置表' ROW_FORMAT = Dynamic;
 
 SET FOREIGN_KEY_CHECKS = 1;

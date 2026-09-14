@@ -47,7 +47,11 @@ const isPasswordGuardMode = computed(() => passwordFocused.value)
 const agreed = ref(false)
 
 // Gitee OAuth 配置
+// ⚠️ D6：client_id 目前是占位符（未申请到真实应用）。未配置真实值时不渲染第三方登录入口，
+// 避免答辩演示时点「Gitee 登录」跳到 Gitee 报 client_id 无效而当场崩。
+// 拿到真实 client_id 后填进下一行即可自动恢复入口（GITEE_ENABLED 会随之变 true）。
 const GITEE_CLIENT_ID =  'your-gitee-client-id'
+const GITEE_ENABLED = !GITEE_CLIENT_ID.includes('your-')
 const GITEE_REDIRECT_URI = encodeURIComponent(window.location.origin + '/oauth/callback')
 
 // 登录表单状态
@@ -114,6 +118,7 @@ const onRegPasswordInput = (value) => {
 
 // Gitee 登录
 const handleGiteeLogin = () => {
+  if (!GITEE_ENABLED) return
   giteeLoading.value = true
   const authUrl = `https://gitee.com/oauth/authorize?client_id=${GITEE_CLIENT_ID}&redirect_uri=${GITEE_REDIRECT_URI}&response_type=code`
   window.location.href = authUrl
@@ -235,7 +240,7 @@ const handleRegister = async (formEl) => {
 
         <div class="login-formHeader">
           <h1 class="login-formTitle">{{ isRegistering ? '创建 AI 直聘账号' : '登录 AI 直聘' }}</h1>
-          <p class="login-formSubtitle">{{ isRegistering ? '智能解析简历，精准匹配心仪职位' : '扣子智能体 · 微服务架构 · 知识图谱匹配' }}</p>
+          <p class="login-formSubtitle">{{ isRegistering ? '智能解析简历，精准匹配心仪职位' : 'DeepSeek 智能解析 · 微服务架构 · 岗位精准匹配' }}</p>
         </div>
 
         <Transition name="login-formSwitch" mode="out-in">
@@ -386,13 +391,13 @@ const handleRegister = async (formEl) => {
         </Transition>
 
         <!-- 第三方登录 -->
-        <div v-if="!isRegistering" class="login-socialDivider">
+        <div v-if="!isRegistering && GITEE_ENABLED" class="login-socialDivider">
           <span class="login-socialDividerLine" />
           <span class="login-socialDividerText">其他登录方式</span>
           <span class="login-socialDividerLine" />
         </div>
 
-        <button v-if="!isRegistering" class="login-giteeBtn" :disabled="giteeLoading" @click="handleGiteeLogin">
+        <button v-if="!isRegistering && GITEE_ENABLED" class="login-giteeBtn" :disabled="giteeLoading" @click="handleGiteeLogin">
           <svg class="login-giteeIcon" width="20" height="20" viewBox="0 0 90 90">
             <circle cx="44.854" cy="44.854" r="44.854" fill="#C71D23"/>
             <path d="M67.559 39.871H42.086c-1.223 0-2.215.992-2.216 2.215v5.538c0 1.223.99 2.215 2.214 2.215h15.508c1.223 0 2.215.992 2.215 2.215v3.161c0 3.67-2.975 6.645-6.645 6.645H32.117c-1.224 0-2.215-.992-2.216-2.215V36.549c0-3.67 2.975-6.645 6.645-6.645h31.006c1.223 0 2.215-.992 2.216-2.215v-5.538c.002-1.223-.99-2.216-2.212-2.216H36.548C27.373 19.935 19.935 27.373 19.935 36.549v31.01c0 1.223.992 2.214 2.215 2.214h32.672c8.258 0 14.951-6.693 14.951-14.951V42.086c0-1.223-.992-2.215-2.215-2.215z" fill="#FFF"/>

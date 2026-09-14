@@ -2,13 +2,29 @@ package com.smartrecruit.match.feign;
 
 import com.smartrecruit.common.result.Result;
 import com.smartrecruit.match.feign.dto.JobDetailDTO;
+import com.smartrecruit.match.feign.dto.JobPageDTO;
 import org.springframework.cloud.openfeign.FeignClient;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.RequestParam;
 
 @FeignClient(name = "job-service", path = "/api/job")
 public interface JobFeignClient {
 
     @GetMapping("/detail/{jobId}")
     Result<JobDetailDTO> getJobDetail(@PathVariable("jobId") Long jobId);
+
+    /**
+     * 拉取在招岗位列表，供批量推荐使用。
+     *
+     * <p>复用 job-service 已有的 {@code GET /api/job/list}：该端点内部固定
+     * {@code WHERE status = 1}，正合推荐场景"只推在招岗位"的要求，
+     * 不必在 job-service 另开一个内部专用端点。
+     *
+     * <p>返回的是 MyBatis-Plus {@code IPage} 的 JSON，用 {@link JobPageDTO}
+     * 承接——IPage 是接口，Jackson 无法直接实例化（原因见该类注释）。
+     */
+    @GetMapping("/list")
+    Result<JobPageDTO> searchOnSaleJobs(@RequestParam("page") Integer page,
+                                        @RequestParam("size") Integer size);
 }

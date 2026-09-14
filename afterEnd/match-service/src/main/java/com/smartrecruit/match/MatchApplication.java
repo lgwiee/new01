@@ -5,7 +5,10 @@ import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.cloud.client.discovery.EnableDiscoveryClient;
 import org.springframework.cloud.openfeign.EnableFeignClients;
 
-@SpringBootApplication
+// scanBasePackages 必须带上 com.smartrecruit.common，
+// 否则 common 里的 GlobalExceptionHandler 不会被扫描到（默认只扫本服务的包），
+// 异常会绕过统一封装、直接返回带堆栈的 500。
+@SpringBootApplication(scanBasePackages = {"com.smartrecruit.match", "com.smartrecruit.common"})
 @EnableDiscoveryClient
 @EnableFeignClients
 public class MatchApplication {

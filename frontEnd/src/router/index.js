@@ -60,6 +60,18 @@ const routes = [
         component: () => import('@/views/seeker/Profile.vue')
       },
       {
+        // T16/P3 求职管理面：投递流水线（列表 + 看板 + 状态切换 + 体检）
+        path: 'seeker/applications',
+        name: 'MyApplications',
+        component: () => import('@/views/seeker/MyApplications.vue')
+      },
+      {
+        // T16/P3 求职管理面：经历素材库（STAR，面向在校生）
+        path: 'seeker/stories',
+        name: 'StoryLibrary',
+        component: () => import('@/views/seeker/StoryLibrary.vue')
+      },
+      {
         path: 'admin',
         component: () => import('@/layouts/AdminLayout.vue'),
         children: [
@@ -77,6 +89,21 @@ const routes = [
             path: 'seekers',
             name: 'AdminSeekers',
             component: () => import('@/views/admin/SeekerManage.vue')
+          },
+          {
+            path: 'spider',
+            name: 'AdminSpider',
+            component: () => import('@/views/admin/SpiderControl.vue')
+          },
+          {
+            path: 'tasks',
+            name: 'AdminTasks',
+            component: () => import('@/views/admin/TaskMonitor.vue')
+          },
+          {
+            path: 'users',
+            name: 'AdminUsers',
+            component: () => import('@/views/admin/UserManage.vue')
           }
         ]
       }

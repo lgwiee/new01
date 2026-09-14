@@ -6,6 +6,8 @@ import {
   Odometer,
   OfficeBuilding,
   User,
+  UserFilled,
+  Monitor,
   Grid,
   Operation,
   Promotion,
@@ -22,7 +24,10 @@ const isCollapsed = ref(false)
 const menuItems = [
   { path: '/admin/dashboard', label: '数据大盘', icon: Odometer },
   { path: '/admin/jobs', label: '岗位管理', icon: OfficeBuilding },
-  { path: '/admin/seekers', label: '求职者管理', icon: User }
+  { path: '/admin/seekers', label: '求职者管理', icon: User },
+  { path: '/admin/spider', label: '采集控制', icon: Promotion },
+  { path: '/admin/tasks', label: '任务监控', icon: Monitor },
+  { path: '/admin/users', label: '用户管理', icon: UserFilled }
 ]
 
 const handleLogout = () => {

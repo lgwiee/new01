@@ -6,4 +6,27 @@
         SELECT * FROM resume WHERE user_id = #{userId} ORDER BY created_at DESC
     </select>
 
+    <!-- 解析概况。SUM(parse_status = 1) 是 MySQL 的布尔求和写法，条件成立记 1。
+         空表时 COUNT(*) 是 0 但 SUM 返回 NULL，所以 SUM 用 IFNULL 兜成 0，
+         否则前端会显示 null。 -->
+    <select id="parseSummary" resultType="java.util.Map">
+        SELECT
+            COUNT(*) AS total,
+            IFNULL(SUM(parse_status = 1), 0) AS success,
+            IFNULL(SUM(parse_status = 2), 0) AS failed,
+            IFNULL(SUM(parse_status = 0), 0) AS pending
+        FROM resume
+    </select>
+
+    <!-- 最近 N 天每日上传量。没有数据的日期不会出现在结果里，前端负责补 0。 -->
+    <select id="countByDate" resultType="java.util.Map">
+        SELECT
+            DATE_FORMAT(created_at, '%Y-%m-%d') AS `date`,
+            COUNT(*) AS `count`
+        FROM resume
+        WHERE created_at >= DATE_SUB(CURDATE(), INTERVAL #{days} DAY)
+        GROUP BY DATE_FORMAT(created_at, '%Y-%m-%d')
+        ORDER BY `date`
+    </select>
+
 </mapper>

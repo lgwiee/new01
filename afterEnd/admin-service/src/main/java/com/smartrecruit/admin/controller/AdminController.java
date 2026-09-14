@@ -1,0 +1,166 @@
+package com.smartrecruit.admin.controller;
+
+import com.smartrecruit.admin.client.JobFeignClient;
+import com.smartrecruit.admin.client.ResumeFeignClient;
+import com.smartrecruit.admin.client.UserFeignClient;
+import com.smartrecruit.admin.dto.CrawlStartRequest;
+import com.smartrecruit.admin.dto.UserStatusRequest;
+import com.smartrecruit.admin.entity.CrawlTask;
+import com.smartrecruit.admin.service.CrawlTaskService;
+import com.smartrecruit.common.result.Result;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.web.bind.annotation.*;
+
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+
+/**
+ * 管理端接口。
+ *
+ * <p>这一组接口在网关里前缀是 /api/admin/**，独立成一个服务而不是塞进
+ * job-service，原因是它天然是聚合层：大盘要同时读 job / resume / user
+ * 三方的数据，采集任务又需要自己的调度状态。
+ */
+@Slf4j
+@RestController
+@RequestMapping("/api/admin")
+@RequiredArgsConstructor
+public class AdminController {
+
+    private final CrawlTaskService crawlTaskService;
+    private final JobFeignClient jobFeignClient;
+    private final ResumeFeignClient resumeFeignClient;
+    private final UserFeignClient userFeignClient;
+
+    /**
+     * 大盘聚合数据。
+     * 前端目前是分开调各个统计接口的，这个接口保留为一次请求拿全量，
+     * 页面首屏想减少请求数时可以直接换过来用。
+     */
+    @GetMapping("/dashboard")
+    public Result<Map<String, Object>> dashboard() {
+        Map<String, Object> data = new LinkedHashMap<>();
+
+        Map<String, Object> job = new LinkedHashMap<>();
+        job.put("crawl", unwrap(jobFeignClient.crawlSummary()));
+        job.put("typeDistribution", orEmpty(unwrap(jobFeignClient.typeDistribution())));
+        data.put("job", job);
+
+        Map<String, Object> resume = new LinkedHashMap<>();
+        resume.put("parse", unwrap(resumeFeignClient.parseSummary()));
+        data.put("resume", resume);
+
+        List<Map<String, Object>> users = orEmpty(unwrap(userFeignClient.list()));
+        Map<String, Object> user = new LinkedHashMap<>();
+        user.put("total", users.size());
+        user.put("seekerCount", users.stream().filter(u -> isValue(u.get("role"), 0)).count());
+        user.put("disabledCount", users.stream().filter(u -> isValue(u.get("status"), 0)).count());
+        data.put("user", user);
+
+        return Result.success(data);
+    }
+
+    // ==================== 采集任务 ====================
+
+    /** 启动采集任务，立即返回任务对象（含 taskId），实际抓取在后台跑 */
+    @PostMapping("/spider/start")
+    public Result<CrawlTask> startSpider(@RequestBody CrawlStartRequest request) {
+        CrawlTask task = crawlTaskService.start(request);
+        return Result.success(task);
+    }
+
+    /** 请求停止任务。当前页处理完才真正停下，避免留下写了一半的数据 */
+    @PostMapping("/spider/{id}/stop")
+    public Result<Void> stopSpider(@PathVariable Long id) {
+        crawlTaskService.stop(id);
+        return Result.success();
+    }
+
+    /** 采集任务列表（含实时进度） */
+    @GetMapping("/tasks")
+    public Result<List<CrawlTask>> tasks() {
+        return Result.success(crawlTaskService.listTasks());
+    }
+
+    // ==================== 用户管理 ====================
+
+    /**
+     * 用户列表（分页）。
+     *
+     * <p>user-service 的 /list 返回全量，这里在内存里过滤分页。管理端用户规模
+     * 本来就小，为它专门加一套分页查询收益不大；等用户量真的上来，
+     * 应该把 keyword/status/page 下推到 user-service 用 SQL 分页。
+     */
+    @GetMapping("/users")
+    public Result<Map<String, Object>> users(@RequestParam(required = false) String keyword,
+                                             @RequestParam(required = false) Integer status,
+                                             @RequestParam(defaultValue = "1") Integer page,
+                                             @RequestParam(defaultValue = "10") Integer size) {
+        List<Map<String, Object>> all = orEmpty(unwrap(userFeignClient.list()));
+
+        List<Map<String, Object>> filtered = all.stream()
+                .filter(u -> matchesKeyword(u, keyword))
+                .filter(u -> status == null || isValue(u.get("status"), status))
+                .toList();
+
+        int pageNo = Math.max(1, page == null ? 1 : page);
+        int pageSize = Math.max(1, size == null ? 10 : size);
+        int from = Math.min((pageNo - 1) * pageSize, filtered.size());
+        int to = Math.min(from + pageSize, filtered.size());
+
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("records", filtered.subList(from, to));
+        data.put("total", filtered.size());
+        data.put("page", pageNo);
+        data.put("size", pageSize);
+        return Result.success(data);
+    }
+
+    /** 修改用户状态（拉黑 / 恢复），转发给 user-service 执行 */
+    @PutMapping("/users/{id}")
+    public Result<Void> updateUserStatus(@PathVariable Long id,
+                                         @RequestBody UserStatusRequest request) {
+        userFeignClient.updateStatus(id, request);
+        return Result.success();
+    }
+
+    // ==================== 辅助 ====================
+
+    /**
+     * 拆开 Feign 返回的 Result。
+     * 依赖服务返回非 200 时直接抛异常——否则管理端会把一个失败当成
+     * 空数据渲染出来，页面上看起来"数据是 0"，实际是对方服务出问题了。
+     */
+    private <T> T unwrap(Result<T> result) {
+        if (result == null || result.getCode() == null || result.getCode() != 200) {
+            throw new RuntimeException("依赖服务返回失败："
+                    + (result == null ? "空响应" : result.getMessage()));
+        }
+        return result.getData();
+    }
+
+    private <T> List<T> orEmpty(List<T> list) {
+        return list == null ? Collections.emptyList() : list;
+    }
+
+    private boolean isValue(Object value, Integer expected) {
+        return value instanceof Number number && Objects.equals(number.intValue(), expected);
+    }
+
+    private boolean matchesKeyword(Map<String, Object> user, String keyword) {
+        if (keyword == null || keyword.isBlank()) {
+            return true;
+        }
+        String lower = keyword.trim().toLowerCase();
+        return containsIgnoreCase(user.get("username"), lower)
+                || containsIgnoreCase(user.get("email"), lower);
+    }
+
+    private boolean containsIgnoreCase(Object value, String lowerKeyword) {
+        return value != null && value.toString().toLowerCase().contains(lowerKeyword);
+    }
+}

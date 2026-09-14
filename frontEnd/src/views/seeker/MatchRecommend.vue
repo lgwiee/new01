@@ -7,6 +7,8 @@ import { Location, Money, TrendCharts, RefreshRight } from '@element-plus/icons-
 import { useUserStore } from '@/store/user'
 import { getResumeList } from '@/api/resume'
 import { getRecommend } from '@/api/match'
+import { getAiQuota } from '@/api/user'
+import { parseScoreDetail, bandMeta, bandOfScore } from '@/utils/matchScore'
 
 gsap.registerPlugin(ScrollTrigger)
 
@@ -20,22 +22,17 @@ const errorMsg = ref('')
 const listRef = ref(null)
 const ctx = ref(null)
 
-const dimensionLabels = {
-  skillScore: '技能匹配',
-  salaryScore: '薪资匹配',
-  cityScore: '城市匹配',
-  experienceScore: '经验匹配',
-  educationScore: '学历匹配',
-  titleScore: '标题匹配'
-}
+// AI 增强的额度状态（T16/P2）。读不到就当作"不提示"，绝不影响规则匹配结果的展示。
+const aiQuota = ref(null)
 
-const dimensionMax = {
-  skillScore: 50,
-  salaryScore: 15,
-  cityScore: 10,
-  experienceScore: 10,
-  educationScore: 10,
-  titleScore: 5
+async function loadAiQuota () {
+  try {
+    const res = await getAiQuota()
+    if (res?.code === 200) aiQuota.value = res.data
+  } catch (e) {
+    // 未登录/服务抖动都走这里：静默忽略，页面上不出现任何错误
+    console.warn('读取 AI 额度失败（已静默降级）:', e)
+  }
 }
 
 // 统计
@@ -45,18 +42,6 @@ const stats = ref({ totalMatches: 0, avgScore: 0 })
 const sortedMatches = computed(() =>
   [...matches.value].sort((a, b) => b.matchScore - a.matchScore)
 )
-
-function buildReasons(dimensions) {
-  if (!dimensions) return []
-  return Object.entries(dimensions)
-    .filter(([, score]) => score > 0)
-    .sort((a, b) => b[1] - a[1])
-    .map(([key, score]) => ({
-      label: dimensionLabels[key] || key,
-      score: Math.round(score * 10) / 10,
-      max: dimensionMax[key] || 10
-    }))
-}
 
 // -- 数据加载 --
 async function loadRecommend() {
@@ -98,22 +83,35 @@ async function loadRecommend() {
     const rawMatches = resMatch?.data || []
 
     // 4. 转换为页面格式
-    matches.value = rawMatches.map(m => ({
-      jobId: m.jobId,
-      resumeId: latestResume.id,
-      title: m.title,
-      matchScore: m.matchScore,
-      company: {
-        name: m.companyName,
-        logo: (m.companyName || '?').charAt(0),
-        color: '#f97316'
-      },
-      location: m.city || '',
-      salary: m.salaryRange || '',
-      welfare: m.welfare || '',
-      skills: m.skills || [],
-      reasons: buildReasons(m.scoreDetail ? JSON.parse(m.scoreDetail).dimensions : null)
-    }))
+    //    scoreDetail 解析全部交给 utils/matchScore，兼容新（数组+档位）旧（扁平对象）两种结构
+    matches.value = rawMatches.map(m => {
+      const detail = parseScoreDetail(m.scoreDetail)
+      const band = m.band || detail.band || bandOfScore(m.matchScore)
+      const meta = bandMeta(band)
+      return {
+        jobId: m.jobId,
+        resumeId: latestResume.id,
+        title: m.title,
+        matchScore: m.matchScore,
+        band,
+        bandLabel: m.bandLabel || detail.bandLabel || meta.label,
+        bandColor: meta.color,
+        bandBg: meta.bg,
+        bandBorder: meta.border,
+        detail,
+        company: {
+          name: m.companyName,
+          logo: (m.companyName || '?').charAt(0),
+          color: '#f97316'
+        },
+        location: m.city || '',
+        salary: m.salaryRange || '',
+        welfare: m.welfare || '',
+        skills: m.skills || [],
+        // 五维明细（新结构为数组，旧结构由 normalizeDimensions 转换）
+        reasons: detail.dimensions
+      }
+    })
 
     // 统计
     const total = matches.value.length
@@ -133,27 +131,16 @@ async function loadRecommend() {
   }
 }
 
-// -- 动画 --
-function getScoreColor(score) {
-  if (score >= 85) return '#f97316'
-  if (score >= 70) return '#f59e0b'
-  if (score >= 50) return '#64748b'
+// -- 配色 --
+// 维度进度条按"完成比例"着色，与档位无关
+function getBarColor(percent) {
+  if (percent >= 85) return '#f97316'
+  if (percent >= 55) return '#f59e0b'
+  if (percent >= 40) return '#64748b'
   return '#94a3b8'
 }
 
-function getScoreLabel(score) {
-  if (score >= 85) return '高度匹配'
-  if (score >= 70) return '匹配'
-  if (score >= 50) return '一般'
-  return '较低'
-}
-
-function getScoreBg(score) {
-  if (score >= 85) return '#fff7ed'
-  if (score >= 70) return '#fffbeb'
-  if (score >= 50) return '#f8fafc'
-  return '#f8fafc'
-}
+// 动画
 
 function dashOffset(radius, percent) {
   const circumference = 2 * Math.PI * radius
@@ -225,6 +212,7 @@ function goJobDetail(jobId, resumeId) {
 onMounted(() => {
   resetRings()
   loadRecommend()
+  loadAiQuota()
 })
 
 onUnmounted(() => {
@@ -247,14 +235,30 @@ onUnmounted(() => {
       </div>
     </section>
 
+    <!--
+      AI 增强不可用时的温和提示（T16/P2）。
+      注意这里是"提示"不是"报错"：下方规则匹配结果照常展示，
+      页面其余部分完全不受影响。
+    -->
+    <section v-if="aiQuota && !aiQuota.canUseAI" class="ai-hint-section">
+      <div class="container">
+        <div class="ai-hint">
+          <span class="ai-hint__text">
+            AI 增强文案暂不可用：{{ aiQuota.reason }}
+          </span>
+          <button class="ai-hint__link" @click="$router.push('/seeker/profile')">
+            去填写 API Key
+          </button>
+        </div>
+      </div>
+    </section>
+
     <!-- Loading -->
     <section v-if="loading" class="match-section">
       <div class="container" style="text-align:center;padding:48px 0;color:#a8a29e;">
         正在为你智能匹配...
       </div>
-    </section>
-
-    <!-- 无简历 -->
+    </section>    <!-- 无简历 -->
     <section v-else-if="noResume" class="match-section">
       <div class="container" style="text-align:center;padding:48px 0;">
         <p style="color:#78716c;font-size:16px;margin-bottom:16px;">还没有上传简历，无法进行匹配</p>
@@ -327,7 +331,7 @@ onUnmounted(() => {
                   <circle
                     cx="50" cy="50" r="40"
                     fill="none"
-                    :stroke="getScoreColor(match.matchScore)"
+                    :stroke="match.bandColor"
                     stroke-width="8"
                     stroke-linecap="round"
                     :stroke-dasharray="2 * Math.PI * 40"
@@ -340,7 +344,7 @@ onUnmounted(() => {
                   <div class="match-ring__scoreRow">
                     <span
                       class="match-ring__score"
-                      :style="{ color: getScoreColor(match.matchScore) }"
+                      :style="{ color: match.bandColor }"
                     >{{ ringProgresses[index] || 0 }}</span>
                     <span class="match-ring__pct">%</span>
                   </div>
@@ -354,10 +358,16 @@ onUnmounted(() => {
                   <div
                     class="match-badge"
                     :style="{
-                      background: getScoreBg(match.matchScore),
-                      color: getScoreColor(match.matchScore)
+                      background: match.bandBg,
+                      color: match.bandColor,
+                      borderColor: match.bandBorder
                     }"
-                  >{{ getScoreLabel(match.matchScore) }}</div>
+                  >{{ match.bandLabel }}</div>
+                  <div
+                    v-if="match.detail.promptInjectionDetected"
+                    class="match-warn"
+                    title="岗位描述中检测到疑似提示词注入，仅记录、不执行其指令"
+                  >已忽略异常指令</div>
                 </div>
 
                 <h3 class="match-title">{{ match.title }}</h3>
@@ -386,10 +396,12 @@ onUnmounted(() => {
               <div class="match-reasons">
                 <div class="reasons-title">匹配维度</div>
                 <ul class="reasons-list">
+                  <li v-if="!match.reasons.length" class="reason-empty">暂无维度明细</li>
                   <li
                     v-for="reason in match.reasons"
                     :key="reason.label"
                     class="reason-item"
+                    :title="reason.reason"
                   >
                     <div class="reason-header">
                       <span class="reason-label">{{ reason.label }}</span>
@@ -400,7 +412,7 @@ onUnmounted(() => {
                         class="reason-bar"
                         :style="{
                           width: (reason.score / reason.max * 100) + '%',
-                          background: getScoreColor(reason.score / reason.max * 100)
+                          background: getBarColor(reason.score / reason.max * 100)
                         }"
                       />
                     </div>
@@ -470,6 +482,45 @@ onUnmounted(() => {
   color: #78716c;
   margin: 0;
   line-height: 1.5;
+}
+
+/* AI 增强不可用提示（温和，不阻断） */
+.ai-hint-section {
+  padding: 0 0 20px;
+}
+
+.ai-hint {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  background: #fffbeb;
+  border: 1px dashed #fde68a;
+  border-radius: 12px;
+  padding: 12px 16px;
+}
+
+.ai-hint__text {
+  font-size: 13px;
+  color: #b45309;
+  line-height: 1.6;
+}
+
+.ai-hint__link {
+  background: none;
+  border: none;
+  padding: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: #f97316;
+  cursor: pointer;
+  font-family: inherit;
+  white-space: nowrap;
+}
+
+.ai-hint__link:hover {
+  text-decoration: underline;
 }
 
 /* Stats */
@@ -643,6 +694,23 @@ onUnmounted(() => {
   font-weight: 600;
   padding: 2px 8px;
   border-radius: 4px;
+  border: 1px solid transparent;
+}
+
+/* 提示词注入告警：采集来的 JD 里出现针对评审者的祈使句时只提示、不执行 */
+.match-warn {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 4px;
+  color: #b91c1c;
+  background: #fef2f2;
+  border: 1px dashed #fca5a5;
+}
+
+.reason-empty {
+  font-size: 12px;
+  color: #a8a29e;
 }
 
 .match-title {

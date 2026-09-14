@@ -33,3 +33,12 @@ export const toggleFavorite = (matchId) =>
 /** 切换忽略 */
 export const toggleIgnore = (matchId) =>
   request.put(`/match/ignore/${matchId}`)
+
+/**
+ * AI 增强解读（T16/P2）：匹配理由 / 面试准备建议 / 简历改进建议。
+ *
+ * 后端约定"永不失败"：AI 不可用时返回 aiAvailable:false + 原因，
+ * 规则匹配结论照常返回，所以调用方只需判断 aiAvailable，不必处理异常分支。
+ */
+export const explainMatch = (resumeId, jobId) =>
+  request.post('/match/explain', { resumeId, jobId })

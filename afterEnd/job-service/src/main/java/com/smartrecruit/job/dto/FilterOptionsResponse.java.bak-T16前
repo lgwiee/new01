@@ -1,0 +1,34 @@
+package com.smartrecruit.job.dto;
+
+import lombok.Data;
+
+import java.util.List;
+
+/**
+ * 求职端筛选下拉的选项字典。
+ *
+ * <p>对应前端 {@code JobList.vue}：它把返回的 city / experience / education
+ * 直接用 {@code v-for} 渲染成一排可点的标签，所以这三个必须是**字符串数组**
+ * （不是 {label, value} 对象数组），否则标签内容会渲染成 [object Object]。
+ *
+ * <p>取值口径与 {@code JobQueryRequest} 的字段一一对应，保证选出来的值
+ * 能直接作为查询条件回传。
+ */
+@Data
+public class FilterOptionsResponse {
+
+    /** 城市（job.city 是「城市+区县」拼接值，如 长沙岳麓区） */
+    private List<String> city;
+
+    /** 经验要求（experience_required） */
+    private List<String> experience;
+
+    /** 学历要求（education_required） */
+    private List<String> education;
+
+    /** 薪资区间原值（salary_range），前端暂时只做展示，不做区间过滤 */
+    private List<String> salaryRange;
+
+    /** 岗位来源（boss / 智联 …） */
+    private List<String> source;
+}

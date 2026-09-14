@@ -9,8 +9,11 @@
                  OR company_name LIKE CONCAT('%', #{keyword}, '%') 
                  OR description LIKE CONCAT('%', #{keyword}, '%'))
         </if>
+        <!-- city 列存的是「城市+区县」拼接值（如 长沙岳麓区、长沙县），
+             而前端传的是纯城市名（如 长沙），用 = 精确匹配会一条都查不到，
+             所以改成前缀匹配。 -->
         <if test="city != null and city != ''">
-            AND city = #{city}
+            AND city LIKE CONCAT(#{city}, '%')
         </if>
         <if test="experience != null and experience != ''">
             AND experience_required = #{experience}
@@ -18,7 +21,98 @@
         <if test="education != null and education != ''">
             AND education_required = #{education}
         </if>
-        ORDER BY published_at DESC
+        ORDER BY published_at DESC, id DESC
+    </select>
+
+    <!-- 城市级筛选项。
+         背景：job.city 存的是「城市+区县」拼值（广州增城区 / 长沙县 / 广州），
+         直接 DISTINCT 出来是 19 个值，其中 16 个是区县，筛选项看着很臃肿。
+
+         抽取用两段式正则，每段都有存在理由：
+
+         第一段 '^(.{2,4}?)[^区县市]{2,3}[区县市]$' 取 $1
+           - ^ 必须锚定：不锚定的话正则引擎取**最左**匹配，
+             "广州增城区" 会匹配到从第 2 个字开始的 "州增城区"，结果只剩 "广"。
+             （第一版就是这么错的，9 个广州岗位全塌成"广"，实测记录在
+              E:\ds\p3\city-extract-test.sql）
+           - 城市部分用惰性 .{2,4}?：先按 2 字城市试（广州/武汉/长沙 都是 2 字），
+             不行再放宽到 3、4 字，避免把区名吃进城市名
+           - [^区县市] 而不是 [\u4e00-\u9fa5]：用"排除后缀字"表达"区名至少 2 个字"，
+             避免在 XML / JDBC 里写中文 Unicode 区间
+
+         第二段 '[区县市]$' 单独去掉结尾那一字
+           - 兜住第一段覆盖不到的短值："长沙县" 只有 3 个字，拆不出
+             「城市 + 2~3字区名 + 后缀」，第一段原样返回；这里去掉结尾的"县"就对了
+           - 同时兜住「北京市 -> 北京」这类城市级值自带"市"字后缀的情况
+
+         已知极限（如实记录，别当它万能）：4 字城市名且中间没有"市"字分隔时会截错，
+         例如 "呼和浩特新城区" -> "呼和浩"。当前库里只有 2 字城市（广州/武汉/长沙），
+         19 个原始值全部正确。根因是"城市+区县"被拼成一个字段，
+         根治办法是采集端入库时把搜索城市单独落一列，不是继续加正则。 -->
+    <select id="selectCityLevels" resultType="java.lang.String">
+        SELECT DISTINCT
+               REGEXP_REPLACE(
+                 REGEXP_REPLACE(city, '^(.{2,4}?)[^区县市]{2,3}[区县市]$', '$1'),
+                 '[区县市]$', ''
+               ) AS city_level
+        FROM job
+        WHERE status = 1
+          AND city IS NOT NULL
+          AND city &lt;&gt; ''
+        ORDER BY city_level
+    </select>
+
+    <!-- 岗位类型分布：job 表没有"岗位类型"列，按 title 关键词归类。
+         utf8mb4_0900_ai_ci 排序规则大小写不敏感，LIKE '%java%' 能匹配 'Java'，
+         不用再单独写一遍大写形式。
+         CASE 的匹配顺序会影响归类（"Java全栈"先命中 Java），所以把更具体的
+         模式放在前面。 -->
+    <select id="countByType" resultType="java.util.Map">
+        SELECT
+            CASE
+                WHEN title LIKE '%Java%' THEN 'Java开发'
+                WHEN title LIKE '%全栈%' THEN '全栈开发'
+                WHEN title LIKE '%前端%' OR title LIKE '%Vue%' OR title LIKE '%React%' OR title LIKE '%Web%' THEN '前端开发'
+                WHEN title LIKE '%测试%' THEN '测试工程师'
+                WHEN title LIKE '%运维%' OR title LIKE '%SRE%' THEN '运维工程师'
+                WHEN title LIKE '%大数据%' THEN '大数据开发'
+                WHEN title LIKE '%数据开发%' OR title LIKE '%数据分析%' THEN '数据开发'
+                WHEN title LIKE '%算法%' OR title LIKE '%人工智能%' THEN '算法/AI'
+                WHEN title LIKE '%Python%' THEN 'Python开发'
+                WHEN title LIKE '%C++%' OR title LIKE '%C#%' THEN 'C++/C#'
+                WHEN title LIKE '%Android%' OR title LIKE '%iOS%' OR title LIKE '%移动端%' THEN '移动端开发'
+                WHEN title LIKE '%产品%' THEN '产品经理'
+                ELSE '其他'
+            END AS name,
+            COUNT(*) AS value
+        FROM job
+        WHERE status = 1
+        GROUP BY name
+        ORDER BY value DESC
+    </select>
+
+    <!-- 采集概况：一次查询算出前端大盘要的四个指标。
+         successRate 取 spider_log 里 status=1 的占比——spider_log 只记已处理的
+         URL（重复的直接跳过不落表），所以它反映的是"入库无异常率"。
+         空表时 COUNT(*)=0 会得到 NULL，用 IFNULL 兜成 0。 -->
+    <select id="crawlSummary" resultType="java.util.Map">
+        SELECT
+            (SELECT COUNT(*) FROM job WHERE DATE(created_at) = CURDATE()) AS today,
+            (SELECT COUNT(*) FROM job
+              WHERE YEARWEEK(created_at, 1) = YEARWEEK(CURDATE(), 1)) AS week,
+            (SELECT COUNT(DISTINCT source) FROM job) AS sources,
+            (SELECT IFNULL(ROUND(SUM(status = 1) * 100 / COUNT(*)), 0) FROM spider_log) AS successRate
+    </select>
+
+    <!-- 最近 N 天每日入库量。没有数据的日期不会出现在结果里，前端负责补 0。 -->
+    <select id="countByDate" resultType="java.util.Map">
+        SELECT
+            DATE_FORMAT(created_at, '%Y-%m-%d') AS `date`,
+            COUNT(*) AS `count`
+        FROM job
+        WHERE created_at >= DATE_SUB(CURDATE(), INTERVAL #{days} DAY)
+        GROUP BY DATE_FORMAT(created_at, '%Y-%m-%d')
+        ORDER BY `date`
     </select>
 
 </mapper>

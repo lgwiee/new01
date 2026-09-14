@@ -8,6 +8,8 @@ import java.util.List;
 public class JobDetailDTO {
 
     private Long id;
+    /** 岗位来源（boss / 智联 …）。MatchDetail.vue 左上角要显示这个标签。 */
+    private String source;
     private String title;
     private String companyName;
     private String city;

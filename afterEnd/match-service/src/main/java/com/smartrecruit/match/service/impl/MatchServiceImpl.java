@@ -1,23 +1,39 @@
 package com.smartrecruit.match.service.impl;
 
 import com.alibaba.fastjson.JSON;
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.smartrecruit.common.result.Result;
 import com.smartrecruit.common.result.ResultCode;
+import com.smartrecruit.match.dto.MatchExplainRequest;
+import com.smartrecruit.match.dto.MatchExplainResponse;
 import com.smartrecruit.match.dto.MatchRequest;
 import com.smartrecruit.match.dto.MatchResponse;
+import com.smartrecruit.match.dto.RecommendDetailResponse;
+import com.smartrecruit.match.dto.RecommendItem;
+import com.smartrecruit.match.dto.RecommendRequest;
 import com.smartrecruit.match.entity.MatchRecord;
 import com.smartrecruit.match.feign.JobFeignClient;
 import com.smartrecruit.match.feign.ResumeFeignClient;
+import com.smartrecruit.match.feign.UserAiFeignClient;
+import com.smartrecruit.match.feign.dto.AiChatRequestDTO;
+import com.smartrecruit.match.feign.dto.AiChatResponseDTO;
 import com.smartrecruit.match.feign.dto.JobDetailDTO;
+import com.smartrecruit.match.feign.dto.JobPageDTO;
 import com.smartrecruit.match.feign.dto.ResumeDTO;
 import com.smartrecruit.match.mapper.MatchRecordMapper;
+import com.smartrecruit.match.scoring.MatchScoringEngine;
+import com.smartrecruit.match.scoring.ScoringDataLoader;
+import com.smartrecruit.match.scoring.SkillRelationGraph;
+import com.smartrecruit.match.scoring.model.JobProfile;
+import com.smartrecruit.match.scoring.model.JobSkillRef;
+import com.smartrecruit.match.scoring.model.MatchScoreResult;
+import com.smartrecruit.match.scoring.model.ResumeProfile;
 import com.smartrecruit.match.service.MatchService;
+import com.smartrecruit.match.service.ai.MatchExplainAssistant;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
-import java.math.RoundingMode;
 import java.util.*;
 
 @Slf4j
@@ -25,9 +41,26 @@ import java.util.*;
 @RequiredArgsConstructor
 public class MatchServiceImpl implements MatchService {
 
+    /** 批量推荐默认返回条数。前端不传 limit 时用它，避免一次性把整库岗位怼给页面。 */
+    private static final int DEFAULT_RECOMMEND_LIMIT = 20;
+
+    /**
+     * 单次拉取在招岗位的页大小。
+     *
+     * <p>当前库里在招岗位 43 条，一次取完足够；留到 500 是给数据增长留余量。
+     * 若 total 超过它，日志会告警——宁可日志吵，也不要静默少推荐几个岗位。
+     */
+    private static final int ON_SALE_PAGE_SIZE = 500;
+
+    /** 无法使用 AI 时的通道标识，与 user-service 的 AiChannel.NONE 对齐。 */
+    private static final String CHANNEL_NONE = "none";
+
     private final MatchRecordMapper matchRecordMapper;
     private final ResumeFeignClient resumeFeignClient;
     private final JobFeignClient jobFeignClient;
+    private final ScoringDataLoader scoringDataLoader;
+    private final UserAiFeignClient userAiFeignClient;
+    private final MatchExplainAssistant matchExplainAssistant;
 
     @Override
     public MatchResponse calculateMatch(MatchRequest request) {
@@ -43,12 +76,15 @@ public class MatchServiceImpl implements MatchService {
             throw new RuntimeException(ResultCode.JOB_NOT_FOUND.getMessage());
         }
 
-        // 计算匹配分数（简化版：基于城市、薪资、经验等）
-        BigDecimal score = calculateScore(resume, job);
+        // T16/P1：五维可解释匹配（技能40/城市20/薪资20/经验10/学历10）。
+        MatchScoreResult scored = scoreOne(resume, job);
 
         MatchResponse response = new MatchResponse();
-        response.setMatchScore(score);
-        response.setScoreDetail(buildScoreDetail(resume, job, score));
+        response.setMatchScore(scored.getTotal());
+        // 铁律 A：对外必须同时给五档，所以档位要提到顶层，不能只埋在 scoreDetail 的 JSON 里。
+        response.setBand(scored.getBand());
+        response.setBandLabel(scored.getBandLabel());
+        response.setScoreDetail(JSON.toJSONString(scored));
 
         return response;
     }
@@ -81,6 +117,178 @@ public class MatchServiceImpl implements MatchService {
         matchRecordMapper.insert(record);
 
         return convertToResponse(record);
+    }
+
+    @Override
+    public List<RecommendItem> recommend(RecommendRequest request) {
+        if (request == null || request.getResumeId() == null) {
+            throw new IllegalArgumentException("resumeId 不能为空");
+        }
+
+        ResumeDTO resume = getResume(request.getResumeId());
+        if (resume == null) {
+            throw new RuntimeException(ResultCode.RESUME_NOT_FOUND.getMessage());
+        }
+
+        List<JobDetailDTO> jobs = listOnSaleJobs();
+
+        BigDecimal minScore = request.getMinScore() == null ? BigDecimal.ZERO : request.getMinScore();
+        int limit = (request.getLimit() == null || request.getLimit() <= 0)
+                ? DEFAULT_RECOMMEND_LIMIT
+                : request.getLimit();
+
+        // 关系图与全库岗位技能只载入一次：43 个岗位逐个查会退化成 N+1，
+        // 而关系图每次重建的成本远高于"复用同一份"。
+        SkillRelationGraph graph = scoringDataLoader.loadRelationGraph();
+        Map<Long, List<JobSkillRef>> jobSkillsByJob = scoringDataLoader.loadJobSkillsByJob();
+        ResumeProfile resumeProfile = scoringDataLoader.loadResumeProfile(resume);
+
+        List<RecommendItem> items = new ArrayList<>(jobs.size());
+        for (JobDetailDTO job : jobs) {
+            // 逐条复用同一套打分逻辑，保证"批量推荐"和"单次匹配 /api/match/calculate"
+            // 两条路径对同一对简历-岗位给出的分数完全一致。
+            JobProfile jobProfile = scoringDataLoader.buildJobProfile(job, jobSkillsByJob);
+            MatchScoreResult scored = MatchScoringEngine.score(resumeProfile, jobProfile, graph);
+
+            if (scored.getTotal().compareTo(minScore) < 0) {
+                continue;
+            }
+            items.add(buildRecommendItem(job, scored));
+        }
+
+        // 分数相同时按 jobId 升序兜底：否则同一批数据在不同次调用里可能因为
+        // 排序稳定性依赖底层集合顺序而出现顺序抖动，违背"可复现"要求。
+        items.sort(Comparator.comparing(RecommendItem::getMatchScore).reversed()
+                .thenComparing(RecommendItem::getJobId));
+        return items.size() > limit ? new ArrayList<>(items.subList(0, limit)) : items;
+    }
+
+    @Override
+    public RecommendDetailResponse getRecommendDetail(Long resumeId, Long jobId) {
+        ResumeDTO resume = getResume(resumeId);
+        if (resume == null) {
+            throw new RuntimeException(ResultCode.RESUME_NOT_FOUND.getMessage());
+        }
+
+        JobDetailDTO job = getJob(jobId);
+        if (job == null) {
+            throw new RuntimeException(ResultCode.JOB_NOT_FOUND.getMessage());
+        }
+
+        MatchScoreResult scored = scoreOne(resume, job);
+
+        RecommendDetailResponse response = new RecommendDetailResponse();
+        response.setMatchScore(scored.getTotal());
+        response.setBand(scored.getBand());
+        response.setBandLabel(scored.getBandLabel());
+        response.setScoreDetail(JSON.toJSONString(scored));
+
+        response.setJobId(job.getId());
+        response.setSource(job.getSource());
+        response.setTitle(job.getTitle());
+        response.setCompanyName(job.getCompanyName());
+        response.setCity(job.getCity());
+        response.setSalaryRange(job.getSalaryRange());
+        response.setExperienceRequired(job.getExperienceRequired());
+        response.setEducationRequired(job.getEducationRequired());
+        response.setWelfare(job.getWelfare());
+        response.setDescription(job.getDescription());
+        response.setSkills(job.getSkills());
+
+        response.setResumeId(resume.getId());
+        response.setResumeName(resume.getFullName());
+        response.setExpectedCity(resume.getExpectedCity());
+        response.setExpectedSalary(resume.getExpectedSalary());
+
+        return response;
+    }
+
+    /**
+     * AI 增强解读（T16/P2）。
+     *
+     * <p>执行顺序刻意是"先算规则、再谈 AI"：
+     * 规则那一半无论如何都要算出来并返回，AI 只是锦上添花。
+     * 这样即使 user-service 全挂、用户没填 Key、免费额度用尽，
+     * 这个接口依然是一个<b>有效响应</b>，而不是一个错误。
+     */
+    @Override
+    public MatchExplainResponse explain(String authorization, Long userId, MatchExplainRequest request) {
+        long start = System.currentTimeMillis();
+
+        if (request == null || request.getResumeId() == null || request.getJobId() == null) {
+            throw new IllegalArgumentException("resumeId 与 jobId 不能为空");
+        }
+
+        ResumeDTO resume = getResume(request.getResumeId());
+        if (resume == null) {
+            throw new RuntimeException(ResultCode.RESUME_NOT_FOUND.getMessage());
+        }
+        JobDetailDTO job = getJob(request.getJobId());
+        if (job == null) {
+            throw new RuntimeException(ResultCode.JOB_NOT_FOUND.getMessage());
+        }
+
+        MatchScoreResult scored = scoreOne(resume, job);
+
+        MatchExplainResponse response = new MatchExplainResponse();
+        response.setMatchScore(scored.getTotal());
+        response.setBand(scored.getBand());
+        response.setBandLabel(scored.getBandLabel());
+        response.setGaps(scored.getGaps());
+        response.setGapNotes(scored.getGapNotes());
+        response.setHighlights(scored.getHighlights());
+
+        Long effectiveUserId = userId != null ? userId : request.getUserId();
+        if (effectiveUserId == null) {
+            // 没有身份就没有"谁的 Key / 谁的免费额度"这回事，直接降级，不调 AI。
+            response.setAiAvailable(false);
+            response.setSource(CHANNEL_NONE);
+            response.setReason("未识别到当前登录用户，无法使用 AI 增强；规则匹配结果不受影响");
+            response.setElapsedMs(System.currentTimeMillis() - start);
+            return response;
+        }
+
+        ResumeProfile profile = scoringDataLoader.loadResumeProfile(resume);
+
+        AiChatRequestDTO chatRequest = new AiChatRequestDTO();
+        chatRequest.setSystemPrompt(matchExplainAssistant.systemPrompt(scored.isPromptInjectionDetected()));
+        chatRequest.setUserPrompt(matchExplainAssistant.userPrompt(resume, profile, job, scored));
+        chatRequest.setMaxTokens(MatchExplainAssistant.EXPLAIN_MAX_TOKENS);
+
+        try {
+            Result<AiChatResponseDTO> feignResult = userAiFeignClient.chat(authorization, chatRequest);
+            AiChatResponseDTO data = feignResult == null ? null : feignResult.getData();
+
+            if (data == null) {
+                response.setAiAvailable(false);
+                response.setSource(CHANNEL_NONE);
+                response.setReason(feignResult == null
+                        ? "AI 服务没有返回内容，规则匹配结果不受影响"
+                        : "AI 服务返回异常：" + feignResult.getMessage());
+            } else {
+                response.setAiAvailable(data.isAiAvailable());
+                response.setUsedFreeTrial(data.isUsedFreeTrial());
+                response.setSource(data.getSource() == null ? CHANNEL_NONE : data.getSource());
+                response.setReason(data.getReason());
+                response.setModel(data.getModel());
+                response.setHttpStatus(data.getHttpStatus());
+                if (data.isOk()) {
+                    matchExplainAssistant.parseInto(data.getContent(), response);
+                }
+            }
+        } catch (Exception e) {
+            // 服务间调用失败（超时/503/Nacos 抖动）绝不能让整个接口 500：
+            // 降级成"没有 AI 文案"，规则结果照常返回。
+            log.warn("调用 user-service 的 AI 转发接口失败，本次降级为无 AI 文案: resumeId={}, jobId={}",
+                    request.getResumeId(), request.getJobId(), e);
+            response.setAiAvailable(false);
+            response.setSource(CHANNEL_NONE);
+            response.setReason("AI 服务暂时不可用（" + e.getClass().getSimpleName()
+                    + "），规则匹配结果不受影响，可稍后重试");
+        }
+
+        response.setElapsedMs(System.currentTimeMillis() - start);
+        return response;
     }
 
     @Override
@@ -129,51 +337,60 @@ public class MatchServiceImpl implements MatchService {
         }
     }
 
-    private BigDecimal calculateScore(ResumeDTO resume, JobDetailDTO job) {
-        // 简化匹配算法，可根据实际需求调整
-        double score = 50.0;
-
-        // 城市匹配
-        if (resume.getExpectedCity() != null && job.getCity() != null) {
-            if (resume.getExpectedCity().equals(job.getCity())) {
-                score += 15.0;
+    /**
+     * 拉取全部在招岗位。job-service 的 /list 内部已固定 status=1，
+     * 所以这里拿到的都是"已上线"的岗位。
+     *
+     * <p>失败时返回空列表而不是抛异常：推荐页拿不到岗位时应该显示
+     * "暂无在招岗位"，而不是整个页面 500。
+     */
+    private List<JobDetailDTO> listOnSaleJobs() {
+        try {
+            Result<JobPageDTO> result = jobFeignClient.searchOnSaleJobs(1, ON_SALE_PAGE_SIZE);
+            JobPageDTO page = result == null ? null : result.getData();
+            if (page == null || page.getRecords() == null) {
+                return Collections.emptyList();
             }
-        }
-
-        // 薪资匹配（简单对比）
-        if (resume.getExpectedSalary() != null && job.getSalaryRange() != null) {
-            score += 15.0;
-        }
-
-        // 技能匹配（需要扩展，这里简化处理）
-        if (resume.getSummary() != null && job.getDescription() != null) {
-            // 简单的关键词匹配
-            String resumeText = resume.getSummary().toLowerCase();
-            String jobText = job.getDescription().toLowerCase();
-            String[] keywords = {"java", "python", "spring", "mysql", "redis"};
-            int matchCount = 0;
-            for (String keyword : keywords) {
-                if (resumeText.contains(keyword) && jobText.contains(keyword)) {
-                    matchCount++;
-                }
+            if (page.getTotal() != null && page.getTotal() > page.getRecords().size()) {
+                log.warn("在招岗位共 {} 个，超过单页上限 {}，本次推荐未覆盖全部岗位",
+                        page.getTotal(), ON_SALE_PAGE_SIZE);
             }
-            score += matchCount * 5.0;
+            return page.getRecords();
+        } catch (Exception e) {
+            log.error("获取在招岗位列表失败", e);
+            return Collections.emptyList();
         }
-
-        // 限制分数范围 0-100
-        score = Math.max(0, Math.min(100, score));
-
-        return BigDecimal.valueOf(score).setScale(2, RoundingMode.HALF_UP);
     }
 
-    private String buildScoreDetail(ResumeDTO resume, JobDetailDTO job, BigDecimal score) {
-        Map<String, Object> detail = new HashMap<>();
-        detail.put("resumeName", resume.getFullName());
-        detail.put("jobTitle", job.getTitle());
-        detail.put("companyName", job.getCompanyName());
-        detail.put("cityMatch", Objects.equals(resume.getExpectedCity(), job.getCity()));
-        detail.put("calculatedAt", new Date());
-        return JSON.toJSONString(detail);
+    private RecommendItem buildRecommendItem(JobDetailDTO job, MatchScoreResult scored) {
+        RecommendItem item = new RecommendItem();
+        item.setJobId(job.getId());
+        item.setTitle(job.getTitle());
+        item.setCompanyName(job.getCompanyName());
+        item.setCity(job.getCity());
+        item.setSalaryRange(job.getSalaryRange());
+        item.setExperienceRequired(job.getExperienceRequired());
+        item.setEducationRequired(job.getEducationRequired());
+        item.setWelfare(job.getWelfare());
+        item.setMatchScore(scored.getTotal());
+        item.setBand(scored.getBand());
+        item.setBandLabel(scored.getBandLabel());
+        item.setScoreDetail(JSON.toJSONString(scored));
+        return item;
+    }
+
+    /**
+     * 单条（简历, 岗位）打分：装配数据 + 调引擎。
+     *
+     * <p>打分本身全在 {@link MatchScoringEngine} 里（纯函数），这里只负责把
+     * 跨服务拿到的简历、岗位与本库的关系图/技能表拼起来。
+     */
+    private MatchScoreResult scoreOne(ResumeDTO resume, JobDetailDTO job) {
+        ResumeProfile resumeProfile = scoringDataLoader.loadResumeProfile(resume);
+        SkillRelationGraph graph = scoringDataLoader.loadRelationGraph();
+        Map<Long, List<JobSkillRef>> jobSkillsByJob = scoringDataLoader.loadJobSkillsByJob();
+        JobProfile jobProfile = scoringDataLoader.buildJobProfile(job, jobSkillsByJob);
+        return MatchScoringEngine.score(resumeProfile, jobProfile, graph);
     }
 
     private MatchResponse convertToResponse(MatchRecord record) {
@@ -184,6 +401,20 @@ public class MatchServiceImpl implements MatchService {
         response.setJobId(record.getJobId());
         response.setMatchScore(record.getMatchScore());
         response.setScoreDetail(record.getScoreDetail());
+        // 档位是从库里存的 scoreDetail JSON 里回读的（match_record 没有单独的 band 列）。
+        // 旧数据里没有 band 字段 → 这里保持 null，前端按"档位缺失"降级显示即可（需求书 4.5：
+        // 容忍旧格式，不做数据迁移）。解析失败也不能让整个响应炸掉。
+        try {
+            if (record.getScoreDetail() != null && !record.getScoreDetail().isBlank()) {
+                MatchScoreResult stored = JSON.parseObject(record.getScoreDetail(), MatchScoreResult.class);
+                if (stored != null) {
+                    response.setBand(stored.getBand());
+                    response.setBandLabel(stored.getBandLabel());
+                }
+            }
+        } catch (Exception e) {
+            log.warn("回读历史 match_record.score_detail 的档位失败（按旧数据降级处理）: id={}", record.getId(), e);
+        }
         response.setIsFavorite(record.getIsFavorite());
         response.setIsIgnored(record.getIsIgnored());
         return response;

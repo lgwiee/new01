@@ -42,6 +42,8 @@ const navLinks = [
   { path: '/seeker/home', label: '首页' },
   { path: '/seeker/jobs', label: '职位' },
   { path: '/seeker/match', label: '智能匹配' },
+  { path: '/seeker/applications', label: '我的投递' },
+  { path: '/seeker/stories', label: '经历素材' },
   { path: '/seeker/resume', label: '简历管理' }
 ]
 

@@ -1,0 +1,278 @@
+package com.smartrecruit.job.service.impl;
+
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.smartrecruit.job.client.BossApiClient;
+import com.smartrecruit.job.dto.BossJobItem;
+import com.smartrecruit.job.dto.IngestRequest;
+import com.smartrecruit.job.dto.IngestResponse;
+import com.smartrecruit.job.entity.Job;
+import com.smartrecruit.job.entity.JobSkill;
+import com.smartrecruit.job.entity.SkillTag;
+import com.smartrecruit.job.entity.SpiderLog;
+import com.smartrecruit.job.mapper.JobMapper;
+import com.smartrecruit.job.mapper.JobSkillMapper;
+import com.smartrecruit.job.mapper.SkillTagMapper;
+import com.smartrecruit.job.mapper.SpiderLogMapper;
+import com.smartrecruit.job.service.JobIngestService;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.util.DigestUtils;
+
+import java.nio.charset.StandardCharsets;
+import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
+
+/**
+ * 采集入库实现。
+ *
+ * 去重策略：以职位详情页 URL 的 MD5 作为指纹写入 spider_log，
+ * 已存在则跳过（status=0 的重复记录不入 spider_log，只计数）。
+ * 这样重复采集同一批职位不会产生脏数据。
+ */
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class JobIngestServiceImpl implements JobIngestService {
+
+    private final BossApiClient bossApiClient;
+    private final JobMapper jobMapper;
+    private final JobSkillMapper jobSkillMapper;
+    private final SkillTagMapper skillTagMapper;
+    private final SpiderLogMapper spiderLogMapper;
+    private final ObjectMapper objectMapper;
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public IngestResponse ingest(IngestRequest request) {
+        List<BossJobItem> items;
+
+        if (request.getRawText() != null && !request.getRawText().isBlank()) {
+            // 导入模式：管理端大盘里手工粘贴的爬取结果，不发起网络采集
+            items = parseRawText(request.getRawText());
+            log.info("导入模式：从粘贴文本解析出 {} 条记录", items.size());
+        } else {
+            if (request.getQuery() == null || request.getQuery().isBlank()) {
+                throw new IllegalArgumentException("搜索关键词不能为空");
+            }
+            items = bossApiClient.search(request);
+            log.info("采集端返回 {} 条，开始入库", items.size());
+        }
+
+        int inserted = 0;
+        int duplicated = 0;
+        int failed = 0;
+        List<String> failures = new ArrayList<>();
+
+        for (BossJobItem item : items) {
+            try {
+                if (item.getSourceUrl() == null || item.getSourceUrl().isBlank()) {
+                    failed++;
+                    failures.add("缺少 source_url: " + item.getTitle());
+                    continue;
+                }
+
+                String urlHash = DigestUtils.md5DigestAsHex(
+                        item.getSourceUrl().getBytes(StandardCharsets.UTF_8));
+
+                if (spiderLogMapper.countByUrlHash(urlHash) > 0) {
+                    duplicated++;
+                    continue;
+                }
+
+                Job job = convertToJob(item);
+                jobMapper.insert(job);
+
+                saveSkills(job.getId(), item.getSkills());
+
+                spiderLogMapper.insert(new SpiderLog(urlHash, item.getSourceUrl(), 1));
+                inserted++;
+
+            } catch (Exception e) {
+                failed++;
+                failures.add(item.getTitle() + " -> " + e.getMessage());
+                log.error("职位入库失败: {}", item.getTitle(), e);
+            }
+        }
+
+        if (!failures.isEmpty()) {
+            log.warn("本次入库失败明细: {}", failures);
+        }
+
+        log.info("入库完成：拉取 {} 条，新增 {} 条，重复 {} 条，失败 {} 条",
+                items.size(), inserted, duplicated, failed);
+
+        return new IngestResponse(items.size(), inserted, duplicated, failed);
+    }
+
+    /**
+     * 从粘贴文本里提取 JSON 数组。
+     *
+     * <p>导出的采集结果常混着命令行输出（进度条、日志行等），所以不能直接
+     * 拿去反序列化。这里截取第一个 '[' 到最后一个 ']' 之间的内容，
+     * 把前后杂质都丢掉。
+     */
+    private List<BossJobItem> parseRawText(String rawText) {
+        int start = rawText.indexOf('[');
+        int end = rawText.lastIndexOf(']');
+        if (start < 0 || end <= start) {
+            throw new IllegalArgumentException("文本里没找到 JSON 数组，内容需要以 [ 开始、以 ] 结束");
+        }
+
+        String json = rawText.substring(start, end + 1);
+        try {
+            List<BossJobItem> items = objectMapper.readValue(
+                    json, new TypeReference<List<BossJobItem>>() {});
+            if (items == null || items.isEmpty()) {
+                throw new IllegalArgumentException("JSON 数组是空的，没有可入库的记录");
+            }
+            return items;
+        } catch (JsonProcessingException e) {
+            throw new IllegalArgumentException("JSON 解析失败：" + e.getOriginalMessage());
+        }
+    }
+
+    private Job convertToJob(BossJobItem item) {
+        // 采集端返回的文本长度不可控，逐字段按数据库列宽截断，
+        // 否则会出现 "Data too long for column 'welfare'" 这类入库失败。
+        Job job = new Job();
+        job.setSource(truncate(item.getSource() != null ? item.getSource() : "boss", 30));
+        job.setSourceUrl(item.getSourceUrl());
+        job.setTitle(truncate(item.getTitle(), 100));
+        job.setCompanyName(truncate(item.getCompany(), 50));
+        job.setCity(truncate(buildCity(item), 20));
+        job.setSalaryRange(truncate(item.getSalary(), 30));
+        job.setExperienceRequired(truncate(item.getExperience(), 30));
+        job.setEducationRequired(truncate(item.getEducation(), 30));
+        job.setWelfare(truncate(joinList(item.getWelfare()), 100));
+        job.setDescription(buildDescription(item));
+        job.setRawText(item.getRawText());
+        job.setStatus(1);
+
+        LocalDateTime now = LocalDateTime.now();
+        // 采集端不返回发布时间，这里用采集时刻填充。
+        // 否则 published_at 全为 NULL，列表按它倒序排等于没排。
+        job.setPublishedAt(now);
+        job.setCreatedAt(now);
+        job.setUpdatedAt(now);
+        return job;
+    }
+
+    /**
+     * job 表没有 district 字段，这里把城市与区县合并到 city。
+     * 注意 BOSS 的区县名常常已经带城市前缀（如 城市"长沙" + 区县"长沙县"），
+     * 直接拼接会得到"长沙长沙县"，所以区县已包含城市名时只取区县。
+     */
+    private String buildCity(BossJobItem item) {
+        String city = item.getCity() == null ? "" : item.getCity().trim();
+        String district = item.getDistrict() == null ? "" : item.getDistrict().trim();
+
+        if (district.isEmpty()) {
+            return city;
+        }
+        if (city.isEmpty() || district.startsWith(city)) {
+            return district;
+        }
+        return city + district;
+    }
+
+    /** 搜索结果不含 JD 正文，用结构化信息拼一段摘要存 description */
+    private String buildDescription(BossJobItem item) {
+        StringBuilder sb = new StringBuilder();
+        appendIfNotBlank(sb, "行业", item.getIndustry());
+        appendIfNotBlank(sb, "规模", item.getScale());
+        appendIfNotBlank(sb, "融资阶段", item.getStage());
+        appendIfNotBlank(sb, "招聘者", item.getBossName());
+        appendIfNotBlank(sb, "职位", item.getBossTitle());
+        appendIfNotBlank(sb, "技能", joinList(item.getSkills()));
+        return sb.toString();
+    }
+
+    private void appendIfNotBlank(StringBuilder sb, String label, String value) {
+        if (value != null && !value.isBlank()) {
+            if (sb.length() > 0) {
+                sb.append("；");
+            }
+            sb.append(label).append("：").append(value.trim());
+        }
+    }
+
+    /**
+     * 技能落库：skill_tag 不存在则创建，再写 job_skill 关联。
+     */
+    private void saveSkills(Long jobId, List<String> skills) {
+        if (jobId == null || skills == null || skills.isEmpty()) {
+            return;
+        }
+
+        // 注意：这里必须按 skill_id 去重，不能只按名称去重！
+        //
+        // 实测踩坑：BOSS 返回的技能里同时有 "AI" 和 "ai"，字符串不相等，
+        // 按名称去重会放行两条；但 MySQL 的 utf8mb4_0900_ai_ci 排序规则
+        // **大小写不敏感**，SELECT tag_name='ai' 会命中已插入的 'AI'，
+        // 于是两个名字解析出同一个 skill_id，再插 job_skill 就撞
+        // uk_job_skill(job_id, skill_id) 报 Duplicate entry '45-65'。
+        //
+        // 按 skill_id 去重可以天然覆盖大小写、首尾空白、超长截断等所有
+        // "名字不同但落库后同一个" 的情况。
+        Set<Long> uniqueSkillIds = new LinkedHashSet<>();
+        for (String skill : skills) {
+            if (skill == null || skill.isBlank()) {
+                continue;
+            }
+            // skill_tag.tag_name 为 varchar(30)，超长截断避免入库报错
+            uniqueSkillIds.add(findOrCreateSkillTag(truncate(skill, 30)));
+        }
+
+        for (Long skillId : uniqueSkillIds) {
+            JobSkill jobSkill = new JobSkill();
+            jobSkill.setJobId(jobId);
+            jobSkill.setSkillId(skillId);
+            jobSkill.setWeight(1);
+            jobSkillMapper.insert(jobSkill);
+        }
+    }
+
+    private Long findOrCreateSkillTag(String name) {
+        SkillTag exist = skillTagMapper.selectOne(
+                Wrappers.<SkillTag>lambdaQuery()
+                        .eq(SkillTag::getTagName, name)
+                        .last("LIMIT 1"));
+
+        if (exist != null) {
+            return exist.getId();
+        }
+
+        SkillTag tag = new SkillTag();
+        tag.setTagName(name);
+        tag.setCategory("boss");
+        skillTagMapper.insert(tag);
+        return tag.getId();
+    }
+
+    private String joinList(List<String> values) {
+        if (values == null || values.isEmpty()) {
+            return null;
+        }
+        return String.join("、", values);
+    }
+
+    /**
+     * 按数据库列宽截断，防止采集到的长文本把整条记录写崩。
+     * 按字符数截断（不是字节），中文不会被切坏。
+     */
+    private String truncate(String value, int maxLength) {
+        if (value == null) {
+            return null;
+        }
+        String trimmed = value.trim();
+        return trimmed.length() <= maxLength ? trimmed : trimmed.substring(0, maxLength);
+    }
+}

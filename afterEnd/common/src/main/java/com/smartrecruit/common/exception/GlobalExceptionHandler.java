@@ -36,8 +36,12 @@ public class GlobalExceptionHandler {
      */
     @ExceptionHandler(IllegalArgumentException.class)
     public Result<Void> handleIllegalArgumentException(IllegalArgumentException e) {
-        log.error("参数异常：", e);
-        return Result.error(ResultCode.BAD_REQUEST);
+        // 只记一行消息、不打堆栈：参数错误是调用方的问题，
+        // 打完整堆栈会把日志淹掉，真出故障时反而找不到线索。
+        log.warn("参数异常：{}", e.getMessage());
+        // 必须带上具体原因。只返回笼统的"请求参数错误"会让前端没法定位
+        // 是哪个字段不合法，例如"职位状态只能是 0（下线）或 1（上线）"。
+        return Result.error(ResultCode.BAD_REQUEST.getCode(), e.getMessage());
     }
 
     /**
