@@ -34,3 +34,6 @@ build/
 
 ### Sensitive Config ###
 **/application.yaml
+
+### 上传的简历原文件（用户隐私，绝不入库）###
+uploads/

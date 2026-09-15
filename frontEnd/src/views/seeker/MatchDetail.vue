@@ -3,6 +3,7 @@ import { ref, onMounted, computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Location, Money, ArrowLeft } from '@element-plus/icons-vue'
 import { getRecommendDetail, explainMatch } from '@/api/match'
+import { getJobCredibility } from '@/api/job'
 import {
   parseScoreDetail,
   normalizeDimensions,
@@ -103,6 +104,9 @@ async function loadDetail() {
   try {
     const res = await getRecommendDetail(resumeId, jobId)
     detail.value = res?.data
+    // T19：可信度单独拉，与匹配详情并行失败互不影响。
+    // 它不参与五维总分，也不该因为拿不到就阻断匹配详情的展示。
+    loadCredibility()
   } catch (e) {
     console.error('加载匹配详情失败:', e)
     errorMsg.value = '加载失败，请稍后重试'
@@ -110,6 +114,31 @@ async function loadDetail() {
     loading.value = false
   }
 }
+
+// ==================== T19：岗位可信度提示 ====================
+// 只显示"等级 + 主要信号"，完整清单在岗位详情页看。
+// 这里刻意不做成可展开的清单：匹配详情页的主角是匹配结果，
+// 塞一整屏信号进去会喧宾夺主。
+const credibility = ref(null)
+
+async function loadCredibility() {
+  try {
+    const res = await getJobCredibility(jobId)
+    credibility.value = res?.data || null
+  } catch (e) {
+    credibility.value = null
+  }
+}
+
+const credTip = computed(() => {
+  const r = credibility.value
+  if (!r) return ''
+  const negatives = (r.signals || []).filter(s => s.delta < 0)
+  const head = `该岗位可信度 ${r.credibilityLevel}·${r.credibilityLabel}`
+  if (!negatives.length) return head + '：未命中负面信号'
+  const names = negatives.slice(0, 2).map(s => s.codeLabel).join('、')
+  return head + '：' + names + (negatives.length > 2 ? ` 等 ${negatives.length} 条` : '')
+})
 
 function goBack() {
   router.back()
@@ -290,6 +319,10 @@ onMounted(loadDetail)
           <div class="skill-tags" v-if="detail.skills && detail.skills.length">
             <span v-for="skill in detail.skills" :key="skill" class="skill-tag">{{ skill }}</span>
           </div>
+
+          <!-- T19：可信度提示。贴在岗位信息区末尾，与匹配维度分析分开，
+               避免被误读成"匹配分里扣了这一项"。 -->
+          <p v-if="credTip" class="match-cred">{{ credTip }}</p>
         </div>
 
         <div class="job-section" v-if="detail.description">
@@ -775,6 +808,14 @@ onMounted(loadDetail)
   flex-wrap: wrap;
   gap: 8px;
   margin-top: 4px;
+}
+
+/* T19：可信度提示，中性灰 —— 是提示不是警告 */
+.match-cred {
+  margin: 12px 0 0;
+  font-size: 12px;
+  color: #78716c;
+  line-height: 1.6;
 }
 
 .skill-tag {

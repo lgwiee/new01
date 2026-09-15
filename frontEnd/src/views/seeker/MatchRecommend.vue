@@ -7,6 +7,7 @@ import { Location, Money, TrendCharts, RefreshRight } from '@element-plus/icons-
 import { useUserStore } from '@/store/user'
 import { getResumeList } from '@/api/resume'
 import { getRecommend } from '@/api/match'
+import { getJobCredibility } from '@/api/job'
 import { getAiQuota } from '@/api/user'
 import { parseScoreDetail, bandMeta, bandOfScore } from '@/utils/matchScore'
 
@@ -120,6 +121,11 @@ async function loadRecommend() {
       : 0
     stats.value = { totalMatches: total, avgScore: avg }
 
+    // T19：补拉岗位可信度。刻意**放在匹配结果之后**单独拉：
+    // 可信度是"岗位 vs 真实性"，与匹配分（岗位 vs 简历）是两件事，
+    // 不参与五维总分，也不该拖慢匹配的出结果速度 —— 拉不到就整行不显示。
+    loadCredibility()
+
     // 动画
     nextTick(initAnimation)
     nextTick(animateRings)
@@ -129,6 +135,40 @@ async function loadRecommend() {
   } finally {
     loading.value = false
   }
+}
+
+// ==================== T19：岗位可信度提示 ====================
+
+/** jobId -> 可信度报告（拉不到的记 null，模板里整行不渲染） */
+const credMap = ref({})
+
+async function loadCredibility() {
+  const ids = [...new Set(matches.value.map(m => m.jobId))]
+    .filter(id => id && credMap.value[id] === undefined)
+  await Promise.all(ids.map(async id => {
+    try {
+      const res = await getJobCredibility(id)
+      credMap.value[id] = res.data
+    } catch (e) {
+      credMap.value[id] = null
+    }
+  }))
+}
+
+/**
+ * 一行提示文案，如「该岗位可信度 L4·信号可疑：猎头代招、匿名公司名」。
+ *
+ * <p>刻意<b>只放一行、不改五维展示</b>：可信度不是匹配质量，
+ * 它只是提示"这个岗位本身的信息是否齐备"，两者混在一起会让人误以为分数被扣过。
+ */
+function credTip(jobId) {
+  const r = credMap.value[jobId]
+  if (!r) return ''
+  const negatives = (r.signals || []).filter(s => s.delta < 0)
+  const head = `该岗位可信度 ${r.credibilityLevel}·${r.credibilityLabel}`
+  if (!negatives.length) return head + '：未命中负面信号'
+  const names = negatives.slice(0, 2).map(s => s.codeLabel).join('、')
+  return head + '：' + names + (negatives.length > 2 ? ` 等 ${negatives.length} 条` : '')
 }
 
 // -- 配色 --
@@ -390,6 +430,9 @@ onUnmounted(() => {
                     {{ match.salary }}
                   </span>
                 </div>
+
+                <!-- T19：可信度提示。独立于五维匹配展示，不参与匹配分。 -->
+                <p v-if="credTip(match.jobId)" class="match-cred">{{ credTip(match.jobId) }}</p>
               </div>
 
               <!-- Reasons (维度评分) -->
@@ -756,6 +799,15 @@ onUnmounted(() => {
   align-items: center;
   gap: 16px;
   margin-top: 4px;
+}
+
+/* T19：可信度提示。用中性灰而非红色 —— 它是提示，不是警告，
+   配色一旦太抢眼就会被读成"这个岗位有问题"。 */
+.match-cred {
+  margin: 8px 0 0;
+  font-size: 12px;
+  color: #78716c;
+  line-height: 1.6;
 }
 
 .match-meta__item {

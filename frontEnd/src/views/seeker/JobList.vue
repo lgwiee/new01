@@ -1,7 +1,7 @@
 <script setup>
 import { ref, computed, onMounted } from 'vue'
 import { useRoute } from 'vue-router'
-import { getJobList, getFilterOptions, getJobDetail } from '@/api/job'
+import { getJobList, getFilterOptions, getJobDetail, getJobCredibility } from '@/api/job'
 import {
   Search,
   Location,
@@ -28,25 +28,46 @@ const detailLoading = ref(false)
 
 // 筛选状态
 const activeFilters = ref({
+  industry: '',
   city: '',
   experience: '',
-  education: ''
+  education: '',
+  companyScale: '',
+  // T19：招聘方身份与可信度。默认空 = 返回全部 —— "筛掉可疑"必须由用户主动选择，
+  // 系统不替用户决定他不该看哪些岗位（我们的分级只是信号提示，不是真假判决）。
+  employerType: '',
+  credibilityLevel: '',
+  // T23/P3：数据来源（boss / zhilian）。值来自 SELECT DISTINCT source，
+  // 目前库里只有 boss 一项 —— 智联真实入库后会自动变成两项。
+  // 不做"只有一个值就隐藏"的处理：否则等第二项出现时筛选栏会突然多一行。
+  source: ''
 })
 const searchKeyword = ref('')
-const filterInput = ref({ city: '', experience: '', education: '' })
+const filterInput = ref({
+  industry: '', city: '', experience: '', education: '', companyScale: '',
+  employerType: '', credibilityLevel: '', source: ''
+})
 
 // 筛选选项（从接口获取）
 const filterOptions = ref({
+  industry: [],
   city: [],
   experience: [],
-  education: []
+  education: [],
+  companyScale: [],
+  employerType: [],
+  credibilityLevel: [],
+  source: []
 })
 
 // 获取筛选选项
 async function fetchFilterOptions() {
   try {
     const res = await getFilterOptions()
-    filterOptions.value = res.data || { city: [], experience: [], education: [] }
+    filterOptions.value = res.data || {
+      industry: [], city: [], experience: [], education: [], companyScale: [],
+      employerType: [], credibilityLevel: [], source: []
+    }
   } catch (e) {
     console.error('获取筛选选项失败', e)
   }
@@ -71,9 +92,14 @@ async function fetchJobs() {
       page: currentPage.value,
       size: pageSize.value,
       keyword: searchKeyword.value || undefined,
+      industry: activeFilters.value.industry || undefined,
       city: activeFilters.value.city || undefined,
       experience: activeFilters.value.experience || undefined,
-      education: activeFilters.value.education || undefined
+      education: activeFilters.value.education || undefined,
+      companyScale: activeFilters.value.companyScale || undefined,
+      employerType: activeFilters.value.employerType || undefined,
+      credibilityLevel: activeFilters.value.credibilityLevel || undefined,
+      source: activeFilters.value.source || undefined
     })
     jobs.value = res.data.records || []
     total.value = res.data.total || 0
@@ -97,7 +123,10 @@ function setFilter(key, value) {
 }
 
 function clearAll() {
-  activeFilters.value = { city: '', experience: '', education: '' }
+  activeFilters.value = {
+    industry: '', city: '', experience: '', education: '', companyScale: '',
+    employerType: '', credibilityLevel: '', source: ''
+  }
   searchKeyword.value = ''
   currentPage.value = 1
   fetchJobs()
@@ -151,6 +180,81 @@ function daysAgo(dateStr) {
 function companyLogo(name) {
   if (!name) return '??'
   return name.slice(0, 2)
+}
+
+// ==================== T23/P0：数据新鲜度 ====================
+// 三个时间必须分开说，不能混用：
+//   publishedAt = 平台发布于（BOSS 上挂出来的时间，可能是一年前的岗位）
+//   createdAt   = 首次采集（我们第一次入库）
+//   updatedAt   = 最近更新（我们最后一次写入/刷新）—— "数据有多旧"看的是它
+// 卡片上已有的 daysAgo(publishedAt) 不动，这里加的是第二条、且不抢眼。
+
+/** 采集时间文案。days 为 null 时如实说"未知"，不填 0 天。 */
+function freshnessText(job) {
+  const d = job.freshnessDays
+  if (d === null || d === undefined) return '采集时间未知'
+  if (d <= 0) return '数据采集于今天'
+  if (d === 1) return '数据采集于 1 天前'
+  return `数据采集于 ${d} 天前`
+}
+
+/**
+ * 是否给轻微提示色。
+ *
+ * <p>只到"轻微"为止 —— 理由与 T19 的中性灰原则一致：数据旧是<b>我们的采集节奏</b>问题，
+ * 不是这个岗位有问题。做成红色警告等于把"我们没刷新"的责任拍到招聘方身上。
+ */
+function isStale(job) {
+  const lv = job.freshnessLevel
+  return lv === 'STALE' || lv === 'VERY_STALE'
+}
+
+/** 来源标签文案。T23/P3：智联接入后这里会显示"智联"。 */
+function sourceLabel(source) {
+  if (!source) return ''
+  return source === 'boss' ? 'BOSS' : source === 'zhilian' ? '智联' : source
+}
+
+// ==================== T19：招聘方身份与岗位可信度 ====================
+
+/** 可信度等级 -> 徽标配色。L1 绿 -> L5 红，与"越靠后越要留意"的直觉一致。 */
+function credibilityClass(level) {
+  return 'cred-badge cred-badge--' + (level || 'L3').toLowerCase()
+}
+
+/**
+ * 徽标上的悬浮说明。
+ *
+ * <p>列表接口只返回等级不返回信号清单（避免每条岗位都带上十几条信号把响应撑大），
+ * 所以这里在**鼠标移上去时**才去拉单条报告，并按 jobId 缓存 ——
+ * 既不拖慢列表，又能让用户悬停即看到"为什么是这个等级"。
+ */
+const credibilityCache = ref({})
+const credibilityLoading = ref({})
+
+async function loadCredibility(jobId) {
+  if (!jobId || credibilityCache.value[jobId] || credibilityLoading.value[jobId]) return
+  credibilityLoading.value[jobId] = true
+  try {
+    const res = await getJobCredibility(jobId)
+    credibilityCache.value[jobId] = res.data
+  } catch (e) {
+    // 拿不到就只显示等级，不让徽标变成报错入口
+    credibilityCache.value[jobId] = null
+  } finally {
+    credibilityLoading.value[jobId] = false
+  }
+}
+
+/** 悬浮框里的信号摘要（最多 3 条，完整的在点开详情里看）。 */
+function credibilityTip(job) {
+  const report = credibilityCache.value[job.id]
+  const head = `${job.employerTypeLabel || '未识别'} · ${job.credibilityLevel || '-'}`
+  if (!report) return head + '（信号加载中…）'
+  const negatives = (report.signals || []).filter(s => s.delta < 0)
+  if (!negatives.length) return head + '：未命中任何负面信号'
+  const text = negatives.slice(0, 3).map(s => s.codeLabel).join('、')
+  return head + '：' + text + (negatives.length > 3 ? ` 等 ${negatives.length} 条` : '')
 }
 
 // 公司配色 - 基于公司名
@@ -209,7 +313,26 @@ onMounted(() => {
           <div class="filter-tags">
             <span class="filter-label">筛选：</span>
 
-            <div class="filter-group">
+            <!-- 行业 / 公司规模 两组加了 v-if：库里存量 159 行这两列还是 NULL
+                 （新采集覆盖前接口返回空数组），不判 length 会多出两条空标签栏 -->
+            <div v-if="filterOptions.industry?.length" class="filter-group">
+              <span class="filter-group__title">行业</span>
+              <button
+                v-for="ind in filterOptions.industry"
+                :key="ind"
+                class="filter-tag"
+                :class="{ 'filter-tag--active': activeFilters.industry === ind }"
+                @click="setFilter('industry', ind)"
+              >{{ ind }}</button>
+              <input
+                v-model="filterInput.industry"
+                class="filter-input"
+                placeholder="自定义..."
+                @keyup.enter="applyCustomFilter('industry')"
+              />
+            </div>
+
+            <div v-if="filterOptions.city?.length" class="filter-group">
               <span class="filter-group__title">城市</span>
               <button
                 v-for="loc in filterOptions.city"
@@ -260,6 +383,61 @@ onMounted(() => {
               />
             </div>
 
+            <div v-if="filterOptions.companyScale?.length" class="filter-group">
+              <span class="filter-group__title">公司规模</span>
+              <button
+                v-for="scale in filterOptions.companyScale"
+                :key="scale"
+                class="filter-tag"
+                :class="{ 'filter-tag--active': activeFilters.companyScale === scale }"
+                @click="setFilter('companyScale', scale)"
+              >{{ scale }}</button>
+              <input
+                v-model="filterInput.companyScale"
+                class="filter-input"
+                placeholder="自定义..."
+                @keyup.enter="applyCustomFilter('companyScale')"
+              />
+            </div>
+
+            <!-- T19：招聘方身份 / 可信度 两组追加在既有 5 组之后。
+                 顺序不动（行业→城市→经验→学历→公司规模是用户认可过的顺序），
+                 新增的两组只能排在后面。 -->
+            <div v-if="filterOptions.employerType?.length" class="filter-group">
+              <span class="filter-group__title">招聘方身份</span>
+              <button
+                v-for="type in filterOptions.employerType"
+                :key="type"
+                class="filter-tag"
+                :class="{ 'filter-tag--active': activeFilters.employerType === type }"
+                @click="setFilter('employerType', type)"
+              >{{ type }}</button>
+            </div>
+
+            <div v-if="filterOptions.credibilityLevel?.length" class="filter-group">
+              <span class="filter-group__title">可信度</span>
+              <button
+                v-for="lv in filterOptions.credibilityLevel"
+                :key="lv"
+                class="filter-tag"
+                :class="{ 'filter-tag--active': activeFilters.credibilityLevel === lv }"
+                @click="setFilter('credibilityLevel', lv)"
+              >{{ lv }}</button>
+            </div>
+
+            <!-- T23/P3：来源。T17 时因只有 boss 一个值被去掉，智联接入后重新有意义。
+                 注意：在真实采到智联数据之前，这个数组仍只有 ["boss"] 一项。 -->
+            <div v-if="filterOptions.source?.length" class="filter-group">
+              <span class="filter-group__title">来源</span>
+              <button
+                v-for="src in filterOptions.source"
+                :key="src"
+                class="filter-tag"
+                :class="{ 'filter-tag--active': activeFilters.source === src }"
+                @click="setFilter('source', src)"
+              >{{ sourceLabel(src) || src }}</button>
+            </div>
+
             <button
               v-if="activeFilterCount > 0"
               class="clear-btn"
@@ -285,6 +463,8 @@ onMounted(() => {
 
         <!-- Job Grid -->
         <div v-else class="job-grid">
+          <!-- 卡片默认全部展示：不按可信度隐藏任何一条。
+               隐藏 L4/L5 等于替用户做决定，而我们的分级只是信号提示。 -->
           <article
             v-for="job in jobs"
             :key="job.id"
@@ -298,10 +478,34 @@ onMounted(() => {
                 :style="{ background: companyColor(job.companyName) }"
               >{{ companyLogo(job.companyName) }}</div>
               <div class="job-card__meta">
+                <div class="job-card__badges">
+                  <el-tooltip
+                    v-if="job.employerTypeLabel"
+                    :content="credibilityTip(job)"
+                    placement="top"
+                    @show="loadCredibility(job.id)"
+                  >
+                    <span class="employer-tag">{{ job.employerTypeLabel }}</span>
+                  </el-tooltip>
+                  <el-tooltip
+                    v-if="job.credibilityLevel"
+                    :content="credibilityTip(job)"
+                    placement="top"
+                    @show="loadCredibility(job.id)"
+                  >
+                    <span :class="credibilityClass(job.credibilityLevel)">{{ job.credibilityLevel }}</span>
+                  </el-tooltip>
+                </div>
                 <div class="job-card__posted">
                   <el-icon><Clock /></el-icon>
                   {{ daysAgo(job.publishedAt) }}
                 </div>
+                <!-- T23/P0：第二条时间 —— 我们什么时候采的/更新过。
+                     刻意做成不抢眼的小字：它是"数据有多新"的说明，不是岗位的属性。 -->
+                <div class="job-card__freshness" :class="{ 'job-card__freshness--stale': isStale(job) }">
+                  {{ freshnessText(job) }}
+                </div>
+                <span v-if="sourceLabel(job.source)" class="source-tag">{{ sourceLabel(job.source) }}</span>
               </div>
             </div>
 
@@ -415,6 +619,53 @@ onMounted(() => {
                   </div>
                 </section>
 
+                <!-- T19：招聘方身份。把"凭什么这么判"直接摊开，
+                     让用户能自己核对 matchedText 原文，而不是只信一个标签。 -->
+                <section v-if="selectedJob.employerTypeLabel" class="detail-section">
+                  <h4 class="detail-section__title">
+                    招聘方身份
+                    <span class="employer-tag employer-tag--inline">{{ selectedJob.employerTypeLabel }}</span>
+                  </h4>
+                  <div v-if="selectedJob.recruiterTitle" class="cred-meta">
+                    描述中的招聘者职位：{{ selectedJob.recruiterTitle }}
+                    <template v-if="selectedJob.financingStage"> · 融资阶段：{{ selectedJob.financingStage }}</template>
+                  </div>
+                  <ul v-if="selectedJob.employerEvidence?.length" class="cred-evidence">
+                    <li v-for="(ev, i) in selectedJob.employerEvidence" :key="i">
+                      <span class="cred-evidence__rule">{{ ev.ruleLabel }}</span>
+                      <span v-if="ev.matchedText" class="cred-evidence__quote">“{{ ev.matchedText }}”</span>
+                    </li>
+                  </ul>
+                </section>
+
+                <!-- T19：可信度信号清单。每条都带原文引用，可逐条核对。 -->
+                <section v-if="selectedJob.credibilityLevel" class="detail-section">
+                  <h4 class="detail-section__title">
+                    岗位可信度
+                    <span :class="credibilityClass(selectedJob.credibilityLevel)">
+                      {{ selectedJob.credibilityLevel }} {{ selectedJob.credibilityLabel }}
+                    </span>
+                  </h4>
+                  <p class="cred-disclaimer">
+                    以下是对<b>已采集文本</b>的规则化分级，<b>不是对岗位真假的判决</b>。
+                    每条信号都附原文依据，可自行核对。
+                  </p>
+                  <ul v-if="selectedJob.credibilitySignals?.length" class="cred-signals">
+                    <li v-for="(s, i) in selectedJob.credibilitySignals" :key="i"
+                        :class="'cred-signal cred-signal--' + (s.riskLevel || '').toLowerCase()">
+                      <div class="cred-signal__head">
+                        <span class="cred-signal__name">{{ s.codeLabel }}</span>
+                        <span class="cred-signal__delta">{{ s.delta > 0 ? '+' + s.delta : s.delta }}</span>
+                        <span v-if="s.evidenceType === 'ABSENCE'" class="cred-signal__tag">信息缺失</span>
+                        <span v-else class="cred-signal__tag cred-signal__tag--quote">原文命中</span>
+                      </div>
+                      <div class="cred-signal__text">{{ s.matchedText }}</div>
+                      <div v-if="s.note" class="cred-signal__note">{{ s.note }}</div>
+                    </li>
+                  </ul>
+                  <p v-else class="cred-meta">未命中任何信号。</p>
+                </section>
+
                 <section v-if="selectedJob.skills && selectedJob.skills.length" class="detail-section">
                   <h4 class="detail-section__title">技能要求</h4>
                   <div class="detail-skills">
@@ -478,6 +729,160 @@ onMounted(() => {
   color: #78716c;
   margin: 0;
   line-height: 1.5;
+}
+
+/* ==================== T19：身份标签 / 可信度徽标 / 信号清单 ==================== */
+
+.job-card__badges {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  margin-bottom: 6px;
+}
+
+.employer-tag {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  line-height: 18px;
+  color: #4338ca;
+  background: #eef2ff;
+  border: 1px solid #c7d2fe;
+  white-space: nowrap;
+}
+
+.employer-tag--inline {
+  margin-left: 8px;
+  font-weight: 400;
+}
+
+/* L1 绿 → L5 红：颜色只表达"需要多留意"，不表达真假 */
+.cred-badge {
+  display: inline-block;
+  min-width: 26px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 18px;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.cred-badge--l1 { color: #15803d; background: #dcfce7; border: 1px solid #86efac; }
+.cred-badge--l2 { color: #4d7c0f; background: #ecfccb; border: 1px solid #bef264; }
+.cred-badge--l3 { color: #a16207; background: #fef3c7; border: 1px solid #fcd34d; }
+.cred-badge--l4 { color: #c2410c; background: #ffedd5; border: 1px solid #fdba74; }
+.cred-badge--l5 { color: #b91c1c; background: #fee2e2; border: 1px solid #fca5a5; }
+
+.cred-meta {
+  font-size: 13px;
+  color: #57534e;
+  margin: 0 0 8px;
+}
+
+.cred-disclaimer {
+  font-size: 12px;
+  color: #78716c;
+  background: #fafaf9;
+  border-left: 3px solid #d6d3d1;
+  padding: 8px 10px;
+  margin: 0 0 10px;
+  line-height: 1.6;
+}
+
+.cred-evidence {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.cred-evidence li {
+  font-size: 13px;
+  color: #44403c;
+  padding: 6px 0;
+  border-bottom: 1px dashed #e7e5e4;
+  line-height: 1.6;
+}
+
+.cred-evidence li:last-child { border-bottom: none; }
+
+.cred-evidence__rule { color: #1c1917; }
+
+.cred-evidence__quote {
+  color: #78716c;
+  font-style: normal;
+  margin-left: 6px;
+}
+
+.cred-signals {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.cred-signal {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #fafaf9;
+  border: 1px solid #e7e5e4;
+  margin-bottom: 8px;
+}
+
+.cred-signal--high { border-left: 3px solid #dc2626; }
+.cred-signal--medium { border-left: 3px solid #f59e0b; }
+.cred-signal--low { border-left: 3px solid #a8a29e; }
+.cred-signal--positive { border-left: 3px solid #16a34a; }
+
+.cred-signal__head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.cred-signal__name {
+  font-size: 13px;
+  font-weight: 600;
+  color: #1c1917;
+}
+
+.cred-signal__delta {
+  font-size: 12px;
+  font-weight: 600;
+  color: #b91c1c;
+}
+
+.cred-signal--positive .cred-signal__delta { color: #15803d; }
+
+.cred-signal__tag {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: #f5f5f4;
+  color: #78716c;
+  border: 1px solid #e7e5e4;
+}
+
+.cred-signal__tag--quote {
+  color: #4338ca;
+  background: #eef2ff;
+  border-color: #c7d2fe;
+}
+
+.cred-signal__text {
+  font-size: 12px;
+  color: #57534e;
+  line-height: 1.6;
+  word-break: break-all;
+}
+
+.cred-signal__note {
+  font-size: 12px;
+  color: #78716c;
+  line-height: 1.6;
+  margin-top: 4px;
 }
 
 /* Filter */
@@ -744,6 +1149,32 @@ onMounted(() => {
   gap: 4px;
   font-size: 12px;
   color: #a8a29e;
+}
+
+/* T23/P0：采集时间。刻意比上面那条更小更淡 —— 它是说明，不是岗位属性。 */
+.job-card__freshness {
+  margin-top: 2px;
+  font-size: 11px;
+  color: #b8b2ac;
+}
+
+/* 只给"轻微提示色"，不用红色：数据旧是我们的采集节奏问题，不是岗位有问题。
+   用琥珀色文字而不是红底，避免用户读成"这个岗位有风险"。 */
+.job-card__freshness--stale {
+  color: #b45309;
+}
+
+/* T23/P3：来源标签 */
+.source-tag {
+  display: inline-block;
+  margin-top: 3px;
+  padding: 0 5px;
+  border-radius: 4px;
+  font-size: 10px;
+  line-height: 16px;
+  color: #78716c;
+  background: #f5f5f4;
+  border: 1px solid #e7e5e4;
 }
 
 .job-card__body {

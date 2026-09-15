@@ -41,15 +41,44 @@ public class BossApiClient {
     @Value("${boss.api.base-url}")
     private String baseUrl;
 
+    /** 平台标识（T23/P3）。目前只有 boss 有真实数据。 */
+    public static final String PLATFORM_BOSS = "boss";
+    public static final String PLATFORM_ZHILIAN = "zhilian";
+
+    private static String platformOf(IngestRequest request) {
+        String platform = request == null ? null : request.getPlatform();
+        return (platform == null || platform.isBlank()) ? PLATFORM_BOSS : platform.trim();
+    }
+
     /**
      * 按条件搜索职位，返回采集端清洗后的职位列表。
+     *
+     * <p>platform 取自 {@code request.getPlatform()}，缺省 {@code boss}。
+     * 既有调用方不传 platform 时行为与 T23 之前完全一致。
      */
     public List<BossJobItem> search(IngestRequest request) {
+        return search(request, platformOf(request));
+    }
+
+    /**
+     * 指定平台搜索（T23/P3）。
+     *
+     * <p><b>为什么保留 BossApiClient 这个类名：</b>需求书允许"保留类名以免影响其他调用方"。
+     * 改类名要动所有注入点，收益为零，风险不为零。
+     *
+     * @param platform boss / zhilian；为 null 或空时按 boss 处理
+     */
+    public List<BossJobItem> search(IngestRequest request, String platform) {
+        String resolved = (platform == null || platform.isBlank()) ? PLATFORM_BOSS : platform.trim();
+
         UriComponentsBuilder builder = UriComponentsBuilder
                 .fromHttpUrl(baseUrl + "/api/jobs/search")
                 .queryParam("query", request.getQuery())
                 .queryParam("pages", request.getPages() == null ? 1 : request.getPages())
-                .queryParam("count", request.getCount() == null ? 15 : request.getCount());
+                .queryParam("count", request.getCount() == null ? 15 : request.getCount())
+                // 采集端目前忽略这个参数（FastAPI 忽略未声明的 query），
+                // 透传是为了等它支持之后 Java 侧无需再改。
+                .queryParam("platform", resolved);
 
         putIfNotBlank(builder, "city", request.getCity());
         putIfNotBlank(builder, "salary", request.getSalary());

@@ -77,4 +77,48 @@ public class Job {
 
     @TableField("updated_at")
     private LocalDateTime updatedAt;
+
+    // ==================== T19：计算字段（不落库） ====================
+    // 以下字段全部 exist=false：它们由 JobServiceImpl 在**读出来之后**按规则算出来，
+    // 不是表里的数据。T19 铁律 5 明确要求"不改表结构、不改动既有数据行"，
+    // 所以这里只能用非持久化字段，绝不能加列。
+    //
+    // 为什么放在 Job 实体而不是另建 VO：/api/job/list 返回的就是 IPage<Job>，
+    // 前端卡片要显示身份标签与 L? 徽标；另建 VO 意味着要么改返回类型（破坏 T17 复验），
+    // 要么再包一层 DTO 做字段拷贝（239 行数据的无谓转换）。
+
+    /**
+     * 招聘方身份：DIRECT / HEADHUNTER / STAFFING / OUTSOURCING / UNKNOWN。
+     * 由 {@code EmployerTypeClassifier} 计算，见 T19 需求书 §2。
+     */
+    @TableField(exist = false)
+    private String employerType;
+
+    /** 招聘方身份的中文标签，如 猎头代招。前端直接渲染这个值。 */
+    @TableField(exist = false)
+    private String employerTypeLabel;
+
+    /** 岗位可信度等级 L1–L5，由 {@code CredibilityEvaluator} 计算，见 T19 §3。 */
+    @TableField(exist = false)
+    private String credibilityLevel;
+
+    /** 可信度内部排序分（0–100），仅用于同等级内排序与调试，不对外单独解释。 */
+    @TableField(exist = false)
+    private Integer credibilityScore;
+
+    // ==================== T23/P0：数据新鲜度（计算字段，不落库） ====================
+    // 与上面同样用 exist=false，理由一致：不改表结构。
+    // 只放这两个计算值，不放 createdAt/updatedAt —— 那两个是表里真实存在的列，
+    // MyBatis 已经能查出来，再声明一遍反而容易和实际列漂移。
+
+    /**
+     * 距最近一次更新的整天数。由 {@code FreshnessUtils.daysSince} 计算。
+     * 两个时间都取不到时为 null（<b>不填 0</b> —— 见 FreshnessUtils 的说明）。
+     */
+    @TableField(exist = false)
+    private Integer freshnessDays;
+
+    /** 新鲜度档位：FRESH / AGING / STALE / VERY_STALE / UNKNOWN */
+    @TableField(exist = false)
+    private String freshnessLevel;
 }

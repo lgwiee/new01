@@ -10,6 +10,7 @@ import {
   Upload
 } from '@element-plus/icons-vue'
 import { ingestJobs, getParseSummary, getParseStats, getCrawlSummary, getCrawlStats, getJobTypeDistribution } from '@/api/admin'
+import { getFreshnessStats } from '@/api/job'
 
 const loading = ref(true)
 const importing = ref(false)
@@ -23,6 +24,18 @@ const chartDays = ref(7)
 
 // 采集概况
 const crawlerStats = ref({ today: 0, week: 0, successRate: 0, sources: 0 })
+
+// T23/P0：数据新鲜度。默认全是 0 而不是"-"，因为这是个计数面板，
+// 而且加载失败时用户应该看到 0 而不是以为接口没接上。
+const freshness = ref({
+  total: 0, fresh: 0, aging: 0, stale: 0, veryStale: 0, unknown: 0,
+  bySource: [], oldestUpdatedAt: null, latestUpdatedAt: null
+})
+
+/** 时间显示到分钟；缺失就显示"未知"，不拿别的值顶替。 */
+function fmt(v) {
+  return v ? String(v).replace('T', ' ').slice(0, 16) : '未知'
+}
 // 解析概况
 const parseStats = ref({ total: 0, success: 0, failed: 0, pending: 0 })
 
@@ -208,6 +221,15 @@ onMounted(async () => {
     }
   } catch { /* ignore */ }
 
+  // T23/P0：数据新鲜度 - 真实数据。
+  // 单独 try：这个接口挂了不能把整个大盘拖成白屏，宁可两个卡片显示 0。
+  try {
+    const fr = await getFreshnessStats()
+    if (fr?.code === 200 && fr.data) {
+      freshness.value = fr.data
+    }
+  } catch { /* ignore */ }
+
   // 动态
   alerts.value = []
 
@@ -347,6 +369,70 @@ onBeforeUnmount(() => {
               <div class="stat-item__value">{{ parseStats.total }}</div>
               <div class="stat-item__label">累计解析</div>
             </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- T23/P0：数据新鲜度 + T23/P3：来源分布 -->
+    <div class="dashboard__section">
+      <div class="section-card">
+        <div class="section-card__title">
+          <span class="section-card__dot" style="background:#f59e0b"></span>
+          数据新鲜度
+        </div>
+        <div v-if="loading" class="section-card__skeleton"></div>
+        <div v-else class="section-card__body">
+          <div class="stat-grid">
+            <div class="stat-item">
+              <div class="stat-item__value" style="color:#10b981">{{ freshness.fresh }}</div>
+              <div class="stat-item__label">3天内</div>
+            </div>
+            <div class="stat-item">
+              <div class="stat-item__value" style="color:#f59e0b">{{ freshness.aging }}</div>
+              <div class="stat-item__label">4-7天</div>
+            </div>
+            <div class="stat-item">
+              <div class="stat-item__value" style="color:#ef4444">{{ freshness.stale }}</div>
+              <div class="stat-item__label">8-30天</div>
+            </div>
+            <div class="stat-item">
+              <div class="stat-item__value" style="color:#dc2626">{{ freshness.veryStale }}</div>
+              <div class="stat-item__label">30天以上</div>
+            </div>
+          </div>
+          <!-- 最早/最晚两个时间点必须显示：只给"各档计数"回答不了
+               "最新的一条是哪天采的"这种最常被问的问题。 -->
+          <div class="freshness-foot">
+            <span>最早 {{ fmt(freshness.oldestUpdatedAt) }}</span>
+            <span>最新 {{ fmt(freshness.latestUpdatedAt) }}</span>
+            <span v-if="freshness.unknown" class="freshness-unknown">
+              {{ freshness.unknown }} 条时间缺失
+            </span>
+          </div>
+        </div>
+      </div>
+
+      <div class="section-card">
+        <div class="section-card__title">
+          <span class="section-card__dot" style="background:#8b5cf6"></span>
+          数据来源分布
+        </div>
+        <div v-if="loading" class="section-card__skeleton"></div>
+        <div v-else class="section-card__body">
+          <div class="stat-grid">
+            <div v-for="s in freshness.bySource || []" :key="s.source" class="stat-item">
+              <div class="stat-item__value" style="color:#8b5cf6">{{ s.count }}</div>
+              <div class="stat-item__label">{{ s.source }}</div>
+            </div>
+            <!-- 只有一个来源时不隐藏，如实显示 —— 隐藏等于假装多源已经打通 -->
+            <div v-if="!(freshness.bySource || []).length" class="stat-item">
+              <div class="stat-item__value">—</div>
+              <div class="stat-item__label">暂无数据</div>
+            </div>
+          </div>
+          <div class="freshness-foot">
+            <span>共 {{ freshness.total }} 条在招岗位</span>
           </div>
         </div>
       </div>
@@ -500,6 +586,19 @@ onBeforeUnmount(() => {
   border-radius: 12px;
   padding: 18px 20px;
 }
+
+/* T23/P0：新鲜度卡片脚注（最早/最新更新时间） */
+.freshness-foot {
+  display: flex;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid #f5f5f4;
+  font-size: 12px;
+  color: #a8a29e;
+}
+.freshness-unknown { color: #b45309; }
 
 .section-card__title {
   font-size: 14px;

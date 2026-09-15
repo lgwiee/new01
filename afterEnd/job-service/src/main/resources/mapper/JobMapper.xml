@@ -2,11 +2,17 @@
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.smartrecruit.job.mapper.JobMapper">
 
-    <select id="searchJobs" resultType="com.smartrecruit.job.entity.Job">
-        SELECT * FROM job WHERE status = 1
+    <!-- T19 抽出来的公共筛选条件。
+         原先这段 WHERE 直接写在 searchJobs 里；新增 selectAllMatching 后如果复制一份，
+         两份 SQL 迟早会漂移（改了一处忘了另一处），表现为"普通列表能查到、
+         按招聘方身份筛就漏了"这种极难排查的 bug。所以抽成 <sql> 片段共用。
+
+         这是**等价改写**：拼出来的 SQL 与抽之前逐字相同（T17 复验口径不受影响）。 -->
+    <sql id="jobMatchConditions">
+        WHERE status = 1
         <if test="keyword != null and keyword != ''">
-            AND (title LIKE CONCAT('%', #{keyword}, '%') 
-                 OR company_name LIKE CONCAT('%', #{keyword}, '%') 
+            AND (title LIKE CONCAT('%', #{keyword}, '%')
+                 OR company_name LIKE CONCAT('%', #{keyword}, '%')
                  OR description LIKE CONCAT('%', #{keyword}, '%'))
         </if>
         <!-- city 列存的是「城市+区县」拼接值（如 长沙岳麓区、长沙县），
@@ -21,6 +27,34 @@
         <if test="education != null and education != ''">
             AND education_required = #{education}
         </if>
+        <!-- industry / company_scale 用**精确匹配**，不走 city 那套前缀 LIKE：
+             这两个筛选项是从库里 DISTINCT 出来的枚举原值（互联网 / 100-499人），
+             前端回传的就是原值本身，前缀匹配只会误命中（如 100-499人 与 1000-9999人）。
+             不传这两个参数时 <if> 不拼接任何 SQL，行为与加之前完全一致。 -->
+        <if test="industry != null and industry != ''">
+            AND industry = #{industry}
+        </if>
+        <if test="companyScale != null and companyScale != ''">
+            AND company_scale = #{companyScale}
+        </if>
+        <!-- T23/P3：来源精确匹配，口径同 industry/company_scale。
+             不传时 <if> 不拼接任何 SQL，行为与加之前完全一致（T17 复验口径）。 -->
+        <if test="source != null and source != ''">
+            AND source = #{source}
+        </if>
+    </sql>
+
+    <select id="searchJobs" resultType="com.smartrecruit.job.entity.Job">
+        SELECT * FROM job
+        <include refid="jobMatchConditions"/>
+        ORDER BY published_at DESC, id DESC
+    </select>
+
+    <!-- T19：与 searchJobs 同条件，但**不分页**（没有 Page 参数，分页插件不会拦截），
+         供 service 在内存里算出 employerType / credibilityLevel 后再过滤、再手动切页。 -->
+    <select id="selectAllMatching" resultType="com.smartrecruit.job.entity.Job">
+        SELECT * FROM job
+        <include refid="jobMatchConditions"/>
         ORDER BY published_at DESC, id DESC
     </select>
 
@@ -60,6 +94,51 @@
           AND city IS NOT NULL
           AND city &lt;&gt; ''
         ORDER BY city_level
+    </select>
+
+    <!-- 行业筛选项：按岗位数倒序，让用户先看到岗位最多的行业。
+         口径与 selectCityLevels / 列表页一致：只统计 status=1 的在招岗位，
+         排除 NULL 与空串（存量 159 行 industry 全为 NULL，会被这里过滤掉，
+         所以新采集覆盖之前这个查询返回空列表——是数据缺口，不是 SQL 错）。 -->
+    <select id="selectIndustries" resultType="java.lang.String">
+        SELECT industry
+        FROM job
+        WHERE status = 1
+          AND industry IS NOT NULL
+          AND industry &lt;&gt; ''
+        GROUP BY industry
+        ORDER BY COUNT(*) DESC, industry
+    </select>
+
+    <!-- 公司规模筛选项。
+         排序三段式，每段各司其职：
+          1) CASE 把 BOSS 的 6 个规模档位映射成 1..6 的序号（BOSS 的
+             brandScaleName 是枚举，取值固定），保证"从小到大"的直觉顺序；
+          2) ELSE 999 之后再用 REGEXP_SUBSTR 抽出首个数字当次排序键，
+             兜住将来出现的未知档位（比如 "50-99人"）——不认识的也能大致排对，
+             不至于全挤在 999 那一档里乱序；
+          3) 最后按原字符串排，保证同档位下顺序稳定可复现。
+         直接 ORDER BY company_scale 会得到
+         "0-20人, 100-499人, 1000-9999人, 10000人以上, 20-99人" 这种字典序乱排。 -->
+    <select id="selectCompanyScales" resultType="java.lang.String">
+        SELECT company_scale
+        FROM job
+        WHERE status = 1
+          AND company_scale IS NOT NULL
+          AND company_scale &lt;&gt; ''
+        GROUP BY company_scale
+        ORDER BY
+            CASE company_scale
+                WHEN '0-20人' THEN 1
+                WHEN '20-99人' THEN 2
+                WHEN '100-499人' THEN 3
+                WHEN '500-999人' THEN 4
+                WHEN '1000-9999人' THEN 5
+                WHEN '10000人以上' THEN 6
+                ELSE 999
+            END,
+            CAST(REGEXP_SUBSTR(company_scale, '[0-9]+') AS UNSIGNED),
+            company_scale
     </select>
 
     <!-- 岗位类型分布：job 表没有"岗位类型"列，按 title 关键词归类。

@@ -66,6 +66,11 @@ public class JobIngestServiceImpl implements JobIngestService {
             log.info("采集端返回 {} 条，开始入库", items.size());
         }
 
+        // T23/P3：本批数据的来源。取值优先级 显式 source > 采集端给的 source > platform > boss。
+        // 关键是"智联的数据绝不能写成 boss" —— 所以 platform 参与兜底，
+        // 而不再像以前那样无条件写死 "boss"。
+        String resolvedSource = resolveSource(request);
+
         int inserted = 0;
         int duplicated = 0;
         int failed = 0;
@@ -87,7 +92,7 @@ public class JobIngestServiceImpl implements JobIngestService {
                     continue;
                 }
 
-                Job job = convertToJob(item);
+                Job job = convertToJob(item, resolvedSource);
                 jobMapper.insert(job);
 
                 saveSkills(job.getId(), item.getSkills());
@@ -139,11 +144,34 @@ public class JobIngestServiceImpl implements JobIngestService {
         }
     }
 
-    private Job convertToJob(BossJobItem item) {
+    /**
+     * 确定本批数据的来源标识。
+     *
+     * <p>优先级：<b>显式 source &gt; 采集端 item.source &gt; platform &gt; boss</b>。
+     *
+     * <p>为什么 platform 要参与兜底：T23 之前这里是无条件写 "boss"，
+     * 换成智联采集后如果不改，智联抓来的岗位会被标成 boss —— 那是来源造假，
+     * 会让"各来源条数"统计、spider_log 溯源、跨平台去重全部失真。
+     */
+    private static String resolveSource(IngestRequest request) {
+        if (request == null) {
+            return BossApiClient.PLATFORM_BOSS;
+        }
+        if (request.getSource() != null && !request.getSource().isBlank()) {
+            return request.getSource().trim();
+        }
+        String platform = request.getPlatform();
+        return (platform == null || platform.isBlank()) ? BossApiClient.PLATFORM_BOSS : platform.trim();
+    }
+
+    private Job convertToJob(BossJobItem item, String defaultSource) {
         // 采集端返回的文本长度不可控，逐字段按数据库列宽截断，
         // 否则会出现 "Data too long for column 'welfare'" 这类入库失败。
         Job job = new Job();
-        job.setSource(truncate(item.getSource() != null ? item.getSource() : "boss", 30));
+        // 单条 item 自带 source 时以它为准（采集端最清楚这条来自哪），
+        // 否则用本批的统一来源（见 resolveSource）。
+        job.setSource(truncate(item.getSource() != null && !item.getSource().isBlank()
+                ? item.getSource() : defaultSource, 30));
         job.setSourceUrl(item.getSourceUrl());
         job.setTitle(truncate(item.getTitle(), 100));
         job.setCompanyName(truncate(item.getCompany(), 50));
@@ -151,6 +179,10 @@ public class JobIngestServiceImpl implements JobIngestService {
         job.setSalaryRange(truncate(item.getSalary(), 30));
         job.setExperienceRequired(truncate(item.getExperience(), 30));
         job.setEducationRequired(truncate(item.getEducation(), 30));
+        // 采集端给的 key 叫 scale（BOSS 的 brandScaleName），落库列叫 company_scale，
+        // 只在这一层做名字映射——不改 DTO 字段名，否则导入模式解析历史 JSON 会丢值。
+        job.setIndustry(truncate(item.getIndustry(), 50));
+        job.setCompanyScale(truncate(item.getScale(), 30));
         job.setWelfare(truncate(joinList(item.getWelfare()), 100));
         job.setDescription(buildDescription(item));
         job.setRawText(item.getRawText());

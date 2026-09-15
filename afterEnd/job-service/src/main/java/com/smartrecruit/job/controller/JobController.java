@@ -2,19 +2,26 @@ package com.smartrecruit.job.controller;
 
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.smartrecruit.common.result.Result;
+import com.smartrecruit.job.dto.CredibilityReportResponse;
+import com.smartrecruit.job.dto.CredibilityStatsResponse;
+import com.smartrecruit.job.dto.EmployerStatsResponse;
 import com.smartrecruit.job.dto.FilterOptionsResponse;
 import com.smartrecruit.job.dto.IngestRequest;
 import com.smartrecruit.job.dto.IngestResponse;
 import com.smartrecruit.job.dto.JobDetailResponse;
+import com.smartrecruit.job.dto.FreshnessStatsResponse;
 import com.smartrecruit.job.dto.JobQueryRequest;
 import com.smartrecruit.job.dto.JobStatusRequest;
+import com.smartrecruit.job.dto.RefreshRequest;
 import com.smartrecruit.job.entity.Job;
+import com.smartrecruit.job.util.RefreshConstants;
 import com.smartrecruit.job.service.JobIngestService;
 import com.smartrecruit.job.service.JobService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.web.bind.annotation.*;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -102,5 +109,113 @@ public class JobController {
     @GetMapping("/crawl-stats")
     public Result<List<Map<String, Object>>> crawlStats(@RequestParam(defaultValue = "7") Integer days) {
         return Result.success(jobService.crawlStats(days == null ? 7 : days));
+    }
+
+    // ==================== T19：招聘方身份与岗位可信度 ====================
+
+    /**
+     * 招聘方身份覆盖率诊断。
+     *
+     * <p>这个接口刻意把"行业字段只覆盖了一部分"这个数据缺口一起返回 ——
+     * 答辩时主动亮出覆盖率，比被问到才承认可信得多。
+     *
+     * <p>注意路径是字面量 {@code /employer-stats}，与 {@code /{jobId}/credibility}
+     * 不冲突（Spring 按路径段数匹配，"employer-stats" 只有一个段）。
+     */
+    @GetMapping("/employer-stats")
+    public Result<EmployerStatsResponse> employerStats() {
+        return Result.success(jobService.employerStats());
+    }
+
+    /**
+     * 单条岗位的可信度报告：等级 + 全部信号（每条带 matchedText 原文引用）。
+     *
+     * <p>用 GET + 路径参数而不是 POST：这是纯查询、无副作用、可缓存，
+     * 而且演示时可以直接用浏览器或 curl 打开验证，不需要构造请求体。
+     */
+    @GetMapping("/{jobId}/credibility")
+    public Result<CredibilityReportResponse> credibility(@PathVariable Long jobId) {
+        return Result.success(jobService.credibilityReport(jobId));
+    }
+
+    /** 全库可信度等级分布 + 每个信号的命中条数。 */
+    @GetMapping("/credibility-stats")
+    public Result<CredibilityStatsResponse> credibilityStats() {
+        return Result.success(jobService.credibilityStats());
+    }
+
+    // ==================== T23/P0：数据新鲜度 ====================
+
+    /**
+     * 全库数据新鲜度分布：各档计数 + 按来源分组 + 最早/最晚更新时间。
+     *
+     * <p>这个接口存在的意义是让"数据有多旧"成为<b>系统自己能说出来的事实</b>。
+     * T23 之前这个问题只能回答"我查一下数据库"——招聘会上被问到会很难看。
+     *
+     * <p>口径与 {@code SELECT COUNT(*), MAX(updated_at), MIN(updated_at) FROM job WHERE status=1}
+     * 严格对齐，可以直接互相验证。
+     */
+    @GetMapping("/freshness-stats")
+    public Result<FreshnessStatsResponse> freshnessStats() {
+        return Result.success(jobService.freshnessStats());
+    }
+
+    // ==================== T23/P1：重新采集 ====================
+
+    /**
+     * 列出需要重新采集的岗位。
+     *
+     * <p>与"覆盖率"是什么关系：T17 之后行业只覆盖了一部分，而<b>"哪些行还没有行业值"
+     * 就是"哪些行该刷新"</b> —— 新鲜度与覆盖率在这里共用同一批数据。
+     *
+     * @param reason missing_industry / missing_scale / stale
+     * @param limit  最多返回多少条，上限 20
+     */
+    @GetMapping("/refresh-candidates")
+    public Result<List<Map<String, Object>>> refreshCandidates(
+            @RequestParam String reason,
+            @RequestParam(defaultValue = "10") Integer limit) {
+        return Result.success(jobService.refreshCandidates(reason, limit == null ? 10 : limit));
+    }
+
+    /**
+     * 生成刷新计划 —— <b>注意它不执行采集</b>，返回的只是"该刷哪些、用什么关键词"。
+     *
+     * <p>为什么用 POST：它有请求体。虽然语义上是查询，但需求书指定了 POST /api/job/refresh，
+     * 且"生成计划"在概念上是一次提交动作。
+     *
+     * <p>幂等性：同样的入参连续调用返回同样的计划（按传入顺序、不取随机、不取当前时间）。
+     */
+    @PostMapping("/refresh")
+    public Result<Map<String, Object>> buildRefreshPlan(@RequestBody(required = false) RefreshRequest request) {
+        RefreshRequest body = request != null ? request : new RefreshRequest();
+        List<Map<String, Object>> plan = jobService.buildRefreshPlan(
+                body.getReason(), body.getJobIds(), body.getLimit());
+
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("reason", body.getReason());
+        payload.put("count", plan.size());
+        payload.put("action", RefreshConstants.ACTION_REFRESH);
+        payload.put("plan", plan);
+        payload.put("note", RefreshConstants.PLAN_NOTE);
+        payload.put("generatedBy", "job-service");
+        // 不放时间戳：放了就破坏幂等（同样的入参两次调用返回体不同）。
+        return Result.success(payload);
+    }
+
+    /**
+     * 岗位上下线状态同步（P1 可选项）。
+     *
+     * <p><b>如实说明：本接口目前不执行真实同步。</b>
+     * 要知道一条平台岗位是否已下线，必须去平台重新抓 —— 而 T23 铁律 2 禁止发起真实采集
+     * （风控刚解封）。所以这里只返回"要同步它需要什么"（source_url / 当前 status /
+     * 建议关键词），并把 {@code syncPerformed} 明确置为 false。
+     *
+     * <p>为什么不做成"假装同步成功"：一个永远返回成功的接口比没有这个接口更危险，
+     * 它会让管理端以为状态已经同步过了。
+     */
+    @PostMapping("/{jobId}/status/sync")
+    public Result<Map<String, Object>> syncStatus(@PathVariable Long jobId) {
+        return Result.success(jobService.statusSyncInfo(jobId));
     }
 }

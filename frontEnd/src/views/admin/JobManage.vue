@@ -3,7 +3,7 @@ import { ref, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Search, RefreshRight, Delete, View } from '@element-plus/icons-vue'
 import { getJobManageList, deleteJob, updateJobStatus } from '@/api/admin'
-import { getJobDetail } from '@/api/job'
+import { getJobDetail, getRefreshCandidates, buildRefreshPlan } from '@/api/job'
 
 const loading = ref(false)
 const search = ref('')
@@ -44,7 +44,13 @@ const loadData = async () => {
         source: job.source,
         description: job.description,
         welfare: job.welfare,
-        crawTime: job.createdAt ? job.createdAt.replace('T', ' ').substring(0, 16) : '',
+        // T23/P0：这一列原来绑的是 createdAt，表头却写"采集时间" ——
+        // 那是文案与数据不符。createdAt 是"首次采集"，updatedAt 才是"最近更新"。
+        // 管理端关心的是"这条数据多久没刷新了"，所以改绑 updatedAt 并把表头改成"最近更新"。
+        crawTime: job.updatedAt ? job.updatedAt.replace('T', ' ').substring(0, 16) : '',
+        firstCrawlTime: job.createdAt ? job.createdAt.replace('T', ' ').substring(0, 16) : '',
+        freshnessDays: job.freshnessDays ?? null,
+        freshnessLevel: job.freshnessLevel || '',
         status: job.status === 1 ? 'open' : 'draft'
       }))
       total.value = res.data.total
@@ -54,6 +60,80 @@ const loadData = async () => {
   } finally {
     loading.value = false
   }
+}
+
+/** T23/P0：是否达到"太久没刷新" */
+function isStale(row) {
+  return row.freshnessLevel === 'STALE' || row.freshnessLevel === 'VERY_STALE'
+}
+
+// ==================== T23/P1：待刷新列表与刷新计划 ====================
+// 这里只做"看"和"出计划"，不做采集。真正的采集必须走既有链路并受窗口时刻表约束
+// —— 把这两件事分开，是为了让风控约束不可能被一次点击绕过。
+
+const REFRESH_REASONS = [
+  { value: 'missing_industry', label: '缺行业' },
+  { value: 'missing_scale', label: '缺公司规模' },
+  { value: 'stale', label: '超过 7 天未更新' }
+]
+
+const refreshReason = ref('missing_industry')
+const refreshLimit = ref(10)
+const candidateLoading = ref(false)
+const planLoading = ref(false)
+const refreshCandidates = ref([])
+const refreshPlanText = ref('')
+
+async function loadCandidates() {
+  candidateLoading.value = true
+  refreshPlanText.value = ''
+  try {
+    const res = await getRefreshCandidates(refreshReason.value, refreshLimit.value)
+    refreshCandidates.value = res?.data || []
+    if (!refreshCandidates.value.length) {
+      ElMessage.info('没有需要刷新的岗位')
+    }
+  } catch (e) {
+    // 后端对非法 reason / 超限 limit 会报错，这里如实显示，不吞
+    ElMessage.error(e?.response?.data?.message || e?.message || '获取刷新候选失败')
+    refreshCandidates.value = []
+  } finally {
+    candidateLoading.value = false
+  }
+}
+
+async function generatePlan() {
+  planLoading.value = true
+  try {
+    const res = await buildRefreshPlan({
+      reason: refreshReason.value,
+      limit: refreshLimit.value
+    })
+    refreshPlanText.value = JSON.stringify(res?.data || {}, null, 2)
+    ElMessage.success(`已生成 ${res?.data?.count || 0} 条刷新计划`)
+  } catch (e) {
+    ElMessage.error(e?.response?.data?.message || e?.message || '生成刷新计划失败')
+  } finally {
+    planLoading.value = false
+  }
+}
+
+function copyPlan() {
+  if (!refreshPlanText.value) return
+  navigator.clipboard?.writeText(refreshPlanText.value)
+    .then(() => ElMessage.success('计划已复制到剪贴板'))
+    .catch(() => ElMessage.warning('浏览器拒绝了剪贴板访问，请手动选中复制'))
+}
+
+function exportPlan() {
+  if (!refreshPlanText.value) return
+  const blob = new Blob([refreshPlanText.value], { type: 'application/json;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = `refresh-plan-${refreshReason.value}-${Date.now()}.json`
+  a.click()
+  URL.revokeObjectURL(url)
 }
 
 const showDetail = async (row) => {
@@ -159,6 +239,72 @@ const sourceTagColor = (source) => {
       <el-button :icon="RefreshRight" @click="loadData">刷新</el-button>
     </div>
 
+    <!-- T23/P1：待刷新列表。放在表格上方，因为它是行动区（"哪些该刷"），
+         而下面的表格是明细区。 -->
+    <div class="refresh-panel">
+      <div class="refresh-panel__head">
+        <h2 class="refresh-panel__title">待刷新</h2>
+        <span class="refresh-panel__hint">
+          只生成计划，<b>不执行采集</b>。真实采集须走 drip-collect.ps1 链路，并受窗口时刻表约束。
+        </span>
+      </div>
+
+      <div class="refresh-panel__bar">
+        <el-select v-model="refreshReason" class="refresh-panel__select">
+          <el-option
+            v-for="opt in REFRESH_REASONS"
+            :key="opt.value"
+            :label="opt.label"
+            :value="opt.value"
+          />
+        </el-select>
+        <el-input-number v-model="refreshLimit" :min="1" :max="20" size="default" />
+        <el-button :loading="candidateLoading" @click="loadCandidates">查询候选</el-button>
+        <el-button type="primary" :loading="planLoading" @click="generatePlan">生成刷新计划</el-button>
+        <el-button v-if="refreshPlanText" @click="copyPlan">复制</el-button>
+        <el-button v-if="refreshPlanText" @click="exportPlan">导出</el-button>
+      </div>
+
+      <el-table
+        v-if="refreshCandidates.length"
+        v-loading="candidateLoading"
+        :data="refreshCandidates"
+        size="small"
+        style="width: 100%"
+      >
+        <el-table-column prop="jobId" label="ID" width="70" />
+        <el-table-column prop="title" label="岗位" min-width="160" />
+        <el-table-column prop="companyName" label="公司" min-width="120" />
+        <el-table-column prop="city" label="城市" width="90" />
+        <el-table-column label="建议查询词" width="140">
+          <template #default="{ row }">
+            <span v-if="row.keyword">{{ row.keyword }}</span>
+            <!-- 抽不出来就是抽不出来，显示"需人工指定"而不是留空或编一个 -->
+            <span v-else class="refresh-none">需人工指定</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="缺失字段" width="160">
+          <template #default="{ row }">
+            <span v-for="f in row.missingFields" :key="f" class="refresh-field">{{ f }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column prop="daysSinceUpdate" label="距更新" width="90" align="center">
+          <template #default="{ row }">
+            {{ row.daysSinceUpdate === null ? '未知' : row.daysSinceUpdate + ' 天' }}
+          </template>
+        </el-table-column>
+      </el-table>
+
+      <el-input
+        v-if="refreshPlanText"
+        v-model="refreshPlanText"
+        type="textarea"
+        readonly
+        :rows="8"
+        class="refresh-panel__plan"
+      />
+    </div>
+
     <div class="job-manage__table">
       <el-table
         v-loading="loading"
@@ -186,7 +332,18 @@ const sourceTagColor = (source) => {
             </span>
           </template>
         </el-table-column>
-        <el-table-column prop="crawTime" label="采集时间" width="150" />
+        <!-- T23/P0：表头由"采集时间"改为"最近更新"，数据由 createdAt 改为 updatedAt。
+             原来的写法是<b>文案与数据不符</b>：createdAt 是首次采集，不是最近更新。 -->
+        <el-table-column prop="crawTime" label="最近更新" width="150">
+          <template #default="{ row }">
+            <span>{{ row.crawTime || '未知' }}</span>
+            <!-- STALE 及以上加标记。用琥珀色而不是红色：数据旧是我们的采集节奏问题，
+                 不是这个岗位有问题。 -->
+            <span v-if="isStale(row)" class="stale-mark" :title="`已 ${row.freshnessDays} 天未更新`">
+              {{ row.freshnessDays }}天未更新
+            </span>
+          </template>
+        </el-table-column>
         <el-table-column label="状态" width="100" align="center">
           <template #default="{ row }">
             <el-button
@@ -350,6 +507,63 @@ const sourceTagColor = (source) => {
 
 .job-manage__filter {
   width: 140px;
+}
+
+/* T23/P0：太久没更新的标记。琥珀色，不用红色 —— 见模板里的注释。 */
+.stale-mark {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 5px;
+  border-radius: 4px;
+  font-size: 11px;
+  line-height: 17px;
+  color: #b45309;
+  background: #fef3c7;
+}
+
+/* T23/P1：待刷新面板 */
+.refresh-panel {
+  background: #ffffff;
+  border: 1px solid #e7e5e4;
+  border-radius: 12px;
+  padding: 16px 18px;
+  margin-bottom: 16px;
+}
+.refresh-panel__head {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.refresh-panel__title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: #292524;
+}
+.refresh-panel__hint {
+  font-size: 12px;
+  color: #a8a29e;
+}
+.refresh-panel__bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin: 12px 0;
+}
+.refresh-panel__select { width: 150px; }
+.refresh-panel__plan { margin-top: 12px; font-family: ui-monospace, Consolas, monospace; }
+.refresh-none { color: #b45309; font-size: 12px; }
+.refresh-field {
+  display: inline-block;
+  margin-right: 4px;
+  padding: 0 5px;
+  border-radius: 4px;
+  font-size: 11px;
+  line-height: 17px;
+  color: #57534e;
+  background: #f5f5f4;
 }
 
 .job-manage__table {

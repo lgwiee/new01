@@ -9,6 +9,42 @@ public class JobQueryRequest {
     private String city;
     private String experience;
     private String education;
+
+    /**
+     * 行业（job.industry）。命名用 companyScale 而不是 companySize，
+     * 与 Job 实体 / JobDetailResponse 保持一致，避免同一含义三个名字。
+     */
+    private String industry;
+
+    /** 公司规模（job.company_scale），取值形如 100-499人 */
+    private String companyScale;
+
+    /**
+     * T19：招聘方身份。<b>传的是中文标签</b>（企业直招 / 猎头代招 / 人力服务 / 外包驻场），
+     * 与 filter-options 返回的数组元素一致 —— 这样前端回传的就是它展示给用户的那个值，
+     * 不需要在前端再维护一张"标签→枚举"的映射表。
+     *
+     * <p>空值时后端走原有的分页 SQL，行为与 T17 完全一致（见 JobServiceImpl#searchJobs）。
+     */
+    private String employerType;
+
+    /**
+     * T19：岗位可信度等级 L1–L5。
+     *
+     * <p><b>默认不传 = 返回全部</b>（需求书 §3.4 第 2 条："筛掉可疑"必须是用户主动操作）。
+     * 刻意<b>不做</b>"默认隐藏 L4/L5"：那等于替用户决定他不该看某些岗位，
+     * 而我们的分级只是信号提示，不是真假判决。
+     */
+    private String credibilityLevel;
+
+    /**
+     * T23/P3：数据来源，精确匹配 job.source（boss / zhilian）。
+     *
+     * <p>与 industry / companyScale 同口径（精确匹配，不前缀）。
+     * 不传时 SQL 不拼接任何条件，行为与加之前完全一致（T17 复验口径）。
+     */
+    private String source;
+
     private Integer page;
     private Integer size;
 
