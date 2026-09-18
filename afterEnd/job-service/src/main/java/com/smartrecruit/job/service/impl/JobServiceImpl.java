@@ -5,6 +5,8 @@ import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.smartrecruit.common.result.ResultCode;
+import com.smartrecruit.job.company.CompanyVerification;
+import com.smartrecruit.job.company.CompanyVerifyService;
 import com.smartrecruit.job.credibility.CredibilityConstants;
 import com.smartrecruit.job.credibility.CredibilityContext;
 import com.smartrecruit.job.credibility.CredibilityEvaluator;
@@ -12,6 +14,9 @@ import com.smartrecruit.job.credibility.CredibilityResult;
 import com.smartrecruit.job.credibility.CredibilitySignal;
 import com.smartrecruit.job.dto.CredibilityReportResponse;
 import com.smartrecruit.job.dto.CredibilityStatsResponse;
+import com.smartrecruit.job.dto.CompanyVerifyBatchResponse;
+import com.smartrecruit.job.dto.CompanyVerifyQuotaResponse;
+import com.smartrecruit.job.dto.CompanyVerifyRequest;
 import com.smartrecruit.job.dto.EmployerStatsResponse;
 import com.smartrecruit.job.dto.FilterOptionsResponse;
 import com.smartrecruit.job.dto.FreshnessStatsResponse;
@@ -53,6 +58,8 @@ public class JobServiceImpl implements JobService {
     private final JobSkillMapper jobSkillMapper;
     private final SkillTagMapper skillTagMapper;
     private final SpiderLogMapper spiderLogMapper;
+    /** T29：工商主体核验。注意它<b>只在用户主动触发时</b>才会调外部工具。 */
+    private final CompanyVerifyService companyVerifyService;
 
     @Override
     public IPage<Job> searchJobs(JobQueryRequest request) {
@@ -120,14 +127,22 @@ public class JobServiceImpl implements JobService {
         if (jobs == null || jobs.isEmpty()) {
             return;
         }
+        // T29：本页涉及的公司名一次批量读核验缓存（1 条 SQL、0 次外部调用）。
+        // 必须放在循环外：放进循环就是「一页 20 条岗位 = 20 条 SQL」。
+        //
+        // 这一步是「列表页等级」与「详情页等级」一致的关键。核验信号如果只接进
+        // credibilityReport()，同一个岗位会出现列表 L1、点进去 L3 的矛盾 ——
+        // 而两条路共用 buildContext() 本来就是为了保证一致（见 getJobDetail 的注释）。
+        Map<String, CompanyVerification> verifications = loadVerificationMap(jobs);
         for (Job job : jobs) {
             JobDescriptionParser.ParsedDescription parsed =
                     JobDescriptionParser.parse(job.getDescription());
             EmployerTypeResult employerType = EmployerTypeClassifier.classify(
                     job.getTitle(), job.getCompanyName(), job.getIndustry(),
                     job.getDescription(), parsed);
-            CredibilityResult credibility =
-                    CredibilityEvaluator.evaluate(job, employerType, parsed, context);
+            CredibilityResult credibility = CredibilityEvaluator.evaluate(
+                    job, employerType, parsed, context,
+                    verifications.get(job.getCompanyName()));
 
             job.setEmployerType(employerType.getType());
             job.setEmployerTypeLabel(employerType.getLabel());
@@ -137,6 +152,26 @@ public class JobServiceImpl implements JobService {
         // 新鲜度放循环外单独走一遍：它不依赖上面算出的任何东西，
         // 抽出来之后管理端列表也能复用（见 applyFreshness）。
         applyFreshness(jobs);
+    }
+
+    /**
+     * T29：按一批岗位涉及的公司名批量读核验缓存。
+     *
+     * <p><b>只读缓存，不触发任何外部调用</b> —— 打开列表页/统计页不能消耗额度，
+     * 这是 T29 的铁律之一（见 {@code CompanyVerifyService#loadCachedBatch}）。
+     *
+     * <p>返回的 map 以岗位上的原始公司名为键，取不到时返回 {@code UNCHECKED}，
+     * 评估器对 UNCHECKED 不产生任何信号。
+     */
+    private Map<String, CompanyVerification> loadVerificationMap(List<Job> jobs) {
+        if (jobs == null || jobs.isEmpty()) {
+            return Map.of();
+        }
+        List<String> names = new ArrayList<>(jobs.size());
+        for (Job job : jobs) {
+            names.add(job.getCompanyName());
+        }
+        return companyVerifyService.loadCachedBatch(names);
     }
 
     /**
@@ -221,11 +256,15 @@ public class JobServiceImpl implements JobService {
 
         // T19：招聘方身份 + 岗位可信度。
         // 用与列表页相同的 buildContext()，保证"列表页看到的等级"与"点进去看到的"一致。
+        //
+        // T29：这里必须和 decorate() 一样带上核验结论，否则这条不变量就被打破了 ——
+        // 列表页（decorate）带上、详情页不带，同一个岗位会出现两个等级。
         JobDescriptionParser.ParsedDescription parsed = JobDescriptionParser.parse(job.getDescription());
         EmployerTypeResult employerType = EmployerTypeClassifier.classify(
                 job.getTitle(), job.getCompanyName(), job.getIndustry(), job.getDescription(), parsed);
-        CredibilityResult credibility =
-                CredibilityEvaluator.evaluate(job, employerType, parsed, buildContext());
+        CredibilityResult credibility = CredibilityEvaluator.evaluate(
+                job, employerType, parsed, buildContext(),
+                companyVerifyService.loadCached(job.getCompanyName()));
 
         response.setEmployerType(employerType.getType());
         response.setEmployerTypeLabel(employerType.getLabel());
@@ -440,8 +479,14 @@ public class JobServiceImpl implements JobService {
         JobDescriptionParser.ParsedDescription parsed = JobDescriptionParser.parse(job.getDescription());
         EmployerTypeResult employerType = EmployerTypeClassifier.classify(
                 job.getTitle(), job.getCompanyName(), job.getIndustry(), job.getDescription(), parsed);
+
+        // T29：带上已缓存的工商核验结论。
+        // 关键：loadCached 只读缓存、不调 CLI —— 打开一次详情页不能烧掉额度。
+        // 没核验过时它返回 UNCHECKED，评估器据此不产生任何新信号，
+        // 因此这条岗位的等级与 T23 完全一致。
+        CompanyVerification verification = companyVerifyService.loadCached(job.getCompanyName());
         CredibilityResult credibility =
-                CredibilityEvaluator.evaluate(job, employerType, parsed, buildContext());
+                CredibilityEvaluator.evaluate(job, employerType, parsed, buildContext(), verification);
 
         CredibilityReportResponse response = new CredibilityReportResponse();
         response.setJobId(job.getId());
@@ -453,9 +498,12 @@ public class JobServiceImpl implements JobService {
         response.setCredibilityLabel(credibility.getLevelLabel());
         response.setCredibilityScore(credibility.getScore());
         response.setSignals(credibility.getSignals());
+        response.setCompanyVerification(verification);
+        // T29 更新了这句免责说明：原文写的是"平台未接入工商核验"，现在这句话不成立了。
+        // 留着它会让接口返回自相矛盾 —— 一边给核验结论，一边说没接核验。
         response.setDisclaimer("本结果是按固定规则对**已采集文本**做的可信度分级，"
-                + "不是对岗位真假的判决。平台未接入工商核验与 AI 核验，"
-                + "不具备判定一家公司是否真实的能力。");
+                + "不是对岗位真假的判决。工商主体核验（如已执行）来自第三方工商数据，"
+                + "只反映**企业主体的登记信息**，同样不构成对具体岗位真伪的判断。");
         return response;
     }
 
@@ -486,6 +534,10 @@ public class JobServiceImpl implements JobService {
 
         // 信号命中数需要逐条重新评估（Job 上只存了等级，没存信号清单）
         CredibilityContext context = buildContext();
+        // T29：统计口径必须与列表/详情读同一份缓存。上面的等级分布取自
+        // activeJobsWithComputedFields() -> decorate()，这里若不带核验，
+        // 就会出现「等级按含核验算、信号数按不含核验算」的错位。
+        Map<String, CompanyVerification> verifications = loadVerificationMap(all);
         Map<String, Long> signalCounts = new LinkedHashMap<>();
         Map<String, String> signalLabels = new LinkedHashMap<>();
         Map<String, String> signalRisks = new LinkedHashMap<>();
@@ -493,8 +545,9 @@ public class JobServiceImpl implements JobService {
             JobDescriptionParser.ParsedDescription parsed = JobDescriptionParser.parse(job.getDescription());
             EmployerTypeResult employerType = EmployerTypeClassifier.classify(
                     job.getTitle(), job.getCompanyName(), job.getIndustry(), job.getDescription(), parsed);
-            for (CredibilitySignal signal : CredibilityEvaluator
-                    .evaluate(job, employerType, parsed, context).getSignals()) {
+            CredibilityResult credibility = CredibilityEvaluator.evaluate(
+                    job, employerType, parsed, context, verifications.get(job.getCompanyName()));
+            for (CredibilitySignal signal : credibility.getSignals()) {
                 signalCounts.merge(signal.getCode(), 1L, Long::sum);
                 signalLabels.putIfAbsent(signal.getCode(), signal.getCodeLabel());
                 signalRisks.putIfAbsent(signal.getCode(), signal.getRiskLevel());
@@ -515,6 +568,37 @@ public class JobServiceImpl implements JobService {
         response.setNote("等级由 100 分起扣的规则累加得出，同一岗位任意时刻评估结果一致。"
                 + "L4/L5 表示可复核的负面信号较多，不代表该岗位是虚假招聘。");
         return response;
+    }
+
+    // ==================== T29：工商主体核验（用户主动触发） ====================
+
+    /**
+     * 核验某个岗位所属公司的工商主体。<b>这是会消耗额度的动作</b>，
+     * 只在用户点了"用天眼AI核验"时才该被调用。
+     *
+     * <p>拿的是 {@code job.company_name}，也就是库里的名字（可能是简称）——
+     * 锚定成工商全名是核验器内部的事，调用方不需要先知道全名。
+     */
+    @Override
+    public CompanyVerification verifyCompany(Long jobId, boolean force) {
+        Job job = jobMapper.selectById(jobId);
+        if (job == null) {
+            throw new RuntimeException(ResultCode.JOB_NOT_FOUND.getMessage());
+        }
+        return companyVerifyService.verify(job.getCompanyName(), force);
+    }
+
+    /** 批量核验（≤10 家，超限 400）。 */
+    @Override
+    public CompanyVerifyBatchResponse verifyCompanies(CompanyVerifyRequest request) {
+        CompanyVerifyRequest body = request != null ? request : new CompanyVerifyRequest();
+        return companyVerifyService.verifyBatch(body.getNames(), body.isForce());
+    }
+
+    /** 额度说明文案。 */
+    @Override
+    public CompanyVerifyQuotaResponse verifyQuotaNote() {
+        return companyVerifyService.quotaNote();
     }
 
     @Override

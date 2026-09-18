@@ -6,7 +6,7 @@ import { ScrollTrigger } from 'gsap/ScrollTrigger'
 import { Location, Money, TrendCharts, RefreshRight } from '@element-plus/icons-vue'
 import { useUserStore } from '@/store/user'
 import { getResumeList } from '@/api/resume'
-import { getRecommend } from '@/api/match'
+import { getRecommend, getMatchHistory } from '@/api/match'
 import { getJobCredibility } from '@/api/job'
 import { getAiQuota } from '@/api/user'
 import { parseScoreDetail, bandMeta, bandOfScore } from '@/utils/matchScore'
@@ -249,6 +249,82 @@ function goJobDetail(jobId, resumeId) {
   router.push(`/seeker/match/${resumeId}/${jobId}`)
 }
 
+// ==================== T33：我的匹配历史 ====================
+/**
+ * 两个 Tab 的数据来源刻意不同，必须在界面上说清楚，否则容易被误认为是同一份数据算了两遍：
+ *   智能推荐   -> getRecommend()，现算，每次进来都重跑一遍引擎；
+ *   我的匹配历史 -> getMatchHistory()，读 match_record 表，是历史上保存下来的快照。
+ * 历史里的岗位名/公司名来自 score_detail 里的 jobTitle/companyName（引擎算的时候写进去的），
+ * 所以不需要再额外请求岗位接口。
+ */
+const activeTab = ref('recommend')
+const history = ref([])
+const historyLoading = ref(false)
+const historyError = ref('')
+
+async function loadHistory() {
+  historyLoading.value = true
+  historyError.value = ''
+  try {
+    await userStore.fetchUserInfo()
+    const userId = userStore.userInfo?.id
+    if (!userId) {
+      historyError.value = '请先登录'
+      return
+    }
+    const res = await getMatchHistory(userId)
+    const raw = res?.data || []
+    history.value = raw.map(m => {
+      // 自己解一遍 JSON：parseScoreDetail 只负责五维/要求，不透传 jobTitle 这类顶层字段
+      let sd = {}
+      try {
+        sd = typeof m.scoreDetail === 'string' ? JSON.parse(m.scoreDetail) : (m.scoreDetail || {})
+      } catch (e) {
+        sd = {}
+      }
+      const detail = parseScoreDetail(m.scoreDetail)
+      const band = m.band || sd.band || detail.band || bandOfScore(m.matchScore)
+      const meta = bandMeta(band)
+      return {
+        matchId: m.id,
+        jobId: m.jobId,
+        resumeId: m.resumeId || 1,
+        title: sd.jobTitle || ('岗位 #' + m.jobId),
+        companyName: sd.companyName || '',
+        matchScore: m.matchScore,
+        band,
+        bandLabel: sd.bandLabel || meta.label,
+        bandColor: meta.color,
+        bandBg: meta.bg,
+        bandBorder: meta.border,
+        isFavorite: m.isFavorite,
+        isIgnored: m.isIgnored,
+        detail
+      }
+    }).sort((a, b) => b.matchScore - a.matchScore)
+  } catch (e) {
+    console.error('加载匹配历史失败:', e)
+    historyError.value = '加载失败，请检查网络后重试'
+  } finally {
+    historyLoading.value = false
+  }
+}
+
+function switchTab(tab) {
+  if (activeTab.value === tab) return
+  activeTab.value = tab
+  if (tab === 'history' && history.value.length === 0) {
+    loadHistory()
+  }
+  if (tab === 'recommend') {
+    // 切回来时列表重新挂载，动画要重建一次，否则卡片停在 opacity:0
+    nextTick(() => {
+      initAnimation()
+      animateRings()
+    })
+  }
+}
+
 onMounted(() => {
   resetRings()
   loadRecommend()
@@ -276,6 +352,29 @@ onUnmounted(() => {
     </section>
 
     <!--
+      T33：两个 Tab 的数据来源不同 ——
+      「智能推荐」现算，「我的匹配历史」读 match_record 快照。理由见 switchTab() 上的注释。
+    -->
+    <section class="tab-section">
+      <div class="container">
+        <div class="tab-switch">
+          <button
+            class="tab-switch__item"
+            :class="{ 'is-active': activeTab === 'recommend' }"
+            @click="switchTab('recommend')">
+            智能推荐
+          </button>
+          <button
+            class="tab-switch__item"
+            :class="{ 'is-active': activeTab === 'history' }"
+            @click="switchTab('history')">
+            我的匹配历史
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!--
       AI 增强不可用时的温和提示（T16/P2）。
       注意这里是"提示"不是"报错"：下方规则匹配结果照常展示，
       页面其余部分完全不受影响。
@@ -293,6 +392,7 @@ onUnmounted(() => {
       </div>
     </section>
 
+    <template v-if="activeTab === 'recommend'">
     <!-- Loading -->
     <section v-if="loading" class="match-section">
       <div class="container" style="text-align:center;padding:48px 0;color:#a8a29e;">
@@ -466,6 +566,51 @@ onUnmounted(() => {
               <!-- Action -->
               <div class="match-action">
                 <button class="action-btn" @click="goJobDetail(match.jobId, match.resumeId)">查看详情</button>
+              </div>
+            </article>
+          </div>
+        </div>
+      </section>
+    </template>
+    </template>
+
+    <!-- T33：我的匹配历史（读 match_record 快照） -->
+    <template v-else>
+      <section class="match-section">
+        <div class="container">
+          <p class="history-note">
+            以下 {{ history.length }} 条是保存在 match_record 里的历史匹配快照，
+            与「智能推荐」Tab 的现算结果相互独立 —— 这里展示的是历史保存下来的结论。
+          </p>
+
+          <div v-if="historyLoading" style="text-align:center;padding:48px 0;color:#a8a29e;">
+            正在加载匹配历史...
+          </div>
+          <p v-else-if="historyError" style="text-align:center;padding:48px 0;color:#ef4444;">
+            {{ historyError }}
+          </p>
+          <div v-else-if="history.length === 0" style="text-align:center;padding:48px 0;color:#a8a29e;">
+            还没有保存过匹配记录
+          </div>
+
+          <div v-else class="history-list">
+            <article v-for="h in history" :key="h.matchId" class="history-card">
+              <div
+                class="history-card__score"
+                :style="{ background: h.bandBg, color: h.bandColor, borderColor: h.bandBorder }">
+                <span class="history-card__num">{{ h.matchScore }}</span>
+                <span class="history-card__band">{{ h.band }} · {{ h.bandLabel }}</span>
+              </div>
+              <div class="history-card__main">
+                <h3 class="history-card__title">{{ h.title }}</h3>
+                <p class="history-card__meta">
+                  {{ h.companyName }} · 岗位 #{{ h.jobId }}
+                  <span v-if="h.isFavorite === 1" class="history-tag">已收藏</span>
+                  <span v-if="h.isIgnored === 1" class="history-tag history-tag--muted">已忽略</span>
+                </p>
+              </div>
+              <div class="history-card__action">
+                <button class="action-btn" @click="goJobDetail(h.jobId, h.resumeId)">查看详情</button>
               </div>
             </article>
           </div>
@@ -985,5 +1130,109 @@ onUnmounted(() => {
   .match-ring__score {
     font-size: 1.25rem;
   }
+}
+
+/* ===== T33：Tab 切换器 + 我的匹配历史 ===== */
+.tab-section {
+  padding: 16px 0 0;
+}
+.tab-switch {
+  display: flex;
+  gap: 8px;
+  border-bottom: 1px solid #e7e5e4;
+}
+.tab-switch__item {
+  padding: 10px 18px;
+  border: none;
+  background: transparent;
+  color: #78716c;
+  font-size: 15px;
+  cursor: pointer;
+  border-bottom: 2px solid transparent;
+  transition: color .15s, border-color .15s;
+}
+.tab-switch__item:hover {
+  color: #f97316;
+}
+.tab-switch__item.is-active {
+  color: #f97316;
+  border-bottom-color: #f97316;
+  font-weight: 600;
+}
+.history-note {
+  margin: 16px 0 20px;
+  padding: 10px 14px;
+  background: #fff7ed;
+  border: 1px solid #fed7aa;
+  border-radius: 8px;
+  color: #9a3412;
+  font-size: 13px;
+  line-height: 1.6;
+}
+.history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.history-card {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 14px 18px;
+  background: #fff;
+  border: 1px solid #e7e5e4;
+  border-radius: 12px;
+  transition: box-shadow .15s;
+}
+.history-card:hover {
+  box-shadow: 0 4px 16px rgba(0, 0, 0, .06);
+}
+.history-card__score {
+  flex: 0 0 96px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 8px 0;
+  border: 1px solid;
+  border-radius: 10px;
+}
+.history-card__num {
+  font-size: 20px;
+  font-weight: 700;
+}
+.history-card__band {
+  font-size: 12px;
+}
+.history-card__main {
+  flex: 1;
+  min-width: 0;
+}
+.history-card__title {
+  margin: 0 0 4px;
+  font-size: 16px;
+  font-weight: 600;
+  color: #292524;
+}
+.history-card__meta {
+  margin: 0;
+  font-size: 13px;
+  color: #78716c;
+}
+.history-tag {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 1px 8px;
+  border-radius: 10px;
+  background: #fff7ed;
+  color: #c2410c;
+  font-size: 12px;
+}
+.history-tag--muted {
+  background: #f5f5f4;
+  color: #78716c;
+}
+.history-card__action {
+  flex: 0 0 auto;
 }
 </style>

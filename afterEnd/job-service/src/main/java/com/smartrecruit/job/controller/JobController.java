@@ -2,8 +2,12 @@ package com.smartrecruit.job.controller;
 
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.smartrecruit.common.result.Result;
+import com.smartrecruit.job.company.CompanyVerification;
 import com.smartrecruit.job.dto.CredibilityReportResponse;
 import com.smartrecruit.job.dto.CredibilityStatsResponse;
+import com.smartrecruit.job.dto.CompanyVerifyBatchResponse;
+import com.smartrecruit.job.dto.CompanyVerifyQuotaResponse;
+import com.smartrecruit.job.dto.CompanyVerifyRequest;
 import com.smartrecruit.job.dto.EmployerStatsResponse;
 import com.smartrecruit.job.dto.FilterOptionsResponse;
 import com.smartrecruit.job.dto.IngestRequest;
@@ -217,5 +221,45 @@ public class JobController {
     @PostMapping("/{jobId}/status/sync")
     public Result<Map<String, Object>> syncStatus(@PathVariable Long jobId) {
         return Result.success(jobService.statusSyncInfo(jobId));
+    }
+
+    // ==================== T29：工商主体核验（全部用户触发） ====================
+
+    /**
+     * 核验该岗位所属公司的工商主体。<b>单条，会消耗天眼AI 额度。</b>
+     *
+     * <p>为什么是 POST 而不是 GET：它有副作用 —— 会调用外部工具并消耗账号额度，
+     * 还会写缓存。GET 的语义是"安全的、可重复的读取"，用它会让浏览器预取、
+     * 爬虫、甚至用户刷新页面都变成扣额度的动作。
+     *
+     * <p>{@code force=false}（默认）时命中缓存直接返回，<b>0 次调用</b>。
+     */
+    @PostMapping("/{jobId}/verify-company")
+    public Result<CompanyVerification> verifyCompany(@PathVariable Long jobId,
+                                                     @RequestParam(defaultValue = "false") boolean force) {
+        return Result.success(jobService.verifyCompany(jobId, force));
+    }
+
+    /**
+     * 批量核验（≤10 家，超限 400）。
+     *
+     * <p><b>刻意没有"核验全部"这种入口</b>，上限 10 家也不是可配的软限制：
+     * 用户的口径是"只有需要判断时去调用工具"，一把梭全量核验既违背这个口径，
+     * 也等于把账号额度在几秒钟内烧光。
+     */
+    @PostMapping("/verify-companies")
+    public Result<CompanyVerifyBatchResponse> verifyCompanies(@RequestBody(required = false) CompanyVerifyRequest request) {
+        return Result.success(jobService.verifyCompanies(request));
+    }
+
+    /**
+     * 额度说明文案。前端在"用天眼AI核验"按钮旁展示，确保用户知情。
+     *
+     * <p>用 GET：纯读取、无副作用、可缓存。装成接口而不是前端硬编码，
+     * 是为了让"单次上限 / 单家调用次数 / 零成本路径"只有一个定义处。
+     */
+    @GetMapping("/verify-quota-note")
+    public Result<CompanyVerifyQuotaResponse> verifyQuotaNote() {
+        return Result.success(jobService.verifyQuotaNote());
     }
 }

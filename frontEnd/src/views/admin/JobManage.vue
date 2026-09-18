@@ -3,7 +3,8 @@ import { ref, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Search, RefreshRight, Delete, View } from '@element-plus/icons-vue'
 import { getJobManageList, deleteJob, updateJobStatus } from '@/api/admin'
-import { getJobDetail, getRefreshCandidates, buildRefreshPlan } from '@/api/job'
+import { getJobDetail, getJobCredibility, getRefreshCandidates, buildRefreshPlan, verifyJobCompany } from '@/api/job'
+import CompanyVerifyPanel from '@/components/business/CompanyVerifyPanel.vue'
 
 const loading = ref(false)
 const search = ref('')
@@ -18,6 +19,118 @@ const tableData = ref([])
 const detailVisible = ref(false)
 const selectedJob = ref(null)
 const detailLoading = ref(false)
+
+// ==================== T29：企业主体核验 ====================
+// 三条自我约束：
+//  ① **按公司名缓存**，不按岗位。同一家公司挂了 8 个岗位，核验一次就够了 ——
+//     按岗位各查一遍是把额度乘以 8，纯浪费。
+//  ② **列表首屏只读缓存**（GET /job/{id}/credibility），不触发任何额度消耗。
+//     想看状态是一回事，真的去查是另一回事，两者不能混在一次页面加载里。
+//  ③ **没有"全选批量核验"**。批量入口一旦存在，误点一次就是十几家的额度。
+//     工单明确禁止，这里连按钮都不给。
+
+/** companyName -> CompanyVerification。跨行共享，切页不失效。 */
+const cvByCompany = ref({})
+const cvLoading = ref(false)
+/** 正在核验的行（按 jobId），用于行内按钮 loading */
+const verifyingId = ref(null)
+
+function cvOf(row) {
+  return row?.company ? cvByCompany.value[row.company] : null
+}
+
+function cvLabel(row) {
+  const v = cvOf(row)
+  if (!v) return cvLoading.value ? '读取中' : '未核验'
+  return v.statusLabel || '未核验'
+}
+
+/** 结论码 -> 配色，含义与求职端保持一致，不另起一套。 */
+const CV_TAG_CLASS = {
+  UNCHECKED: 'cv-cell__tag--idle',
+  VERIFIED: 'cv-cell__tag--ok',
+  STAFFING: 'cv-cell__tag--staffing',
+  ABNORMAL: 'cv-cell__tag--bad',
+  NOT_FOUND: 'cv-cell__tag--missing',
+  UNKNOWN: 'cv-cell__tag--unknown'
+}
+
+function cvTagClass(row) {
+  const v = cvOf(row)
+  if (!v || v.status === 'UNCHECKED') return 'cv-cell__tag--idle'
+  return CV_TAG_CLASS[v.status] || 'cv-cell__tag--idle'
+}
+
+/**
+ * 补齐当前页的核验状态。按公司名去重后并发拉取 —— 
+ * 这是**只读缓存**的请求，不会调用外部工具。
+ */
+async function loadVerificationForPage(rows) {
+  const names = [...new Set(rows.map((r) => r.company).filter(Boolean))].filter(
+    (n) => cvByCompany.value[n] === undefined
+  )
+  if (!names.length) return
+
+  cvLoading.value = true
+  const queue = [...names]
+  const jobIdOf = (name) => rows.find((r) => r.company === name)?.id
+
+  // 并发 4：接口本身很轻（纯读缓存），但没必要把整页请求一次性打出去
+  const workers = Array.from({ length: Math.min(4, queue.length) }, async () => {
+    while (queue.length) {
+      const name = queue.shift()
+      const id = jobIdOf(name)
+      let v = null
+      try {
+        const res = await getJobCredibility(id)
+        v = res?.data?.companyVerification || null
+      } catch {
+        v = null // 拿不到就是"未核验"，绝不编一个状态出来
+      }
+      cvByCompany.value = { ...cvByCompany.value, [name]: v }
+    }
+  })
+  await Promise.all(workers)
+  cvLoading.value = false
+}
+
+/** 单行核验。有缓存时 0 次调用，没有缓存才会真的消耗额度 —— 所以要先问一遍。 */
+async function handleVerifyCompany(row) {
+  if (!row.company || verifyingId.value) return
+  const known = cvOf(row)
+  const hasRecord = known && known.status && known.status !== 'UNCHECKED'
+
+  try {
+    await ElMessageBox.confirm(
+      hasRecord
+        ? `「${row.company}」已有核验记录，本次先读缓存，命中则不消耗额度。`
+        : `将核验「${row.company}」在工商登记库中的主体信息，会消耗天眼AI 账号额度。`,
+      '核验企业主体',
+      { confirmButtonText: '确认核验', cancelButtonText: '取消', type: 'warning' }
+    )
+  } catch {
+    return
+  }
+
+  verifyingId.value = row.id
+  try {
+    const res = await verifyJobCompany(row.id, false)
+    const v = res?.data || null
+    cvByCompany.value = { ...cvByCompany.value, [row.company]: v }
+    if (v?.fromCache) {
+      ElMessage.success('已从缓存取出结果，本次未消耗额度')
+    } else if (v?.status === 'UNKNOWN') {
+      // 无凭证 / 额度用尽 / 超时。原样转述原因，不美化成"未核验"
+      ElMessage.warning(v?.note || '本次未能完成核验')
+    } else {
+      ElMessage.success(`核验完成：${v?.statusLabel || ''}`)
+    }
+  } catch (e) {
+    ElMessage.error(e?.response?.data?.message || e?.message || '核验请求失败')
+  } finally {
+    verifyingId.value = null
+  }
+}
 
 onMounted(async () => {
   await loadData()
@@ -54,6 +167,9 @@ const loadData = async () => {
         status: job.status === 1 ? 'open' : 'draft'
       }))
       total.value = res.data.total
+      // T29：列表先渲染出来，核验状态再慢慢补 —— 
+      // 不 await 是因为它是"只读缓存"的附加信息，不该拖慢首屏。
+      loadVerificationForPage(tableData.value)
     }
   } catch (e) {
     ElMessage.error('加载岗位列表失败')
@@ -65,6 +181,13 @@ const loadData = async () => {
 /** T23/P0：是否达到"太久没刷新" */
 function isStale(row) {
   return row.freshnessLevel === 'STALE' || row.freshnessLevel === 'VERY_STALE'
+}
+
+/** 详情弹窗里核验完 → 把结果同步回列表那一列，不用手动刷新整页 */
+function onPanelUpdated(v) {
+  const name = selectedJob.value?.companyName || selectedJob.value?.company
+  if (!name) return
+  cvByCompany.value = { ...cvByCompany.value, [name]: v }
 }
 
 // ==================== T23/P1：待刷新列表与刷新计划 ====================
@@ -306,6 +429,11 @@ const sourceTagColor = (source) => {
     </div>
 
     <div class="job-manage__table">
+      <!-- T29：把成本口径摆在表格上方。管理员最该知道的是"什么时候会花钱" -->
+      <p class="cv-hint">
+        主体核验只在你点击「核验」时执行：<b>先读本地缓存，命中则不消耗额度</b>；
+        核验结果按公司名共享，同一家公司的多个岗位只算一次。
+      </p>
       <el-table
         v-loading="loading"
         :data="tableData"
@@ -342,6 +470,23 @@ const sourceTagColor = (source) => {
             <span v-if="isStale(row)" class="stale-mark" :title="`已 ${row.freshnessDays} 天未更新`">
               {{ row.freshnessDays }}天未更新
             </span>
+          </template>
+        </el-table-column>
+        <!-- T29：主体核验列。状态默认取本地缓存（0 次调用），点「核验」才真的去查 -->
+        <el-table-column label="主体核验" width="190" align="center">
+          <template #default="{ row }">
+            <div class="cv-cell">
+              <span class="cv-cell__tag" :class="cvTagClass(row)">{{ cvLabel(row) }}</span>
+              <el-button
+                text
+                size="small"
+                :disabled="!row.company"
+                :loading="verifyingId === row.id"
+                @click="handleVerifyCompany(row)"
+              >
+                核验
+              </el-button>
+            </div>
           </template>
         </el-table-column>
         <el-table-column label="状态" width="100" align="center">
@@ -437,6 +582,15 @@ const sourceTagColor = (source) => {
                 </div>
               </section>
 
+              <!-- T29：与求职端共用同一块核验面板，避免两处的展示与措辞各自漂移 -->
+              <CompanyVerifyPanel
+                v-if="selectedJob?.companyName || selectedJob?.company"
+                :job-id="selectedJob.id"
+                :company-name="selectedJob.companyName || selectedJob.company"
+                :verification="cvOf({ company: selectedJob.companyName || selectedJob.company })"
+                @updated="onPanelUpdated"
+              />
+
               <!-- 技能标签 -->
               <section v-if="selectedJob?.skills?.length" class="detail-section">
                 <h4 class="detail-section__title">技能要求</h4>
@@ -470,7 +624,9 @@ const sourceTagColor = (source) => {
 
 <style scoped>
 .job-manage {
-  max-width: 1200px;
+  /* T29 加了一列「主体核验」后，1200px 会把表格挤得贴边，
+     这里放宽到 1400px —— 列是给人读的，读不清就等于没有。 */
+  max-width: 1400px;
 }
 
 .job-manage__header {
@@ -571,6 +727,64 @@ const sourceTagColor = (source) => {
   border: 1px solid #e7e5e4;
   border-radius: 12px;
   overflow: hidden;
+}
+
+/* T29：核验列 + 成本提示 */
+.cv-hint {
+  margin: 0;
+  padding: 10px 16px;
+  font-size: 12px;
+  line-height: 1.7;
+  color: #78716c;
+  background: #fafaf9;
+  border-bottom: 1px solid #f5f5f4;
+}
+
+.cv-cell {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+.cv-cell__tag {
+  display: inline-block;
+  padding: 1px 7px;
+  border-radius: 4px;
+  font-size: 12px;
+  line-height: 18px;
+  white-space: nowrap;
+}
+
+.cv-cell__tag--idle {
+  color: #57534e;
+  background: #f5f5f4;
+  border: 1px solid #e7e5e4;
+}
+.cv-cell__tag--ok {
+  color: #15803d;
+  background: #dcfce7;
+  border: 1px solid #86efac;
+}
+.cv-cell__tag--staffing {
+  color: #c2410c;
+  background: #ffedd5;
+  border: 1px solid #fdba74;
+}
+.cv-cell__tag--bad {
+  color: #b91c1c;
+  background: #fee2e2;
+  border: 1px solid #fca5a5;
+}
+.cv-cell__tag--missing {
+  color: #a16207;
+  background: #fef3c7;
+  border: 1px solid #fcd34d;
+}
+.cv-cell__tag--unknown {
+  color: #6b7280;
+  background: #f3f4f6;
+  border: 1px solid #e5e7eb;
 }
 
 .job-manage__pagination {

@@ -2,7 +2,8 @@
 import { ref, onMounted, computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ArrowLeft, Money, Location, Briefcase, Loading } from '@element-plus/icons-vue'
-import { getJobDetail } from '@/api/job'
+import { getJobDetail, getJobCredibility } from '@/api/job'
+import CompanyVerifyPanel from '@/components/business/CompanyVerifyPanel.vue'
 
 /**
  * 岗位详情页。
@@ -20,6 +21,8 @@ const router = useRouter()
 const loading = ref(false)
 const error = ref('')
 const job = ref(null)
+/** T29：企业主体核验结论（来自 /job/{id}/credibility 的 companyVerification 段）。 */
+const verification = ref(null)
 
 /** 可信度等级 -> 徽标配色，与 JobList 保持一致 */
 function credibilityClass(level) {
@@ -58,10 +61,24 @@ async function load() {
   try {
     const res = await getJobDetail(route.params.id)
     job.value = res.data
+    // T29：可信度报告里带 companyVerification 段。单独请求是因为它比详情重
+    // （要跑信号规则 + 读核验缓存），失败也不该拖垮整个详情页 —— 所以不 await、
+    // 不放进 try 的失败路径，拿不到就只是不显示核验区块。
+    loadVerification()
   } catch (e) {
     error.value = '岗位信息加载失败，可能已被下架或链接有误。'
   } finally {
     loading.value = false
+  }
+}
+
+/** T29：读核验缓存。**这个请求不消耗额度**（后端只读 company_verify_cache）。 */
+async function loadVerification() {
+  try {
+    const res = await getJobCredibility(route.params.id)
+    verification.value = res?.data?.companyVerification || null
+  } catch {
+    verification.value = null
   }
 }
 
@@ -148,6 +165,17 @@ onMounted(load)
             </li>
           </ul>
         </section>
+
+        <!-- T29：企业主体核验。放在可信度之前 —— 
+             "这家公司在工商登记里是不是真的存在、是不是人力服务公司"是比
+             信号评分更硬的信息，用户应该先看到它再看规则评分。 -->
+        <CompanyVerifyPanel
+          v-if="job.companyName"
+          :job-id="job.id || route.params.id"
+          :company-name="job.companyName"
+          :verification="verification"
+          @updated="verification = $event"
+        />
 
         <section v-if="job.credibilityLevel" class="detail-section">
           <h2 class="section-title">岗位可信度</h2>

@@ -62,4 +62,17 @@ public class BossJobItem {
     /** 平台原始 JSON，保留供后续分词、语义匹配或字段回溯 */
     @JsonProperty("raw_text")
     private String rawText;
+
+    /**
+     * 平台返回的**职位描述正文**（可选）。
+     *
+     * <p>T34/智联接入新增：智联的检索响应自带详情正文
+     * （{@code jobDetailData.position.desc.description}，实测 20/20 有内容），
+     * 所以不需要单独请求 detail 端点。BOSS 侧不提供该字段，故为可选。
+     *
+     * <p><b>注意不要用它顶替 {@code job.description} 列</b>：那一列是
+     * T19 可信度引擎解析用的**结构化标签串**（行业/规模/融资阶段/招聘者/技能）。
+     * 本字段由 {@code JobIngestServiceImpl} 落到 {@code raw_text} 里保存。
+     */
+    private String description;
 }

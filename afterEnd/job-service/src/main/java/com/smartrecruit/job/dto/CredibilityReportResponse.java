@@ -1,5 +1,6 @@
 package com.smartrecruit.job.dto;
 
+import com.smartrecruit.job.company.CompanyVerification;
 import com.smartrecruit.job.credibility.CredibilitySignal;
 import lombok.Data;
 
@@ -29,6 +30,17 @@ public class CredibilityReportResponse {
 
     /** 命中的全部信号，每条都带 matchedText */
     private List<CredibilitySignal> signals;
+
+    /**
+     * T29：工商主体核验段。<b>只读缓存，不触发任何外部调用。</b>
+     *
+     * <p>状态为 {@code UNCHECKED} 表示"还没核验过"——这是一个正常的、零成本的状态，
+     * 不是错误。前端据此显示"未核验"并提供两个按钮（官方公示系统 / 天眼AI）。
+     *
+     * <p>向后兼容：这个字段是<b>新增</b>的，老前端不认它也不受影响；
+     * 而 {@code credibilityLevel} 等既有字段在未核验时取值与 T23 完全一致。
+     */
+    private CompanyVerification companyVerification;
 
     /**
      * 一句话免责说明。

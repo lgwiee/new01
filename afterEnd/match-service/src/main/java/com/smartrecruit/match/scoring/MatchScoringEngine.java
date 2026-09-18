@@ -31,8 +31,9 @@ import java.util.regex.Pattern;
  *
  * <h3>五维模型（权重写在 {@link MatchScoreConstants}，这里只写算法要点）</h3>
  * <ul>
- *   <li>技能 40：岗位要求覆盖率（含 {@code skill_relation} 相近技能部分分）× 0.6
- *       + Jaccard × 0.4；</li>
+ *   <li>技能 40：岗位要求覆盖率（含 {@code skill_relation} 相近技能部分分）× 0.85
+ *       + Jaccard × 0.15（权重取值理由见 {@link MatchScoreConstants#SKILL_COVERAGE_WEIGHT}，
+ *       原为 0.6/0.4，因该配比下 A 档不可达而调整）；</li>
  *   <li>城市 20：前缀 / 反向包含匹配（修掉 P0 里"字符串精确相等导致同城永不命中"的 bug）；</li>
  *   <li>薪资 20：解析岗位区间与期望区间，岗位上限够不到期望下限才按差距递减；</li>
  *   <li>经验 10：解析岗位最低年限与简历累计年限；"经验不限"直接满分；</li>

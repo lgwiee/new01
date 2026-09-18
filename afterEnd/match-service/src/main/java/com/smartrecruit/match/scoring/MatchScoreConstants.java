@@ -230,7 +230,7 @@ public final class MatchScoreConstants {
     public static final BigDecimal MAX_TOTAL_RELATION_CREDIT = new BigDecimal("3.00");
 
     /**
-     * 技能维度的组合权重：覆盖率占 0.6，Jaccard 占 0.4。
+     * 技能维度的组合权重：覆盖率占 0.85，Jaccard 占 0.15。
      *
      * <p><b>这里是对需求书 4.2 字面表述的一处有意修正，必须在上报里点名。</b>
      * 需求书写的是"交集/并集（Jaccard）"。实测下来纯 Jaccard 会把"简历技能多"当成惩罚：
@@ -239,11 +239,28 @@ public final class MatchScoreConstants {
      * Jaccard 反而 8/22=0.364 → 技能分 14.6。<b>越对口的岗位分越低</b>，与推荐目标相反。
      * 所以以"岗位要求覆盖率"为主指标（招聘语义下真正关心的是"岗位要的东西你会不会"），
      * 保留 Jaccard 作为"技能面相似度"副指标，两者加权，且两个数都写进 reason，仍然完全可复现。
+     *
+     * <p><b>为什么从 0.6/0.4 再调到 0.85/0.15（本次调整的实测依据）。</b>
+     * 0.6/0.4 的方向是对的，但 0.4 的 Jaccard 权重留下了一个致命副作用：
+     * 覆盖率达到 100% 的岗位，技能维也只能拿到
+     * 40 × (0.6 + 0.4 × 0.273) = 28.36 分，五维满分 100 的模型因此被压到 83.36 封顶。
+     * 实测全库 264 个在招岗位：<b>最高分 83.36（id=80），A 档（≥85）一条都没有</b>，
+     * 分布是 B=10 / C=30 / D=52 / E=172 —— 五档模型实际退化成四档，
+     * 需求书要求的"强烈推荐"这一档在系统里永远不会出现，这是设计缺陷而不是数据问题。
+     *
+     * <p><b>降到 0.15 而不是归零的理由。</b>Jaccard 衡量的是两个技能面的"宽度差异"，
+     * 而这个差异只在简历技能面<b>窄于</b>岗位要求时才是负面信号 —— 那种情况已经由
+     * 覆盖率完整表达了（没覆盖到就是 coverage 掉下来）。反过来，求职者会得比岗位要求多
+     * 不构成劣势，不该扣分。所以 Jaccard 的信息量与覆盖率高度重叠，作为主权衡因子是重复计分，
+     * 保留 0.15 只用于区分"覆盖率相同的两个岗位，技能面贴合度更高的那个略占优"，
+     * 属于同类排序时的微调，不参与档位划分。
+     *
+     * <p>调整后 id=80 的技能维 = 40 × (0.85 + 0.15 × 0.273) = 35.64，总分 90.64，A 档可达。
      */
-    public static final BigDecimal SKILL_COVERAGE_WEIGHT = new BigDecimal("0.6");
+    public static final BigDecimal SKILL_COVERAGE_WEIGHT = new BigDecimal("0.85");
 
     /** Jaccard 在技能维度里的组合权重。与 {@link #SKILL_COVERAGE_WEIGHT} 相加为 1。 */
-    public static final BigDecimal SKILL_JACCARD_WEIGHT = new BigDecimal("0.4");
+    public static final BigDecimal SKILL_JACCARD_WEIGHT = new BigDecimal("0.15");
 
     // ======================= 单向闸门对档位的封顶 =======================
 

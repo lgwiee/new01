@@ -1,8 +1,12 @@
 package com.smartrecruit.job.service;
 
 import com.baomidou.mybatisplus.core.metadata.IPage;
+import com.smartrecruit.job.company.CompanyVerification;
 import com.smartrecruit.job.dto.CredibilityReportResponse;
 import com.smartrecruit.job.dto.CredibilityStatsResponse;
+import com.smartrecruit.job.dto.CompanyVerifyBatchResponse;
+import com.smartrecruit.job.dto.CompanyVerifyQuotaResponse;
+import com.smartrecruit.job.dto.CompanyVerifyRequest;
 import com.smartrecruit.job.dto.EmployerStatsResponse;
 import com.smartrecruit.job.dto.FilterOptionsResponse;
 import com.smartrecruit.job.dto.FreshnessStatsResponse;
@@ -96,4 +100,26 @@ public interface JobService {
      * 而本轮铁律禁止发起真实采集。所以这里只返回"要同步它需要什么"。
      */
     Map<String, Object> statusSyncInfo(Long jobId);
+
+    // ==================== T29：工商主体核验 ====================
+
+    /**
+     * 核验某个岗位所属公司的工商主体。<b>会消耗天眼AI 额度</b>，
+     * 只应由用户主动触发（岗位详情页 / 管理端单行按钮）。
+     *
+     * @param force true = 忽略缓存重查（会再花 2 次额度）
+     * @return 核验结论，永不抛异常；无凭证/超时/匿名名时状态为 UNKNOWN
+     */
+    CompanyVerification verifyCompany(Long jobId, boolean force);
+
+    /**
+     * 批量核验（上限 10 家，超限抛 IllegalArgumentException → 400）。
+     *
+     * <p><b>刻意不提供"核验全部"。</b>全量核验既违背用户"只在需要时调用"的口径，
+     * 也会瞬间烧掉大量额度。
+     */
+    CompanyVerifyBatchResponse verifyCompanies(CompanyVerifyRequest request);
+
+    /** 额度说明文案（前端展示，避免用户不知情地消耗额度）。 */
+    CompanyVerifyQuotaResponse verifyQuotaNote();
 }

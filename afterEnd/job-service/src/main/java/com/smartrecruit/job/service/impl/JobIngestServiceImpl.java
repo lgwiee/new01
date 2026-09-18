@@ -164,6 +164,23 @@ public class JobIngestServiceImpl implements JobIngestService {
         return (platform == null || platform.isBlank()) ? BossApiClient.PLATFORM_BOSS : platform.trim();
     }
 
+    /**
+     * raw_text 落库：保留平台原始 JSON，并在末尾附上平台返回的**职位描述正文**（若有）。
+     *
+     * <p>为什么正文不直接写进 {@code job.description} 列：那一列是 T19 可信度引擎
+     * 解析用的**结构化标签串**（`行业：…；规模：…；技能：…`），语义与"职位描述正文"不同，
+     * 顶替会破坏 L1–L5 与企业主体/招聘方身份的既有解析。所以正文并存到 raw_text。
+     */
+    private String mergeRawText(BossJobItem item) {
+        String raw = item.getRawText();
+        String desc = item.getDescription();
+        if (desc == null || desc.isBlank()) {
+            return raw;
+        }
+        String marker = "\n\n--- 职位描述正文（平台返回）---\n";
+        return (raw == null ? "" : raw) + marker + desc;
+    }
+
     private Job convertToJob(BossJobItem item, String defaultSource) {
         // 采集端返回的文本长度不可控，逐字段按数据库列宽截断，
         // 否则会出现 "Data too long for column 'welfare'" 这类入库失败。
@@ -185,7 +202,7 @@ public class JobIngestServiceImpl implements JobIngestService {
         job.setCompanyScale(truncate(item.getScale(), 30));
         job.setWelfare(truncate(joinList(item.getWelfare()), 100));
         job.setDescription(buildDescription(item));
-        job.setRawText(item.getRawText());
+        job.setRawText(mergeRawText(item));
         job.setStatus(1);
 
         LocalDateTime now = LocalDateTime.now();

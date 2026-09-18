@@ -1,5 +1,7 @@
 package com.smartrecruit.job.credibility;
 
+import com.smartrecruit.job.company.CompanyVerification;
+import com.smartrecruit.job.company.CompanyVerifyConstants;
 import com.smartrecruit.job.employer.EmployerTypeConstants;
 import com.smartrecruit.job.employer.EmployerTypeResult;
 import com.smartrecruit.job.util.JobDescriptionParser;
@@ -72,6 +74,27 @@ public final class CredibilityEvaluator {
                                              EmployerTypeResult employerType,
                                              JobDescriptionParser.ParsedDescription parsed,
                                              CredibilityContext ctx) {
+        return evaluate(job, employerType, parsed, ctx, null);
+    }
+
+    /**
+     * T29 重载：额外带上工商主体核验结论。
+     *
+     * <p><b>为什么用重载而不是改原方法签名：</b>原签名被列表页、详情页、
+     * 全库统计三处调用，它们都<b>不该</b>触发外部核验，也不该因为这次改动
+     * 产生任何结果差异。保留原签名并让它用 {@code null} 委托，
+     * 就等于用编译器保证了"未核验时行为逐字节不变" ——
+     * 这比靠人工检查每个调用点更可靠。
+     *
+     * @param verification 工商核验结论。{@code null} 或状态为
+     *                     {@code UNCHECKED} 时，<b>不产生任何新信号</b>，
+     *                     结果与不传此参数完全一致。
+     */
+    public static CredibilityResult evaluate(com.smartrecruit.job.entity.Job job,
+                                             EmployerTypeResult employerType,
+                                             JobDescriptionParser.ParsedDescription parsed,
+                                             CredibilityContext ctx,
+                                             CompanyVerification verification) {
         CredibilityResult result = new CredibilityResult();
         List<CredibilitySignal> signals = new ArrayList<>();
 
@@ -112,6 +135,9 @@ public final class CredibilityEvaluator {
         detectDupPosts(signals, companyName, title, context);
         detectCompleteProfile(signals, job, desc, context);
         detectVerifiedSource(signals, job.getSourceUrl(), context);
+
+        // ---------- T29：工商核验（可选，未核验时零信号） ----------
+        detectCompanyVerification(signals, companyName, job.getCompanyScale(), verification);
 
         int score = CredibilityConstants.BASE_SCORE;
         for (CredibilitySignal signal : signals) {
@@ -425,6 +451,120 @@ public final class CredibilityEvaluator {
                     "这条岗位确实由本系统从招聘平台采集入库，来源可追溯。"
                             + "注意：这只证明来自真实采集，不证明公司本身的真实性。"));
         }
+    }
+
+    // ==================== T29：工商主体核验信号 ====================
+
+    /**
+     * 把工商核验结论翻成可信度信号。
+     *
+     * <p><b>这个方法最重要的行为是"什么都不做"：</b>{@code verification} 为 null
+     * 或状态为 {@code UNCHECKED}（用户没点过核验）时直接返回，一条信号都不产生。
+     * 这正是需求书约束 6 要的"未核验时现有 L1–L5 分布一字不变"——
+     * 靠的不是小心翼翼，而是<b>结构上就没有可变的路径</b>。
+     *
+     * <p>另一个关键区分：{@code NOT_FOUND}（工商库里没有这家）与
+     * {@code UNKNOWN}（我们没查成）走完全不同的分支。前者是一条高风险信号，
+     * 后者是一条 0 分信号 —— 把"我们的故障"记成"对方的可疑"是最不该犯的错。
+     */
+    private static void detectCompanyVerification(List<CredibilitySignal> signals, String companyName,
+                                                  String companyScale, CompanyVerification verification) {
+        if (verification == null) {
+            return;
+        }
+        String status = verification.getStatus();
+        if (status == null || CompanyVerifyConstants.STATUS_UNCHECKED.equals(status)) {
+            return;
+        }
+        String subject = companyName == null || companyName.isBlank()
+                ? "该岗位公司" : "「" + companyName + "」";
+
+        // ---------- 无法核验：0 分，只说明情况 ----------
+        if (CompanyVerifyConstants.STATUS_UNKNOWN.equals(status)) {
+            signals.add(new CredibilitySignal(
+                    CredibilityConstants.SIG_VERIFY_UNAVAILABLE, "工商核验不可用", CredibilityConstants.RISK_LOW,
+                    0, CredibilityConstants.EVIDENCE_ABSENCE,
+                    subject + " 未取得工商登记数据：" + safeText(verification.getNote()),
+                    "本次未能核验（未登录/超时/限流，或公司名为匿名写法）。"
+                            + "这不代表公司有问题，因此不扣分。"));
+            return;
+        }
+
+        // ---------- 查无此企业：高风险 ----------
+        if (CompanyVerifyConstants.STATUS_NOT_FOUND.equals(status)) {
+            signals.add(new CredibilitySignal(
+                    CredibilityConstants.SIG_COMPANY_NOT_FOUND, "工商查无此企业", CredibilityConstants.RISK_HIGH,
+                    CredibilityConstants.PENALTY_HIGH, CredibilityConstants.EVIDENCE_EXTERNAL,
+                    "天眼AI 锚定" + subject + " 返回 0 条候选（" + safeText(verification.getMatchReason()) + "）",
+                    "工商登记库里检索不到该主体。这不等于公司在造假 —— "
+                            + "也可能是岗位上的名字与登记全名差异过大。建议用官方公示系统人工确认。"));
+            return;
+        }
+
+        // ---------- 登记状态 ----------
+        String regKind = CompanyVerifyConstants.regStatusKind(verification.getRegStatus());
+        if ("ABNORMAL".equals(regKind)) {
+            signals.add(new CredibilitySignal(
+                    CredibilityConstants.SIG_COMPANY_STATUS_ABNORMAL, "企业登记状态异常",
+                    CredibilityConstants.RISK_HIGH, CredibilityConstants.PENALTY_HIGH,
+                    CredibilityConstants.EVIDENCE_EXTERNAL,
+                    "工商登记状态 = " + safeText(verification.getRegStatus())
+                            + "（主体：" + safeText(verification.getMatchedName()) + "）",
+                    "该主体已处于「" + safeText(verification.getRegStatus())
+                            + "」状态，不再是正常经营主体。投递前务必确认用工主体到底是谁。"));
+        } else if ("NORMAL".equals(regKind)) {
+            signals.add(new CredibilitySignal(
+                    CredibilityConstants.SIG_COMPANY_VERIFIED, "工商主体已核验", CredibilityConstants.RISK_POSITIVE,
+                    CredibilityConstants.BONUS_POSITIVE, CredibilityConstants.EVIDENCE_EXTERNAL,
+                    "登记状态 = " + verification.getRegStatus()
+                            + "；主体：" + safeText(verification.getMatchedName())
+                            + "；统一社会信用代码：" + safeText(verification.getCreditCode()),
+                    "已在工商登记库锚定到唯一主体且状态正常，公司主体真实存在。"
+                            + "注意：这只证明公司存在，不证明这个岗位是真的。"));
+        }
+
+        // ---------- 劳务派遣 / 职业中介牌照 ----------
+        if (verification.isStaffingLicense()) {
+            signals.add(new CredibilitySignal(
+                    CredibilityConstants.SIG_STAFFING_LICENSE, "含劳务派遣/职业中介牌照",
+                    CredibilityConstants.RISK_HIGH, CredibilityConstants.PENALTY_HIGH,
+                    CredibilityConstants.EVIDENCE_EXTERNAL,
+                    safeText(verification.getLicenseEvidence()),
+                    "经营范围「许可项目」含「" + String.join(" / ", verification.getStaffingTerms())
+                            + "」，该公司可合法开展职业中介与劳务派遣业务。"
+                            + "持牌本身完全合法，但它意味着这个岗位可能是「派遣岗或代招岗」 —— "
+                            + "建议问清劳动合同签在哪家公司、实际用工单位是谁、社保由谁缴纳。"));
+        }
+
+        // ---------- 名称差异 ----------
+        if (verification.isNameMismatch()) {
+            signals.add(new CredibilitySignal(
+                    CredibilityConstants.SIG_COMPANY_NAME_MISMATCH, "公司名与工商全名不符",
+                    CredibilityConstants.RISK_MEDIUM, CredibilityConstants.PENALTY_MEDIUM,
+                    CredibilityConstants.EVIDENCE_EXTERNAL,
+                    "岗位公司名：" + subject + "；工商登记全名：" + safeText(verification.getMatchedName()),
+                    "两处名称差异较大，可能只是使用简称，也可能是岗位挂在了关联主体名下。"));
+        }
+
+        // ---------- 规模不符 ----------
+        int claimedRank = scaleRank(companyScale);
+        int actualRank = scaleRank(verification.getStaffNumRange());
+        if (claimedRank > 0 && actualRank > 0
+                && Math.abs(claimedRank - actualRank) >= CredibilityConstants.STAFF_SIZE_MISMATCH_LEVELS) {
+            signals.add(new CredibilitySignal(
+                    CredibilityConstants.SIG_STAFF_SIZE_MISMATCH, "规模与工商参保不符",
+                    CredibilityConstants.RISK_MEDIUM, CredibilityConstants.PENALTY_MEDIUM,
+                    CredibilityConstants.EVIDENCE_EXTERNAL,
+                    "岗位声称规模：" + companyScale + "；工商参保规模：" + verification.getStaffNumRange()
+                            + "（跨 " + Math.abs(claimedRank - actualRank) + " 档）",
+                    "岗位写的规模与工商社保参保人数相差 " + Math.abs(claimedRank - actualRank)
+                            + " 个档位。工商口径可能滞后（年报数据），因此只作为中等风险提示。"));
+        }
+    }
+
+    /** null 安全的取证文本：缺失时给一个明确的占位符，而不是让 matchedText 变成 "null"。 */
+    private static String safeText(String value) {
+        return value == null || value.isBlank() ? "—" : value;
     }
 
     // ==================== 定档与工具 ====================

@@ -162,6 +162,22 @@ public final class CredibilityConstants {
      */
     public static final String EVIDENCE_ABSENCE = "ABSENCE";
 
+    /**
+     * 外部核验型（T29 新增）：{@code matchedText} 是<b>工商登记数据里的逐字片段</b>，
+     * 不是岗位文本里的片段。
+     *
+     * <p>为什么必须和 {@link #EVIDENCE_QUOTE} 分开：QUOTE 的取证路径是"去岗位
+     * 描述里搜这段字"，而 T29 的证据在<b>另一个数据源</b>（工商登记）。
+     * 混成一类会让复核的人拿着经营范围去岗位描述里搜，搜不到就以为证据是编的。
+     * 打上 EXTERNAL 标记，复核路径明确指向
+     * {@code company_verify_cache} 表与官方公示系统。
+     *
+     * <p>这类证据的可信度层级与 QUOTE 不同：它来自外部权威数据源，
+     * 但同时也意味着<b>证据强度受限于第三方数据的准确性</b>。
+     */
+    public static final String EVIDENCE_EXTERNAL = "EXTERNAL";
+
+
     // ======================= 各信号的判定阈值 =======================
 
     /** 描述去掉空白后低于这个字数算"描述过短" */
@@ -199,4 +215,40 @@ public final class CredibilityConstants {
     public static final java.util.List<String> ENTRY_KEYWORDS = java.util.List.of(
             "无经验", "接受无经验", "应届", "经验不限"
     );
+
+    // ======================= T29：工商主体核验信号 =======================
+
+    /** 已核验：锚定到主体且登记状态正常（存续/在业）。 */
+    public static final String SIG_COMPANY_VERIFIED = "COMPANY_VERIFIED";
+    /** 查无此企业：锚定返回 0 条。<b>与"无法核验"严格区分</b>。 */
+    public static final String SIG_COMPANY_NOT_FOUND = "COMPANY_NOT_FOUND";
+    /** 登记状态异常：注销 / 吊销 / 清算。 */
+    public static final String SIG_COMPANY_STATUS_ABNORMAL = "COMPANY_STATUS_ABNORMAL";
+    /** 岗位公司名与工商全名差异过大。 */
+    public static final String SIG_COMPANY_NAME_MISMATCH = "COMPANY_NAME_MISMATCH";
+    /** 经营范围「许可项目」含职业中介活动 / 劳务派遣服务。 */
+    public static final String SIG_STAFFING_LICENSE = "STAFFING_LICENSE";
+    /** 工商参保规模与岗位声称规模跨两档以上不符。 */
+    public static final String SIG_STAFF_SIZE_MISMATCH = "STAFF_SIZE_MISMATCH";
+    /** 无法核验：无凭证 / 超时 / 限流 / 匿名名。<b>恒为 0 分，绝不扣分。</b> */
+    public static final String SIG_VERIFY_UNAVAILABLE = "VERIFY_UNAVAILABLE";
+
+    /**
+     * 工商核验信号的扣分。<b>直接复用既有档位</b>（HIGH=-20 / MEDIUM=-10 / POSITIVE=+5），
+     * 不另立一套数 —— 否则同一个"高风险"在不同信号里含义不同，
+     * 用户没法横向比较两条岗位。
+     *
+     * <p>唯一特殊的是 {@link #SIG_VERIFY_UNAVAILABLE}，它恒为 0：
+     * "我们没查成"不是"这家公司有问题"，扣分等于把我们的故障记在对方头上。
+     */
+
+    /**
+     * 规模跨几档算"不符"。
+     *
+     * <p>为什么是 2 档而不是 1 档：规模数据有时间差 —— 工商参保人数是年报口径
+     * （可能滞后一年），岗位上的规模是招聘方自己填的。差一档（
+     * 如实际 100-499人、岗位写 500-999人）在正常波动范围内，
+     * 不足以说明什么问题；跨两档以上才值得提出来看。
+     */
+    public static final int STAFF_SIZE_MISMATCH_LEVELS = 2;
 }

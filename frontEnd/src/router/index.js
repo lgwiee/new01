@@ -30,11 +30,6 @@ const routes = [
         component: () => import('@/views/seeker/ResumeUpload.vue')
       },
       {
-        path: 'seeker/resume/edit',
-        name: 'ResumeEdit',
-        component: () => import('@/views/seeker/ResumeEdit.vue')
-      },
-      {
         path: 'seeker/match/:resumeId/:jobId',
         name: 'MatchDetail',
         component: () => import('@/views/seeker/MatchDetail.vue')
@@ -43,16 +38,6 @@ const routes = [
         path: 'seeker/match',
         name: 'MatchRecommend',
         component: () => import('@/views/seeker/MatchRecommend.vue')
-      },
-      {
-        path: 'seeker/match/history',
-        name: 'MatchHistory',
-        component: () => import('@/views/seeker/MatchHistory.vue')
-      },
-      {
-        path: 'seeker/match/optimize',
-        name: 'Optimize',
-        component: () => import('@/views/seeker/Optimize.vue')
       },
       {
         path: 'seeker/profile',
