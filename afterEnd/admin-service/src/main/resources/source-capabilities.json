@@ -1,0 +1,898 @@
+{
+  "source": "boss-agent-cli `boss schema`（机读能力契约）",
+  "generator": "E:\\ds\\_t39-gen-capabilities.py（T39 生成期落盘，升级 CLI 后需重跑）",
+  "generated_at": "2026-09-18 10:00:38",
+  "cli": {
+    "name": "boss-agent-cli",
+    "description": "BOSS直聘本地辅助工具，共 35 个顶层命令。默认低风险模式聚焦只读、本地辅助、用户主动触发；自动触达、批量操作和候选人个人信息处理默认受限。",
+    "current_platform": "zhipin",
+    "current_role": "candidate",
+    "supported_platforms": [
+      "51job",
+      "qiancheng",
+      "zhilian",
+      "zhipin"
+    ],
+    "supported_recruiter_platforms": [
+      "zhipin-recruiter"
+    ]
+  },
+  "command_count": 35,
+  "global_options": [
+    {
+      "name": "--data-dir",
+      "type": "string",
+      "description": "数据存储目录"
+    },
+    {
+      "name": "--delay",
+      "type": "string",
+      "description": "请求间隔范围（秒），如 1.5-3.0"
+    },
+    {
+      "name": "--log-level",
+      "type": "string",
+      "description": "日志级别",
+      "choices": [
+        "error",
+        "warning",
+        "info",
+        "debug"
+      ]
+    },
+    {
+      "name": "--cdp-url",
+      "type": "string",
+      "description": "Chrome CDP 调试地址（兼容保留）。不得用于规避平台风控或重试被平台拦截的操作。"
+    },
+    {
+      "name": "--platform",
+      "type": "string",
+      "description": "招聘平台适配器（zhipin=BOSS 直聘求职者/招聘者均可用；zhilian=智联招聘已接通求职者侧包络与命令兼容；qiancheng/51job=前程无忧占位适配器，当前稳定返回 NOT_SUPPORTED）",
+      "choices": [
+        "51job",
+        "qiancheng",
+        "zhipin",
+        "zhilian"
+      ]
+    },
+    {
+      "name": "--json",
+      "type": "bool",
+      "description": "强制 JSON 输出（即使在终端中，默认管道模式自动 JSON）"
+    },
+    {
+      "name": "--role",
+      "type": "string",
+      "description": "角色模式：candidate（求职者）/ recruiter（招聘者）",
+      "choices": [
+        "candidate",
+        "recruiter"
+      ]
+    }
+  ],
+  "commands": [
+    {
+      "name": "login",
+      "description": "按当前平台登录（zhipin / zhilian）。默认低风险模式仅用于用户主动触发的本地辅助与只读命令，不用于规避平台风控。",
+      "args": [],
+      "options": [
+        {
+          "name": "--timeout",
+          "type": "int",
+          "description": "登录超时时间（秒）"
+        },
+        {
+          "name": "--cdp",
+          "type": "bool",
+          "description": "强制 CDP 模式（跳过 Cookie 提取，CDP 不可用直接报错）"
+        }
+      ]
+    },
+    {
+      "name": "platforms",
+      "description": "列出本地已注册平台与能力状态；只读本地元数据，不触发登录、浏览器、CDP 或网络请求",
+      "args": [],
+      "options": [
+        {
+          "name": "--platform",
+          "type": "string",
+          "description": "仅查看指定平台（支持 qiancheng / 51job 等已注册平台或别名）"
+        },
+        {
+          "name": "--capability",
+          "type": "string",
+          "description": "按现有本地能力矩阵反查平台状态；返回 available / placeholder / blocked_by_policy / not_supported 分组",
+          "choices": [
+            "search",
+            "detail",
+            "recommend",
+            "me",
+            "status",
+            "greet",
+            "apply",
+            "shortlist",
+            "stats",
+            "config",
+            "schema"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "status",
+      "description": "轻量检查当前登录态分层健康状态；默认不请求平台，--live 才执行一次只读在线验证",
+      "args": [],
+      "options": [
+        {
+          "name": "--live",
+          "type": "bool",
+          "description": "执行一次只读 user_info 在线验证；默认仅检查本地凭据完整性"
+        }
+      ]
+    },
+    {
+      "name": "doctor",
+      "description": "诊断本地运行环境、依赖、分层认证健康、CDP/Bridge 可达性和网络连通性；默认不做真实业务探测，浏览器桥仅用于用户主动的本地诊断与登录兼容，不得用于规避平台风控",
+      "args": [],
+      "options": [
+        {
+          "name": "--live-probe",
+          "type": "bool",
+          "description": "显式执行低频只读平台探测，用于区分本地凭据完整但接口不可用的状态"
+        }
+      ]
+    },
+    {
+      "name": "schema",
+      "description": "返回工具完整能力描述的 JSON",
+      "args": [],
+      "options": [
+        {
+          "name": "--format",
+          "type": "string",
+          "description": "输出格式",
+          "choices": [
+            "native",
+            "openai-tools",
+            "anthropic-tools",
+            "mcp-tools"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "search",
+      "description": "按关键词和筛选条件搜索职位列表，可传入 BOSS 直聘搜索页 URL 复用网页筛选参数",
+      "args": [
+        {
+          "name": "query",
+          "required": false,
+          "description": "搜索关键词；提供 --url 时可省略"
+        }
+      ],
+      "options": [
+        {
+          "name": "--url",
+          "type": "string",
+          "description": "BOSS 直聘搜索页 URL（可从网页复制完整筛选条件）"
+        },
+        {
+          "name": "--city",
+          "type": "string",
+          "description": "城市名称（如 北京、上海）"
+        },
+        {
+          "name": "--salary",
+          "type": "string",
+          "description": "薪资范围（如 10-20K）"
+        },
+        {
+          "name": "--experience",
+          "type": "string",
+          "description": "经验要求（如 3-5年），支持逗号分隔多选"
+        },
+        {
+          "name": "--education",
+          "type": "string",
+          "description": "学历要求（如 本科），支持逗号分隔多选"
+        },
+        {
+          "name": "--industry",
+          "type": "string",
+          "description": "行业类型，支持逗号分隔多选",
+          "choices": [
+            "不限",
+            "互联网",
+            "电子商务",
+            "游戏",
+            "软件/信息服务",
+            "人工智能",
+            "大数据",
+            "云计算",
+            "区块链",
+            "物联网",
+            "金融",
+            "银行",
+            "保险",
+            "证券/基金",
+            "教育培训",
+            "医疗健康",
+            "房地产",
+            "汽车",
+            "物流/运输",
+            "广告/传媒",
+            "消费品",
+            "制造业",
+            "能源/环保",
+            "政府/非营利",
+            "农业"
+          ]
+        },
+        {
+          "name": "--scale",
+          "type": "string",
+          "description": "公司规模（如 100-499人），支持逗号分隔多选",
+          "choices": [
+            "0-20人",
+            "20-99人",
+            "100-499人",
+            "500-999人",
+            "1000-9999人",
+            "10000人以上"
+          ]
+        },
+        {
+          "name": "--stage",
+          "type": "string",
+          "description": "融资阶段（如 已上市、A轮），支持逗号分隔多选",
+          "choices": [
+            "不限",
+            "未融资",
+            "天使轮",
+            "A轮",
+            "B轮",
+            "C轮",
+            "D轮及以上",
+            "已上市",
+            "不需要融资"
+          ]
+        },
+        {
+          "name": "--job-type",
+          "type": "string",
+          "description": "职位类型（全职/兼职/实习），支持逗号分隔多选",
+          "choices": [
+            "全职",
+            "兼职",
+            "实习"
+          ]
+        },
+        {
+          "name": "--welfare",
+          "type": "string",
+          "description": "福利筛选关键词（如 双休、五险一金）。启用后会逐个检查职位详情，自动翻页直到找到匹配结果"
+        },
+        {
+          "name": "--page",
+          "type": "int",
+          "description": "页码"
+        },
+        {
+          "name": "--with-score",
+          "type": "bool",
+          "description": "附加匹配分和原因"
+        },
+        {
+          "name": "--no-cache",
+          "type": "bool",
+          "description": "跳过缓存，强制请求接口"
+        }
+      ]
+    },
+    {
+      "name": "detail",
+      "description": "查看职位完整信息（职位描述、地址、招聘者信息）。传入 --job-id 走 httpx 快速通道（毫秒级），否则先查缓存、最后降级浏览器通道（秒级）",
+      "args": [
+        {
+          "name": "security_id",
+          "required": true,
+          "description": "安全 ID，从 search/chat/recommend 结果中获取"
+        }
+      ],
+      "options": [
+        {
+          "name": "--job-id",
+          "type": "string",
+          "description": "职位加密 ID（从 search/chat 结果的 encrypt_job_id 获取，传入时走 httpx 快速通道，跳过浏览器）"
+        },
+        {
+          "name": "--lid",
+          "type": "string",
+          "description": "列表项 ID（可选，提高匹配精度）"
+        }
+      ]
+    },
+    {
+      "name": "greet",
+      "description": "受限能力：向指定招聘者打招呼。默认低风险模式会阻断，建议回到平台官网由用户手动完成。",
+      "args": [
+        {
+          "name": "security_id",
+          "required": true,
+          "description": "安全 ID"
+        },
+        {
+          "name": "job_id",
+          "required": true,
+          "description": "加密职位 ID"
+        }
+      ],
+      "options": [
+        {
+          "name": "--message",
+          "type": "string",
+          "description": "自定义打招呼消息"
+        }
+      ]
+    },
+    {
+      "name": "batch-greet",
+      "description": "受限能力：搜索后批量打招呼。默认低风险模式会阻断，避免批量触达。",
+      "args": [
+        {
+          "name": "query",
+          "required": true,
+          "description": "搜索关键词"
+        }
+      ],
+      "options": [
+        {
+          "name": "--city",
+          "type": "string",
+          "description": "城市名称"
+        },
+        {
+          "name": "--salary",
+          "type": "string",
+          "description": "薪资范围"
+        },
+        {
+          "name": "--experience",
+          "type": "string",
+          "description": "经验要求（如 3-5年）"
+        },
+        {
+          "name": "--education",
+          "type": "string",
+          "description": "学历要求（如 本科）"
+        },
+        {
+          "name": "--industry",
+          "type": "string",
+          "description": "行业类型",
+          "choices": [
+            "不限",
+            "互联网",
+            "电子商务",
+            "游戏",
+            "软件/信息服务",
+            "人工智能",
+            "大数据",
+            "云计算",
+            "区块链",
+            "物联网",
+            "金融",
+            "银行",
+            "保险",
+            "证券/基金",
+            "教育培训",
+            "医疗健康",
+            "房地产",
+            "汽车",
+            "物流/运输",
+            "广告/传媒",
+            "消费品",
+            "制造业",
+            "能源/环保",
+            "政府/非营利",
+            "农业"
+          ]
+        },
+        {
+          "name": "--scale",
+          "type": "string",
+          "description": "公司规模（如 100-499人）",
+          "choices": [
+            "0-20人",
+            "20-99人",
+            "100-499人",
+            "500-999人",
+            "1000-9999人",
+            "10000人以上"
+          ]
+        },
+        {
+          "name": "--stage",
+          "type": "string",
+          "description": "融资阶段（如 已上市、A轮）",
+          "choices": [
+            "不限",
+            "未融资",
+            "天使轮",
+            "A轮",
+            "B轮",
+            "C轮",
+            "D轮及以上",
+            "已上市",
+            "不需要融资"
+          ]
+        },
+        {
+          "name": "--job-type",
+          "type": "string",
+          "description": "职位类型（全职/兼职/实习）",
+          "choices": [
+            "全职",
+            "兼职",
+            "实习"
+          ]
+        },
+        {
+          "name": "--count",
+          "type": "int",
+          "description": "打招呼数量上限（最大 10）"
+        },
+        {
+          "name": "--dry-run",
+          "type": "bool",
+          "description": "仅模拟执行，不实际打招呼"
+        }
+      ]
+    },
+    {
+      "name": "recommend",
+      "description": "受限能力：基于用户登录态的个性化职位推荐。默认低风险模式会阻断，避免自动读取平台推荐流。",
+      "args": [],
+      "options": [
+        {
+          "name": "--page",
+          "type": "int",
+          "description": "页码"
+        },
+        {
+          "name": "--with-score",
+          "type": "bool",
+          "description": "附加匹配分和原因"
+        }
+      ]
+    },
+    {
+      "name": "export",
+      "description": "导出搜索结果为 HTML / CSV / JSON 文件，可传入 BOSS 直聘搜索页 URL 复用网页筛选参数",
+      "args": [
+        {
+          "name": "query",
+          "required": false,
+          "description": "搜索关键词；提供 --url 时可省略"
+        }
+      ],
+      "options": [
+        {
+          "name": "--url",
+          "type": "string",
+          "description": "BOSS 直聘搜索页 URL（可从网页复制完整筛选条件）"
+        },
+        {
+          "name": "--city",
+          "type": "string",
+          "description": "城市名称"
+        },
+        {
+          "name": "--salary",
+          "type": "string",
+          "description": "薪资范围"
+        },
+        {
+          "name": "--experience",
+          "type": "string",
+          "description": "经验要求，支持逗号分隔多选"
+        },
+        {
+          "name": "--education",
+          "type": "string",
+          "description": "学历要求，支持逗号分隔多选"
+        },
+        {
+          "name": "--industry",
+          "type": "string",
+          "description": "行业类型，支持逗号分隔多选"
+        },
+        {
+          "name": "--scale",
+          "type": "string",
+          "description": "公司规模，支持逗号分隔多选"
+        },
+        {
+          "name": "--stage",
+          "type": "string",
+          "description": "融资阶段，支持逗号分隔多选"
+        },
+        {
+          "name": "--job-type",
+          "type": "string",
+          "description": "职位类型，支持逗号分隔多选"
+        },
+        {
+          "name": "--count",
+          "type": "int",
+          "description": "导出数量"
+        },
+        {
+          "name": "--format",
+          "type": "string",
+          "description": "输出格式"
+        },
+        {
+          "name": "--output",
+          "type": "string",
+          "description": "输出文件路径（不指定则输出到 stdout）"
+        }
+      ]
+    },
+    {
+      "name": "cities",
+      "description": "列出所有支持的城市",
+      "args": [],
+      "options": []
+    },
+    {
+      "name": "me",
+      "description": "获取当前登录用户的个人信息（基本信息、简历、求职期望、投递记录）",
+      "args": [],
+      "options": [
+        {
+          "name": "--section",
+          "type": "string",
+          "description": "只获取指定部分（不指定则获取全部）",
+          "choices": [
+            "user",
+            "resume",
+            "expect",
+            "deliver"
+          ]
+        },
+        {
+          "name": "--deliver-page",
+          "type": "int",
+          "description": "投递记录页码"
+        }
+      ]
+    },
+    {
+      "name": "show",
+      "description": "按编号查看搜索/推荐结果中的职位详情（先 search/recommend 后使用）",
+      "args": [
+        {
+          "name": "index",
+          "required": true,
+          "description": "搜索结果编号（1-based）"
+        }
+      ],
+      "options": []
+    },
+    {
+      "name": "history",
+      "description": "查看最近浏览过的职位",
+      "args": [],
+      "options": [
+        {
+          "name": "--page",
+          "type": "int",
+          "description": "页码"
+        }
+      ]
+    },
+    {
+      "name": "chat",
+      "description": "受限能力：查看沟通列表或导出会话摘要。默认低风险模式会阻断，避免通过 CLI 读取会话数据。",
+      "args": [],
+      "options": [
+        {
+          "name": "--from",
+          "type": "string",
+          "description": "筛选发起方：boss=对方主动联系 / me=我主动打招呼",
+          "choices": [
+            "boss",
+            "me"
+          ]
+        },
+        {
+          "name": "--days",
+          "type": "int",
+          "description": "只显示最近 N 天的记录"
+        },
+        {
+          "name": "--export",
+          "type": "string",
+          "description": "导出格式：html=HTML / md=Markdown / csv=CSV / json=JSON",
+          "choices": [
+            "html",
+            "md",
+            "csv",
+            "json"
+          ]
+        },
+        {
+          "name": "-o/--output",
+          "type": "string",
+          "description": "输出文件路径（不指定则自动保存到 config.export_dir，默认 ~/Documents/files/boss，按日期命名同天覆盖）"
+        },
+        {
+          "name": "--page",
+          "type": "int",
+          "description": "页码"
+        }
+      ]
+    },
+    {
+      "name": "chatmsg",
+      "description": "受限能力：查看与指定好友的聊天消息历史。默认低风险模式会阻断；--raw 仅在合规放行后输出保真结构化消息字段。",
+      "args": [
+        {
+          "name": "security_id",
+          "required": true,
+          "description": "联系人的 security_id（从 chat 命令获取）"
+        }
+      ],
+      "options": [
+        {
+          "name": "--page",
+          "type": "int",
+          "description": "页码"
+        },
+        {
+          "name": "--count",
+          "type": "int",
+          "description": "每页消息数量"
+        },
+        {
+          "name": "--raw",
+          "type": "bool",
+          "description": "保真输出结构化 body、链接、职位卡片字段和原始消息对象；仍受合规门控"
+        }
+      ]
+    },
+    {
+      "name": "chat-summary",
+      "description": "受限能力：基于聊天历史生成结构化摘要与下一步建议。默认低风险模式会阻断，避免通过 CLI 读取通信内容。",
+      "args": [
+        {
+          "name": "security_id",
+          "required": true,
+          "description": "联系人的 security_id（从 chat 命令获取）"
+        }
+      ],
+      "options": [
+        {
+          "name": "--page",
+          "type": "int",
+          "description": "页码"
+        },
+        {
+          "name": "--count",
+          "type": "int",
+          "description": "每页消息数量"
+        }
+      ]
+    },
+    {
+      "name": "mark",
+      "description": "受限能力：给联系人添加/移除标签。默认低风险模式会阻断，涉及平台关系数据写入时请回到平台官网手动完成。",
+      "args": [
+        {
+          "name": "security_id",
+          "required": true,
+          "description": "联系人的 security_id（从 chat 命令获取）"
+        }
+      ],
+      "options": [
+        {
+          "name": "--label",
+          "type": "string",
+          "description": "标签名称或 ID"
+        },
+        {
+          "name": "--remove",
+          "type": "boolean",
+          "description": "移除标签（默认为添加）"
+        }
+      ]
+    },
+    {
+      "name": "exchange",
+      "description": "受限能力：请求交换联系方式（手机号或微信）。默认低风险模式会阻断，涉及个人信息处理时请回到平台官网手动完成。",
+      "args": [
+        {
+          "name": "security_id",
+          "required": true,
+          "description": "联系人的 security_id（从 chat 命令获取）"
+        }
+      ],
+      "options": [
+        {
+          "name": "--type",
+          "type": "string",
+          "description": "交换类型"
+        }
+      ]
+    },
+    {
+      "name": "interviews",
+      "description": "查看面试邀请列表",
+      "args": [],
+      "options": []
+    },
+    {
+      "name": "logout",
+      "description": "退出登录，清除本地保存的登录态",
+      "args": [],
+      "options": []
+    },
+    {
+      "name": "watch",
+      "description": "本地保存搜索条件；run 子命令为受限能力，默认低风险模式会阻断自动增量拉取平台数据。",
+      "args": [],
+      "options": []
+    },
+    {
+      "name": "preset",
+      "description": "管理可复用搜索预设（子命令：add/list/remove）",
+      "args": [],
+      "options": []
+    },
+    {
+      "name": "pipeline",
+      "description": "受限能力：聚合聊天和面试数据生成候选进度视图。默认低风险模式会阻断。",
+      "args": [],
+      "options": [
+        {
+          "name": "--days-stale",
+          "type": "int",
+          "description": "超过 N 天未推进则标记为 follow_up"
+        }
+      ]
+    },
+    {
+      "name": "follow-up",
+      "description": "受限能力：基于聊天和面试数据筛出需要跟进的候选项。默认低风险模式会阻断。",
+      "args": [],
+      "options": [
+        {
+          "name": "--days-stale",
+          "type": "int",
+          "description": "超过 N 天未推进则视为 follow_up"
+        }
+      ]
+    },
+    {
+      "name": "apply",
+      "description": "受限能力：发起投递/立即沟通动作。默认低风险模式会阻断，建议回到平台官网由用户手动完成。",
+      "args": [
+        {
+          "name": "security_id",
+          "required": true,
+          "description": "安全 ID"
+        },
+        {
+          "name": "job_id",
+          "required": true,
+          "description": "加密职位 ID"
+        }
+      ],
+      "options": [
+        {
+          "name": "--lid",
+          "type": "string",
+          "description": "列表项 ID（可选）"
+        }
+      ]
+    },
+    {
+      "name": "shortlist",
+      "description": "管理职位候选池（子命令：add/list/remove）",
+      "args": [],
+      "options": []
+    },
+    {
+      "name": "digest",
+      "description": "受限能力：汇总新增职位、待跟进会话和面试项的日报。默认低风险模式会阻断。",
+      "args": [],
+      "options": [
+        {
+          "name": "--days-stale",
+          "type": "int",
+          "description": "超过 N 天未推进则视为 follow_up"
+        },
+        {
+          "name": "--format",
+          "type": "string",
+          "description": "输出格式（json 信封 / md 可直发邮件飞书）"
+        },
+        {
+          "name": "-o, --output",
+          "type": "string",
+          "description": "Markdown 输出路径（仅 --format md 时有效）"
+        }
+      ]
+    },
+    {
+      "name": "config",
+      "description": "查看和修改配置项（子命令：list/get/set/reset）",
+      "args": [],
+      "options": []
+    },
+    {
+      "name": "clean",
+      "description": "清理过期缓存和临时文件",
+      "args": [],
+      "options": [
+        {
+          "name": "--dry-run",
+          "type": "bool",
+          "description": "仅预览将清理的内容"
+        },
+        {
+          "name": "--all",
+          "type": "bool",
+          "description": "清理全部缓存"
+        },
+        {
+          "name": "--days",
+          "type": "int",
+          "description": "清理超过指定天数的快照和导出"
+        }
+      ]
+    },
+    {
+      "name": "stats",
+      "description": "投递转化漏斗统计（只读聚合打招呼/投递/候选池/监控）",
+      "args": [],
+      "options": [
+        {
+          "name": "--days",
+          "type": "int",
+          "description": "统计窗口天数"
+        },
+        {
+          "name": "--format",
+          "type": "string",
+          "description": "输出格式：json（JSON 信封）或 html（自包含报表）"
+        },
+        {
+          "name": "-o, --output",
+          "type": "string",
+          "description": "HTML 输出路径（仅 --format html 时有效）"
+        }
+      ]
+    },
+    {
+      "name": "resume",
+      "description": "本地简历管理（子命令：init/list/show/edit/delete/export/import/clone/diff/link/applications）",
+      "args": [],
+      "options": []
+    },
+    {
+      "name": "ai",
+      "description": "AI 简历优化与聊天回复（子命令：config/analyze-jd/polish/optimize/suggest/reply/interview-prep/chat-coach）",
+      "args": [],
+      "options": []
+    },
+    {
+      "name": "hr",
+      "description": "招聘者模式快捷命令。默认低风险模式会阻断候选人搜索、简历、沟通、联系方式交换和消息发送等涉及个人信息或写操作的子命令。",
+      "args": [],
+      "options": []
+    }
+  ]
+}
