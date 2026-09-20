@@ -64,9 +64,12 @@ public interface JobService {
     CredibilityStatsResponse credibilityStats();
 
     /**
-     * T23/P0：全库数据新鲜度分布（各档计数 + 按来源分组 + 最早/最晚更新时间）。
+     * T23/P0：全库数据新鲜度分布（各档计数 + 按来源分组 + 最早/最晚<b>采集</b>时间）。
      *
-     * <p>口径与 {@code SELECT COUNT(*), MAX(updated_at), MIN(updated_at) FROM job WHERE status=1}
+     * <p>T43 口径纠正：新旧一律按<b>采集时间</b> {@code created_at} 算 ——
+     * {@code updated_at} 是"行最后被写入的时间"，会被回填、上下线切换这类非数据写入污染。
+     *
+     * <p>口径与 {@code SELECT COUNT(*), MAX(created_at), MIN(created_at) FROM job WHERE status=1}
      * 严格对齐，可以直接拿 SQL 结果和这个接口的返回值互相验证。
      */
     FreshnessStatsResponse freshnessStats();

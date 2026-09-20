@@ -27,9 +27,11 @@ const crawlerStats = ref({ today: 0, week: 0, successRate: 0, sources: 0 })
 
 // T23/P0：数据新鲜度。默认全是 0 而不是"-"，因为这是个计数面板，
 // 而且加载失败时用户应该看到 0 而不是以为接口没接上。
+// T43：字段名跟着后端口径走 —— 统计的是**采集时间** created_at，不是 updated_at。
+// updated_at 是"行最后被写入的时间"，会被回填这类非数据写入污染（S6 事故：159 行被刷成当天）。
 const freshness = ref({
   total: 0, fresh: 0, aging: 0, stale: 0, veryStale: 0, unknown: 0,
-  bySource: [], oldestUpdatedAt: null, latestUpdatedAt: null
+  bySource: [], oldestCollectedAt: null, latestCollectedAt: null
 })
 
 /** 时间显示到分钟；缺失就显示"未知"，不拿别的值顶替。 */
@@ -402,10 +404,11 @@ onBeforeUnmount(() => {
             </div>
           </div>
           <!-- 最早/最晚两个时间点必须显示：只给"各档计数"回答不了
-               "最新的一条是哪天采的"这种最常被问的问题。 -->
+               "最新的一条是哪天采的"这种最常被问的问题。
+               这两个是**采集时间**（我们什么时候采到的），不是"行什么时候被写过"。 -->
           <div class="freshness-foot">
-            <span>最早 {{ fmt(freshness.oldestUpdatedAt) }}</span>
-            <span>最新 {{ fmt(freshness.latestUpdatedAt) }}</span>
+            <span>最早采集 {{ fmt(freshness.oldestCollectedAt) }}</span>
+            <span>最新采集 {{ fmt(freshness.latestCollectedAt) }}</span>
             <span v-if="freshness.unknown" class="freshness-unknown">
               {{ freshness.unknown }} 条时间缺失
             </span>
@@ -587,7 +590,7 @@ onBeforeUnmount(() => {
   padding: 18px 20px;
 }
 
-/* T23/P0：新鲜度卡片脚注（最早/最新更新时间） */
+/* T23/P0：新鲜度卡片脚注（最早/最新采集时间） */
 .freshness-foot {
   display: flex;
   gap: 16px;

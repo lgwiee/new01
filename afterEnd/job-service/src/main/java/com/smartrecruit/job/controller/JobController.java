@@ -151,12 +151,17 @@ public class JobController {
     // ==================== T23/P0：数据新鲜度 ====================
 
     /**
-     * 全库数据新鲜度分布：各档计数 + 按来源分组 + 最早/最晚更新时间。
+     * 全库数据新鲜度分布：各档计数 + 按来源分组 + 最早/最晚<b>采集</b>时间。
      *
      * <p>这个接口存在的意义是让"数据有多旧"成为<b>系统自己能说出来的事实</b>。
      * T23 之前这个问题只能回答"我查一下数据库"——招聘会上被问到会很难看。
      *
-     * <p>口径与 {@code SELECT COUNT(*), MAX(updated_at), MIN(updated_at) FROM job WHERE status=1}
+     * <p><b>T43 口径纠正：</b>"多旧"按<b>采集时间</b> {@code created_at} 算，不再按 {@code updated_at}。
+     * 因为入库对重复职位是"已存在则跳过"，重采不会回写这一行，{@code created_at} 才是
+     * "我们什么时候采到的"；而 {@code updated_at} 会被回填、上下线这类非数据写入刷新
+     * （S6 事故实证：159 行被刷成当天，43 条陈旧数据凭空消失）。
+     *
+     * <p>口径与 {@code SELECT COUNT(*), MAX(created_at), MIN(created_at) FROM job WHERE status=1}
      * 严格对齐，可以直接互相验证。
      */
     @GetMapping("/freshness-stats")

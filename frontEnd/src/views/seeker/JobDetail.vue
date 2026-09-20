@@ -30,7 +30,9 @@ function credibilityClass(level) {
 }
 
 // ==================== T23/P0：三个时间的口径 ====================
-// publishedAt=平台发布于 ｜ createdAt=首次采集 ｜ updatedAt=最近更新
+// publishedAt=平台发布于 ｜ createdAt=首次采集（新鲜度口径）｜ updatedAt=行最后被写入的时间
+//   ↑ T43：新鲜度按 createdAt 算。updated_at 会被回填、上下线这类非数据写入刷成当天，
+//     且入库对重复职位是"已存在则跳过"、重采不回写，所以它根本不代表"又采到了"。
 // 缺哪个就显示"未知"，绝不拿另一个顶替 —— 顶替出来的"完整信息"是假信息。
 function formatDateTime(v) {
   if (!v) return '未知'
@@ -38,11 +40,12 @@ function formatDateTime(v) {
   return String(v).replace('T', ' ').slice(0, 19)
 }
 
+/** T43：文案必须说"采集" —— 后端 freshnessDays 记的是采集时间，说成"更新"就是撒谎。 */
 function freshnessTextOf(j) {
   const d = j?.freshnessDays
   if (d === null || d === undefined) return ''
-  if (d <= 0) return '今天更新'
-  return `${d} 天前更新`
+  if (d <= 0) return '今天采集'
+  return `${d} 天前采集`
 }
 
 function isStale(j) {
@@ -125,7 +128,8 @@ onMounted(load)
           </div>
 
           <!-- T23/P0：三个时间各归各位，不许混用。
-               平台发布于 = BOSS 上挂出来的时间；首次采集/最近更新 = 我们自己的动作。
+               平台发布于 = BOSS 上挂出来的时间；首次采集/最近更新 = 我们自己的动作
+               （"数据有多旧"看首次采集，最近更新只说明这一行何时被写过）。
                混在一起会让"这条数据新不新鲜"变成一笔糊涂账。 -->
           <dl class="time-meta">
             <div class="time-meta__row">
@@ -134,17 +138,21 @@ onMounted(load)
             </div>
             <div class="time-meta__row">
               <dt>首次采集</dt>
-              <dd>{{ formatDateTime(job.createdAt) }}</dd>
-            </div>
-            <div class="time-meta__row">
-              <dt>最近更新</dt>
               <dd>
-                {{ formatDateTime(job.updatedAt) }}
+                {{ formatDateTime(job.createdAt) }}
+                <!-- T43：新鲜度徽标挂在这一行 —— 它记的就是采集时间，挂到"最近更新"旁边会让人以为
+                     徽标说的是 updatedAt。 -->
                 <span v-if="freshnessTextOf(job)" class="time-meta__fresh"
                       :class="{ 'time-meta__fresh--stale': isStale(job) }">
                   · {{ freshnessTextOf(job) }}
                 </span>
               </dd>
+            </div>
+            <!-- 这一行就是"行最后被写入的时间"：回填、上下线切换都会刷它，
+                 所以它照实叫"最近更新"，但不再承担"数据有多旧"的口径。 -->
+            <div class="time-meta__row">
+              <dt>最近更新</dt>
+              <dd>{{ formatDateTime(job.updatedAt) }}</dd>
             </div>
           </dl>
         </header>

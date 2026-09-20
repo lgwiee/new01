@@ -181,6 +181,10 @@ public class JobServiceImpl implements JobService {
      * 走的是另一条查询路径，它不需要身份与可信度，但需要新鲜度
      * （"哪些行太久没刷"是管理端的核心诉求）。它比 decorate 轻得多 ——
      * 不查 CredibilityContext 那 3 条 SQL，只做一次时间差计算。
+     *
+     * <p><b>T43：口径是采集时间 {@code createdAt}，不是 {@code updatedAt}。</b>
+     * 后者是"行最后被写入的时间"，S6 回填只改了两个字段就把 159 行刷成当天，
+     * 直接导致面板上 43 条陈旧数据消失（详见 FreshnessUtils 类注释）。
      */
     private void applyFreshness(List<Job> jobs) {
         if (jobs == null || jobs.isEmpty()) {
@@ -189,7 +193,7 @@ public class JobServiceImpl implements JobService {
         // now 取一次：同一批岗位用同一个"现在"，避免请求跨天时前后半批差一天。
         LocalDateTime now = LocalDateTime.now();
         for (Job job : jobs) {
-            Integer days = FreshnessUtils.daysSince(job.getUpdatedAt(), job.getCreatedAt(), now);
+            Integer days = FreshnessUtils.daysSinceCollected(job.getCreatedAt(), now);
             job.setFreshnessDays(days);
             job.setFreshnessLevel(FreshnessUtils.levelOf(days));
         }
@@ -279,10 +283,12 @@ public class JobServiceImpl implements JobService {
         response.setHardGateReason(credibility.getHardGateReason());
 
         // T23/P0：三个时间各归各位。
-        // publishedAt 已在上面 set 过 —— 那是"平台发布于"，与下面的"采集/更新"不是一回事。
+        // publishedAt 已在上面 set 过 —— 那是"平台发布于"，与下面的采集时间不是一回事。
+        // T43：freshnessDays/Level 走采集时间 createdAt（updatedAt 会被非数据写入污染，
+        // 它仍然照常透传出去给页面显示，但不再参与"多旧"的计算）。
         response.setCreatedAt(job.getCreatedAt());
         response.setUpdatedAt(job.getUpdatedAt());
-        Integer days = FreshnessUtils.daysSince(job.getUpdatedAt(), job.getCreatedAt(), LocalDateTime.now());
+        Integer days = FreshnessUtils.daysSinceCollected(job.getCreatedAt(), LocalDateTime.now());
         response.setFreshnessDays(days);
         response.setFreshnessLevel(FreshnessUtils.levelOf(days));
         response.setFreshnessLabel(FreshnessUtils.labelOf(FreshnessUtils.levelOf(days)));
@@ -616,7 +622,8 @@ public class JobServiceImpl implements JobService {
                 continue;
             }
             RefreshKeywordExtractor.Keyword keyword = RefreshKeywordExtractor.extract(job.getTitle());
-            Integer days = FreshnessUtils.daysSince(job.getUpdatedAt(), job.getCreatedAt(), now);
+            // T43：采集时间口径（同名 key 也从 daysSinceUpdate 改成 daysSinceCollect，名字要说实话）
+            Integer days = FreshnessUtils.daysSinceCollected(job.getCreatedAt(), now);
 
             // 用 LinkedHashMap 保序：字段顺序稳定，前端与报告里不会出现字段乱跳。
             Map<String, Object> row = new LinkedHashMap<>();
@@ -628,7 +635,7 @@ public class JobServiceImpl implements JobService {
             row.put("keywordSource", keyword.getSource());
             row.put("keywordNote", keyword.getNote());
             row.put("missingFields", missing);
-            row.put("daysSinceUpdate", days);
+            row.put("daysSinceCollect", days);
             result.add(row);
 
             if (result.size() >= max) {
@@ -739,9 +746,10 @@ public class JobServiceImpl implements JobService {
                 }
             }
             case RefreshConstants.REASON_STALE -> {
-                Integer days = FreshnessUtils.daysSince(job.getUpdatedAt(), job.getCreatedAt(), now);
+                // T43：与新鲜度同口径 —— 看采集时间，不看 updated_at。
+                Integer days = FreshnessUtils.daysSinceCollected(job.getCreatedAt(), now);
                 if (FreshnessUtils.needsRefresh(days)) {
-                    missing.add("updated_at(days=" + days + ")");
+                    missing.add("created_at(days=" + days + ")");
                 }
             }
             default -> {
@@ -771,11 +779,12 @@ public class JobServiceImpl implements JobService {
         // 按来源分组：T23/P3 引入智联后这里会多出一行。
         // 用 LinkedHashMap + 保序，保证输出的顺序稳定（每次请求返回同样的顺序）。
         Map<String, List<Job>> bySource = new LinkedHashMap<>();
+        // T43：这两个是"最早/最新的采集时间"，取 created_at（不是 updated_at —— 见下）。
         LocalDateTime oldest = null;
         LocalDateTime latest = null;
 
         for (Job job : all) {
-            Integer days = FreshnessUtils.daysSince(job.getUpdatedAt(), job.getCreatedAt(), now);
+            Integer days = FreshnessUtils.daysSinceCollected(job.getCreatedAt(), now);
             String level = FreshnessUtils.levelOf(days);
             switch (level) {
                 case FreshnessUtils.FRESH -> fresh++;
@@ -788,10 +797,10 @@ public class JobServiceImpl implements JobService {
             String source = (job.getSource() == null || job.getSource().isBlank()) ? "未知" : job.getSource();
             bySource.computeIfAbsent(source, k -> new ArrayList<>()).add(job);
 
-            LocalDateTime updated = job.getUpdatedAt();
-            if (updated != null) {
-                oldest = (oldest == null || updated.isBefore(oldest)) ? updated : oldest;
-                latest = (latest == null || updated.isAfter(latest)) ? updated : latest;
+            LocalDateTime collected = job.getCreatedAt();
+            if (collected != null) {
+                oldest = (oldest == null || collected.isBefore(oldest)) ? collected : oldest;
+                latest = (latest == null || collected.isAfter(latest)) ? collected : latest;
             }
         }
 
@@ -800,8 +809,8 @@ public class JobServiceImpl implements JobService {
         response.setStale(stale);
         response.setVeryStale(veryStale);
         response.setUnknown(unknown);
-        response.setOldestUpdatedAt(oldest);
-        response.setLatestUpdatedAt(latest);
+        response.setOldestCollectedAt(oldest);
+        response.setLatestCollectedAt(latest);
 
         List<FreshnessStatsResponse.SourceFreshness> sources = new ArrayList<>();
         for (Map.Entry<String, List<Job>> entry : bySource.entrySet()) {
@@ -811,15 +820,15 @@ public class JobServiceImpl implements JobService {
             LocalDateTime srcOldest = null;
             LocalDateTime srcLatest = null;
             for (Job job : entry.getValue()) {
-                LocalDateTime updated = job.getUpdatedAt();
-                if (updated == null) {
+                LocalDateTime collected = job.getCreatedAt();
+                if (collected == null) {
                     continue;
                 }
-                srcOldest = (srcOldest == null || updated.isBefore(srcOldest)) ? updated : srcOldest;
-                srcLatest = (srcLatest == null || updated.isAfter(srcLatest)) ? updated : srcLatest;
+                srcOldest = (srcOldest == null || collected.isBefore(srcOldest)) ? collected : srcOldest;
+                srcLatest = (srcLatest == null || collected.isAfter(srcLatest)) ? collected : srcLatest;
             }
-            item.setOldestUpdatedAt(srcOldest);
-            item.setLatestUpdatedAt(srcLatest);
+            item.setOldestCollectedAt(srcOldest);
+            item.setLatestCollectedAt(srcLatest);
             sources.add(item);
         }
         response.setBySource(sources);

@@ -157,10 +157,11 @@ const loadData = async () => {
         source: job.source,
         description: job.description,
         welfare: job.welfare,
-        // T23/P0：这一列原来绑的是 createdAt，表头却写"采集时间" ——
-        // 那是文案与数据不符。createdAt 是"首次采集"，updatedAt 才是"最近更新"。
-        // 管理端关心的是"这条数据多久没刷新了"，所以改绑 updatedAt 并把表头改成"最近更新"。
-        crawTime: job.updatedAt ? job.updatedAt.replace('T', ' ').substring(0, 16) : '',
+        // T43：这一列绑回 createdAt（采集时间），表头也改回"采集时间"。
+        // 中间那段历史（T23 时改绑 updatedAt、表头写"最近更新"）是错的：
+        // updated_at 是"行最后被写入的时间"，S6 只回填了两个字段就把 159 行刷成当天，
+        // 面板上的"最近更新"因此全是假的新时间。created_at 才是"我们什么时候采到的"。
+        crawTime: job.createdAt ? job.createdAt.replace('T', ' ').substring(0, 16) : '',
         firstCrawlTime: job.createdAt ? job.createdAt.replace('T', ' ').substring(0, 16) : '',
         freshnessDays: job.freshnessDays ?? null,
         freshnessLevel: job.freshnessLevel || '',
@@ -178,7 +179,7 @@ const loadData = async () => {
   }
 }
 
-/** T23/P0：是否达到"太久没刷新" */
+/** T23/P0：是否达到"太久没采集"（T43：判据是采集时间，不是 updatedAt） */
 function isStale(row) {
   return row.freshnessLevel === 'STALE' || row.freshnessLevel === 'VERY_STALE'
 }
@@ -197,7 +198,8 @@ function onPanelUpdated(v) {
 const REFRESH_REASONS = [
   { value: 'missing_industry', label: '缺行业' },
   { value: 'missing_scale', label: '缺公司规模' },
-  { value: 'stale', label: '超过 7 天未更新' }
+  // T43：后端 stale 已改成按采集时间判，文案跟着改 —— 说"未更新"会是假的口径
+  { value: 'stale', label: '超过 7 天未采集' }
 ]
 
 const refreshReason = ref('missing_industry')
@@ -411,9 +413,10 @@ const sourceTagColor = (source) => {
             <span v-for="f in row.missingFields" :key="f" class="refresh-field">{{ f }}</span>
           </template>
         </el-table-column>
-        <el-table-column prop="daysSinceUpdate" label="距更新" width="90" align="center">
+        <!-- T43：key 与表头都从"距更新"改成"距采集" —— 后端算的是采集时间 -->
+        <el-table-column prop="daysSinceCollect" label="距采集" width="90" align="center">
           <template #default="{ row }">
-            {{ row.daysSinceUpdate === null ? '未知' : row.daysSinceUpdate + ' 天' }}
+            {{ row.daysSinceCollect === null ? '未知' : row.daysSinceCollect + ' 天' }}
           </template>
         </el-table-column>
       </el-table>
@@ -460,15 +463,16 @@ const sourceTagColor = (source) => {
             </span>
           </template>
         </el-table-column>
-        <!-- T23/P0：表头由"采集时间"改为"最近更新"，数据由 createdAt 改为 updatedAt。
-             原来的写法是<b>文案与数据不符</b>：createdAt 是首次采集，不是最近更新。 -->
-        <el-table-column prop="crawTime" label="最近更新" width="150">
+        <!-- T43：表头与数据都回到"采集时间" createdAt。
+             中间那版写"最近更新"绑 updatedAt 是口径错误，详见上面 crawTime 的注释。 -->
+        <el-table-column prop="crawTime" label="采集时间" width="150">
           <template #default="{ row }">
             <span>{{ row.crawTime || '未知' }}</span>
             <!-- STALE 及以上加标记。用琥珀色而不是红色：数据旧是我们的采集节奏问题，
-                 不是这个岗位有问题。 -->
-            <span v-if="isStale(row)" class="stale-mark" :title="`已 ${row.freshnessDays} 天未更新`">
-              {{ row.freshnessDays }}天未更新
+                 不是这个岗位有问题。
+                 文案必须说"未采集"而不是"未更新" —— 记的是采集时间，说成更新就是撒谎。 -->
+            <span v-if="isStale(row)" class="stale-mark" :title="`已 ${row.freshnessDays} 天未重新采集`">
+              {{ row.freshnessDays }}天未采集
             </span>
           </template>
         </el-table-column>

@@ -112,8 +112,9 @@ public class Job {
     // MyBatis 已经能查出来，再声明一遍反而容易和实际列漂移。
 
     /**
-     * 距最近一次更新的整天数。由 {@code FreshnessUtils.daysSince} 计算。
-     * 两个时间都取不到时为 null（<b>不填 0</b> —— 见 FreshnessUtils 的说明）。
+     * 距<b>采集时间</b>（{@code created_at}）的整天数。
+     * 由 {@code FreshnessUtils.daysSinceCollected} 计算 —— T43 起不再看 {@code updatedAt}。
+     * 采集时间为空时为 null（<b>不填 0</b>，也<b>不拿 updatedAt 顶替</b> —— 见 FreshnessUtils 的说明）。
      */
     @TableField(exist = false)
     private Integer freshnessDays;

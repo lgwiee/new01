@@ -82,14 +82,17 @@ public class JobDetailResponse {
     private LocalDateTime createdAt;
 
     /**
-     * 我们最后一次写入/刷新的时间。前端文案："最近更新 X"。
+     * 这一行最后被写入的时间。前端文案："最近更新 X"。
      *
-     * <p>这一列在 T23 之前从未被任何接口返回过 —— 也就是说"这条数据有多旧"
-     * 用户在系统里完全看不到，只能去查数据库。
+     * <p><b>T43：它不再承担"数据有多旧"的口径</b> —— 回填、上下线切换这类非数据写入都会刷新它
+     * （S6 实证）。页面照实显示"最近更新"，但新鲜度一律看 {@link #freshnessDays}（采集时间）。
      */
     private LocalDateTime updatedAt;
 
-    /** 距最近更新的整天数。两个时间都取不到时为 null（不填 0，见 FreshnessUtils）。 */
+    /**
+     * 距<b>采集时间</b>（{@code created_at}）的整天数。
+     * 采集时间为空时为 null（不填 0，也不拿 updatedAt 顶替 —— 见 FreshnessUtils）。
+     */
     private Integer freshnessDays;
 
     /** FRESH / AGING / STALE / VERY_STALE / UNKNOWN */

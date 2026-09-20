@@ -19,7 +19,13 @@ public final class RefreshConstants {
     /** 公司规模为空 */
     public static final String REASON_MISSING_SCALE = "missing_scale";
 
-    /** 更新时间过久（超过 {@link FreshnessUtils#REFRESH_STALE_DAYS} 天） */
+    /**
+     * 采集时间过久 —— 距<b>采集时间</b>（{@code created_at}）超过
+     * {@link FreshnessUtils#REFRESH_STALE_DAYS} 天。
+     *
+     * <p>T43：判据从 updated_at 改成 created_at，与新鲜度口径统一
+     * （updated_at 会被回填这类非数据写入刷新，用它挑"该重采的"会挑错）。
+     */
     public static final String REASON_STALE = "stale";
 
     /** 对外接受的 reason 全集，顺序即文档顺序。 */
