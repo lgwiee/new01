@@ -29,6 +29,7 @@ import com.smartrecruit.match.scoring.model.MatchScoreResult;
 import com.smartrecruit.match.scoring.model.ResumeProfile;
 import com.smartrecruit.match.service.MatchService;
 import com.smartrecruit.match.service.ai.MatchExplainAssistant;
+import com.smartrecruit.match.service.rule.RuleAdviceGenerator;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -61,6 +62,8 @@ public class MatchServiceImpl implements MatchService {
     private final ScoringDataLoader scoringDataLoader;
     private final UserAiFeignClient userAiFeignClient;
     private final MatchExplainAssistant matchExplainAssistant;
+    /** T46：AI 不出文案时的规则内核。它不联网、不消耗额度、不会失败。 */
+    private final RuleAdviceGenerator ruleAdviceGenerator;
 
     @Override
     public MatchResponse calculateMatch(MatchRequest request) {
@@ -238,17 +241,21 @@ public class MatchServiceImpl implements MatchService {
         response.setGapNotes(scored.getGapNotes());
         response.setHighlights(scored.getHighlights());
 
+        // T46：上移到 AI 分支之前 —— 规则内核在"没有身份 / AI 挂了 / 额度用完"这几种
+        // 降级路径上都要用，不能只给"能调 AI"的那一路准备好。
+        ResumeProfile profile = scoringDataLoader.loadResumeProfile(resume);
+
         Long effectiveUserId = userId != null ? userId : request.getUserId();
         if (effectiveUserId == null) {
             // 没有身份就没有"谁的 Key / 谁的免费额度"这回事，直接降级，不调 AI。
             response.setAiAvailable(false);
             response.setSource(CHANNEL_NONE);
             response.setReason("未识别到当前登录用户，无法使用 AI 增强；规则匹配结果不受影响");
+            // 仍然要把三段文案填上：AI 只是加成，规则才是内核。
+            ruleAdviceGenerator.fillInto(scored, profile, job, response);
             response.setElapsedMs(System.currentTimeMillis() - start);
             return response;
         }
-
-        ResumeProfile profile = scoringDataLoader.loadResumeProfile(resume);
 
         AiChatRequestDTO chatRequest = new AiChatRequestDTO();
         chatRequest.setSystemPrompt(matchExplainAssistant.systemPrompt(scored.isPromptInjectionDetected()));
@@ -265,6 +272,7 @@ public class MatchServiceImpl implements MatchService {
                 response.setReason(feignResult == null
                         ? "AI 服务没有返回内容，规则匹配结果不受影响"
                         : "AI 服务返回异常：" + feignResult.getMessage());
+                ruleAdviceGenerator.fillInto(scored, profile, job, response);
             } else {
                 response.setAiAvailable(data.isAiAvailable());
                 response.setUsedFreeTrial(data.isUsedFreeTrial());
@@ -274,6 +282,15 @@ public class MatchServiceImpl implements MatchService {
                 response.setHttpStatus(data.getHttpStatus());
                 if (data.isOk()) {
                     matchExplainAssistant.parseInto(data.getContent(), response);
+                }
+                if (hasAdviceText(response)) {
+                    // 模型真的给出了内容：标成 ai，一个字都不用规则内容去覆盖或拼接。
+                    response.setAdviceSource(RuleAdviceGenerator.SOURCE_AI);
+                } else {
+                    // 通道通不通是一回事，页面有没有内容是另一回事：
+                    // 模型没给（不可用 / 超时 / 返回了解析不了的 JSON），就用规则内核兜底，
+                    // 这样"没 Key 也能演示"这条设计要求才真正成立。
+                    ruleAdviceGenerator.fillInto(scored, profile, job, response);
                 }
             }
         } catch (Exception e) {
@@ -285,10 +302,18 @@ public class MatchServiceImpl implements MatchService {
             response.setSource(CHANNEL_NONE);
             response.setReason("AI 服务暂时不可用（" + e.getClass().getSimpleName()
                     + "），规则匹配结果不受影响，可稍后重试");
+            ruleAdviceGenerator.fillInto(scored, profile, job, response);
         }
 
         response.setElapsedMs(System.currentTimeMillis() - start);
         return response;
+    }
+
+    /** 三段文案里是否<b>至少有一段</b>真的有内容（判断要不要用规则内核兜底）。 */
+    private static boolean hasAdviceText(MatchExplainResponse response) {
+        return response.getMatchReason() != null && !response.getMatchReason().isBlank()
+                || response.getInterviewTips() != null && !response.getInterviewTips().isEmpty()
+                || response.getResumeAdvice() != null && !response.getResumeAdvice().isEmpty();
     }
 
     @Override

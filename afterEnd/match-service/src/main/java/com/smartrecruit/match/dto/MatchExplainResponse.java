@@ -55,6 +55,20 @@ public class MatchExplainResponse {
     /** AI 返回的原文（结构化解析失败时前端可原样展示，不至于一个字都看不到）。 */
     private String rawText;
 
+    /**
+     * 上面三段文案是<b>谁写的</b>：{@code "ai"} = 模型输出，{@code "rule"} = 规则内核生成（T46）。
+     *
+     * <p><b>它不等于 {@link #aiAvailable}</b>。{@code aiAvailable} 继续表示"本次 AI 通道是否真的可用"，
+     * AI 不可用时它<b>仍然是 false</b> —— 不为了让页面有内容就把它改成 true，那是骗人。
+     * 两个字段合起来才说得清楚一件事：AI 这次没用上（{@code aiAvailable=false}），
+     * 但你看到的这段文案是规则算出来的（{@code adviceSource="rule"}），不是模型编的。
+     *
+     * <p>理论上存在第三种组合：AI 通道可用、模型也回了话，但返回的不是合法 JSON，
+     * 三段解析出来是空的 —— 此时 {@code aiAvailable=true} 而 {@code adviceSource="rule"}。
+     * 这不是矛盾，它准确描述了两件事：通道是通的，但页面上这段文字是规则给的。
+     */
+    private String adviceSource;
+
     // ---------- 规则匹配结果（P1 的产物，AI 不可用时同样返回） ----------
 
     private BigDecimal matchScore;

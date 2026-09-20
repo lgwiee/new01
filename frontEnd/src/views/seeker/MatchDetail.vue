@@ -150,12 +150,21 @@ function goBack() {
 const aiLoading = ref(false)
 const aiResult = ref(null)
 
-/** AI 没给出任何可用文案（额度用尽 / 没填 Key / 上游失败） */
-const aiUnavailable = computed(() => {
+/**
+ * 三段文案里是否至少有一段有内容 —— 注意它<b>不等于</b>"AI 可用"。
+ *
+ * T46 之前这里叫 aiUnavailable，判的是"AI 没给文案"，于是 AI 一不可用整块就被隐藏。
+ * 现在规则内核会在 AI 不可用时照样生成三段（adviceSource='rule'），
+ * 所以"有没有内容"和"是不是 AI 写的"必须拆成两个问题，页面按内容显示、按来源标注。
+ */
+const hasAdvice = computed(() => {
   const r = aiResult.value
   if (!r) return false
-  return !(r.matchReason || (r.interviewTips || []).length || (r.resumeAdvice || []).length || r.rawText)
+  return !!(r.matchReason || (r.interviewTips || []).length || (r.resumeAdvice || []).length || r.rawText)
 })
+
+/** 本页这段文案是规则生成的（本次没用上 AI）：必须显式标出来，不能让人误以为是模型说的。 */
+const adviceIsRule = computed(() => aiResult.value?.adviceSource === 'rule')
 
 async function loadExplain() {
   aiLoading.value = true
@@ -362,30 +371,43 @@ onMounted(loadDetail)
           <template v-if="aiResult && !aiLoading">
             <p v-if="aiResult.usedFreeTrial" class="ai-badge">本次使用了平台提供的一次免费 AI 体验</p>
 
-            <!-- 有文案 -->
-            <template v-if="!aiUnavailable">
-              <div v-if="aiResult.matchReason" class="ai-block">
-                <h4 class="ai-block__title">匹配理由</h4>
-                <p class="ai-block__text">{{ aiResult.matchReason }}</p>
-              </div>
-              <div v-if="(aiResult.interviewTips || []).length" class="ai-block">
-                <h4 class="ai-block__title">面试准备建议</h4>
-                <ul class="ai-list">
-                  <li v-for="(tip, i) in aiResult.interviewTips" :key="'t' + i">{{ tip }}</li>
-                </ul>
-              </div>
-              <div v-if="(aiResult.resumeAdvice || []).length" class="ai-block">
-                <h4 class="ai-block__title">简历改进建议</h4>
-                <ul class="ai-list">
-                  <li v-for="(adv, i) in aiResult.resumeAdvice" :key="'a' + i">{{ adv }}</li>
-                </ul>
-              </div>
-              <pre v-if="!aiResult.matchReason && aiResult.rawText" class="ai-raw">{{ aiResult.rawText }}</pre>
-              <p v-if="aiResult.model" class="ai-note__sub">模型：{{ aiResult.model }} · 耗时 {{ aiResult.elapsedMs }}ms</p>
-            </template>
+          <!-- 有文案就显示：AI 写的、规则生成的都算（T46：没 Key 也要有内容） -->
+          <template v-if="hasAdvice">
+            <!-- 规则来源必须显式标注，否则会被当成"AI 说的" -->
+            <p v-if="adviceIsRule" class="ai-rule-badge">
+              以下为规则生成建议（本次未使用 AI）
+              <span v-if="aiResult.reason" class="ai-rule-badge__sub"> · {{ aiResult.reason }}</span>
+            </p>
 
-            <!-- 没文案：温和提示 + 去填 Key，不报错、不白屏 -->
-            <div v-else class="ai-fallback">
+            <div v-if="aiResult.matchReason" class="ai-block">
+              <h4 class="ai-block__title">匹配理由</h4>
+              <p class="ai-block__text">{{ aiResult.matchReason }}</p>
+            </div>
+            <div v-if="(aiResult.interviewTips || []).length" class="ai-block">
+              <h4 class="ai-block__title">面试准备建议</h4>
+              <ul class="ai-list">
+                <li v-for="(tip, i) in aiResult.interviewTips" :key="'t' + i">{{ tip }}</li>
+              </ul>
+            </div>
+            <div v-if="(aiResult.resumeAdvice || []).length" class="ai-block">
+              <h4 class="ai-block__title">简历改进建议</h4>
+              <ul class="ai-list">
+                <li v-for="(adv, i) in aiResult.resumeAdvice" :key="'a' + i">{{ adv }}</li>
+              </ul>
+            </div>
+            <pre v-if="!aiResult.matchReason && aiResult.rawText" class="ai-raw">{{ aiResult.rawText }}</pre>
+            <!-- 只有真的用了模型才报模型名与耗时；规则生成时报它反而像是"AI 算出来的" -->
+            <p v-if="aiResult.adviceSource === 'ai' && aiResult.model" class="ai-note__sub">
+              模型：{{ aiResult.model }} · 耗时 {{ aiResult.elapsedMs }}ms
+            </p>
+            <!-- 去填 Key 的入口保留，但它只是"升级选项"，不再用来替代内容 -->
+            <button v-if="adviceIsRule" class="ai-link" @click="goProfile">
+              去填写 API Key，换成 AI 增强文案
+            </button>
+          </template>
+
+          <!-- 真的一个字都没有：温和提示 + 去填 Key，不报错、不白屏 -->
+          <div v-else class="ai-fallback">
               <p class="ai-note" style="margin:0 0 8px;">
                 {{ aiResult.reason || 'AI 增强文案暂不可用' }}
               </p>
@@ -940,6 +962,28 @@ onMounted(loadDetail)
   border: 1px solid #bbf7d0;
   border-radius: 6px;
   padding: 4px 10px;
+}
+
+/*
+ * 规则来源标注（T46）。用中性灰蓝而不是 ai-badge 的绿色：
+ * 绿=本次真的调用了模型，灰蓝=没调用，一眼能分开，不会把规则输出误读成 AI 结论。
+ */
+.ai-rule-badge {
+  display: block;
+  margin: 12px 0 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: #475569;
+  background: #f1f5f9;
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  padding: 6px 10px;
+  line-height: 1.6;
+}
+
+.ai-rule-badge__sub {
+  font-weight: 400;
+  color: #78716c;
 }
 
 .ai-block {
