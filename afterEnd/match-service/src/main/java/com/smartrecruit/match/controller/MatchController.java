@@ -1,6 +1,7 @@
 package com.smartrecruit.match.controller;
 
 import com.smartrecruit.common.result.Result;
+import com.smartrecruit.common.result.ResultCode;
 import com.smartrecruit.common.utils.JwtUtils;
 import com.smartrecruit.match.dto.MatchExplainRequest;
 import com.smartrecruit.match.dto.MatchExplainResponse;
@@ -61,10 +62,43 @@ public class MatchController {
         return Result.success(response);
     }
 
+    /**
+     * 某人的匹配历史。
+     *
+     * <p><b>T51/E3</b>：原来不读 Authorization，任何人拼一个 userId 就能列出别人的
+     * 匹配记录（看过哪些岗位、分数多少）。现在要求：本人或管理员（role=1）。
+     *
+     * <p><b>为什么不会影响演示</b>：前端 {@code MatchRecommend.vue} 的
+     * {@code loadHistory()} 是先 {@code fetchUserInfo()} 拿到 userId、
+     * 拿不到就提示"请先登录"，因此正常路径一定带着本人的 token。
+     */
     @GetMapping("/user/{userId}")
-    public Result<List<MatchRecord>> getUserMatches(@PathVariable Long userId) {
+    public Result<List<MatchRecord>> getUserMatches(@PathVariable Long userId,
+                                                    @RequestHeader(value = JwtUtils.HEADER_NAME, required = false)
+                                                    String authorization) {
+        Long currentUserId = resolveUserId(authorization);
+        if (currentUserId == null) {
+            return Result.error(ResultCode.UNAUTHORIZED.getCode(), ResultCode.UNAUTHORIZED.getMessage());
+        }
+        boolean owner = currentUserId.equals(userId);
+        boolean admin = "1".equals(resolveRole(authorization));
+        if (!owner && !admin) {
+            log.warn("越权读取匹配历史被拒绝：目标 userId={}, 请求方 userId={}", userId, currentUserId);
+            return Result.error(ResultCode.FORBIDDEN.getCode(), ResultCode.FORBIDDEN.getMessage());
+        }
         List<MatchRecord> matches = matchService.getUserMatches(userId);
         return Result.success(matches);
+    }
+
+    private String resolveRole(String authorization) {
+        if (authorization == null || authorization.isBlank()) {
+            return null;
+        }
+        String token = authorization;
+        if (token.startsWith(JwtUtils.TOKEN_PREFIX)) {
+            token = token.substring(JwtUtils.TOKEN_PREFIX.length());
+        }
+        return JwtUtils.getRole(token);
     }
 
     /**

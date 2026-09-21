@@ -95,10 +95,69 @@ public class ResumeController {
      *
      * <p>注意顺序无关：Spring 按「路径 + method」匹配，这里补上 GET 之后，
      * 下面的 @DeleteMapping("/{resumeId}") 不再吞掉 GET 请求（原先会 405）。
+     *
+     * <p><b>T51/E3 归属校验</b>：原来这个 GET 不读 Authorization，
+     * 任何人拼一个自增 resumeId 就能读到别人的姓名 / 邮箱 / 手机号（IDOR）。
+     * 现在要求：无 token → 401；不是本人也不是管理员 → 403。
+     *
+     * <p><b>内部调用怎么办</b>：match-service 的 Feign 原来不带 token，加了校验后会全部 401，
+     * 推荐 / 匹配解读 / 推荐详情三条演示链路会一起断。所以在 match-service 侧加了
+     * {@code FeignAuthPropagationInterceptor}，把当前请求的 Authorization 原样透传过来。
+     * 效果是"match-service 只能读到<b>调用者本人</b>的简历"，权限并没有被放宽，
+     * 只是内部调用不再被误判成匿名访问。
      */
     @GetMapping("/{resumeId}")
-    public Result<Resume> getResumeById(@PathVariable Long resumeId) {
-        return Result.success(resumeService.getResumeById(resumeId));
+    public Result<Resume> getResumeById(@PathVariable Long resumeId, HttpServletRequest request) {
+        // 这里刻意<b>不抛异常</b>，而是直接返回带 401/403 业务码的 Result：
+        // 抛 RuntimeException 会被 GlobalExceptionHandler 的 handleRuntimeException 接住，
+        // 返回的是 code=500（"未授权，请先登录"这几个字配着 500，等于没告诉调用方该怎么处理）。
+        Long userId = currentUserId(request);
+        if (userId == null) {
+            return unauthorized();
+        }
+        Resume resume = resumeService.getResumeById(resumeId);
+        if (resume == null) {
+            throw new RuntimeException(ResultCode.RESUME_NOT_FOUND.getMessage());
+        }
+        // 管理员（role=1）可读全部：管理端要看任意一份简历，走的是"带管理员 token"的路径。
+        if (!Objects.equals(resume.getUserId(), userId) && !isAdmin(request)) {
+            log.warn("越权读取简历被拒绝：resumeId={}, ownerUserId={}, 请求方 userId={}",
+                    resumeId, resume.getUserId(), userId);
+            return forbidden();
+        }
+        return Result.success(resume);
+    }
+
+    /** 无身份：业务码 401（与 /api/application、/api/story 的既有口径一致）。 */
+    private <T> Result<T> unauthorized() {
+        return Result.error(ResultCode.UNAUTHORIZED.getCode(), ResultCode.UNAUTHORIZED.getMessage());
+    }
+
+    /** 身份不对：业务码 403。 */
+    private <T> Result<T> forbidden() {
+        return Result.error(ResultCode.FORBIDDEN.getCode(), ResultCode.FORBIDDEN.getMessage());
+    }
+
+    /** 从 Authorization 头解析 userId，取不到返回 null（不抛异常）。 */
+    private Long currentUserId(HttpServletRequest request) {
+        String token = request.getHeader(JwtUtils.HEADER_NAME);
+        if (token != null && token.startsWith(JwtUtils.TOKEN_PREFIX)) {
+            token = token.substring(JwtUtils.TOKEN_PREFIX.length());
+        }
+        return JwtUtils.getUserId(token);
+    }
+
+    /** token 里的 role 是否为管理员（"1"）。 */
+    private boolean isAdmin(HttpServletRequest request) {
+        return "1".equals(extractRole(request));
+    }
+
+    private String extractRole(HttpServletRequest request) {
+        String token = request.getHeader(JwtUtils.HEADER_NAME);
+        if (token != null && token.startsWith(JwtUtils.TOKEN_PREFIX)) {
+            token = token.substring(JwtUtils.TOKEN_PREFIX.length());
+        }
+        return JwtUtils.getRole(token);
     }
 
     @GetMapping("/list")
@@ -121,9 +180,24 @@ public class ResumeController {
 
     // ==================== 管理端 ====================
 
-    /** 全部用户的简历（管理端列表用，不按 userId 过滤） */
+    /**
+     * 全部用户的简历（管理端列表用，不按 userId 过滤）。
+     *
+     * <p><b>T51/E3</b>：这是全站泄露面最大的一个 GET —— 它一次返回<b>全部</b>简历，
+     * 每份都带姓名 / 邮箱 / 手机号，而且原来不需要任何身份。现在要求 role=1。
+     * admin-service 的 Feign 已通过 {@code FeignAuthPropagationInterceptor}
+     * 透传管理员 token，所以管理端页面照常。
+     */
     @GetMapping("/admin/list")
-    public Result<List<Resume>> adminList() {
+    public Result<List<Resume>> adminList(HttpServletRequest request) {
+        Long userId = currentUserId(request);
+        if (userId == null) {
+            return unauthorized();
+        }
+        if (!isAdmin(request)) {
+            log.warn("非管理员尝试拉取全部简历：userId={}", userId);
+            return forbidden();
+        }
         return Result.success(resumeService.listAllResumes());
     }
 
