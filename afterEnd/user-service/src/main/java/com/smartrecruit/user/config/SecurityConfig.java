@@ -1,0 +1,52 @@
+package com.smartrecruit.user.config;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.smartrecruit.common.security.AdminOnlyAuthFilter;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+
+import java.util.List;
+
+/**
+ * user-service 的「仅管理员」端点清单（T54/A）。
+ *
+ * <p><b>被保护的这两个端点原本完全不读 Authorization</b> —— 任何人拼一个
+ * {@code PUT /api/user/3/blacklist} 就能拉黑 3 号用户，
+ * {@code DELETE /api/user/3} 就能把 3 号删掉。T51 的自查表把它们列在了
+ * "比已修掉的任何一条都严重"的位置：前面几条 IDOR 只是"能看"，这两条是"能改数据"。
+ *
+ * <p><b>为什么规则里写 {@code /api/user/*} 而不是 {@code /api/user/**}</b>：
+ * 单段 {@code *} 只匹配 {@code /api/user/3} 这一层，不会把
+ * {@code /api/user/3/blacklist}（两段）也吸进来 —— 后者由规则一单独按 PUT 匹配，
+ * 这样"删除用户"和"改邮箱/改密码"不会被同一条规则误伤。
+ *
+ * <p><b>管理端页面会不会被打断</b>：不会。前端 {@code api/admin.js} 的
+ * {@code blacklistUser} / {@code deleteUser} 由 {@code request.js} 统一带上
+ * 管理员 token（{@code admin@example.com}，role=1），命中"role=1 → 放行"这一支。
+ *
+ * <p><b>内部 Feign 调用</b>：admin-service 的 {@code UserFeignClient} 也会调
+ * {@code PUT /api/user/{id}/blacklist}。admin-service 已装
+ * {@code FeignAuthPropagationInterceptor}，会把管理员自己的 token 透传过来，
+ * 所以 {@code PUT /api/admin/users/{id}} → Feign → 本接口的链路照常。
+ *
+ * <p><b>校验逻辑不在这里</b>：判定逻辑在 {@link AdminOnlyAuthFilter}（common 模块），
+ * 本类只声明"哪些路径要保护"，避免四个服务各写一份判定。
+ */
+@Configuration
+public class SecurityConfig {
+
+    @Bean
+    public AdminOnlyAuthFilter adminOnlyAuthFilter(ObjectMapper objectMapper) {
+        return new AdminOnlyAuthFilter(objectMapper, List.of(
+                // 拉黑 / 取消拉黑：只有管理员能做
+                AdminOnlyAuthFilter.rule("PUT", "/api/user/*/blacklist"),
+                // 删除用户：只有管理员能做
+                AdminOnlyAuthFilter.rule("DELETE", "/api/user/*"),
+                // T54/C-1：全站用户名 + 邮箱。这是全站最大的一块 PII 面，
+                // 原来不带任何身份就能拉走全部 49 个账号的邮箱。
+                // 使用方只有管理端（页面 SeekerManage.vue 的 getSeekerList）
+                // 与 admin-service 的内部 Feign（透传管理员 token），求职端不用。
+                AdminOnlyAuthFilter.rule("GET", "/api/user/list")
+        ));
+    }
+}

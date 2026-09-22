@@ -84,10 +84,37 @@ public class ResumeController {
         return userId;
     }
 
+    /**
+     * 解析状态 / 错误信息（T54/C-3）。
+     *
+     * <p><b>改前的状态</b>：不读 Authorization，任何人拼一个自增 resumeId
+     * 就能轮询出别人的解析状态与失败原因。虽然不含姓名手机，但"哪一份简历解析失败了、
+     * 为什么失败"本身也是别人的数据。
+     *
+     * <p><b>改法</b>：与 T51 给 {@code GET /api/resume/{id}} 加的那条保持一致 ——
+     * 无 token → 401；既不是本人也不是管理员 → 403。
+     *
+     * <p><b>会不会打断演示</b>：不会。全仓搜过，前端<b>没有任何页面</b>调这个端点
+     * （{@code ResumeUpload.vue} 读的是简历列表里的 {@code parseStatus} 字段，不轮询这里），
+     * 也没有 Feign 调用方。它是"接口在、但当前没人用"的状态。
+     */
     @GetMapping("/status/{resumeId}")
-    public Result<ParseStatusResponse> getParseStatus(@PathVariable Long resumeId) {
-        ParseStatusResponse status = resumeService.getParseStatus(resumeId);
-        return Result.success(status);
+    public Result<ParseStatusResponse> getParseStatus(@PathVariable Long resumeId,
+                                                      HttpServletRequest request) {
+        Long userId = currentUserId(request);
+        if (userId == null) {
+            return unauthorized();
+        }
+        Resume resume = resumeService.getResumeById(resumeId);
+        if (resume == null) {
+            throw new RuntimeException(ResultCode.RESUME_NOT_FOUND.getMessage());
+        }
+        if (!Objects.equals(resume.getUserId(), userId) && !isAdmin(request)) {
+            log.warn("越权查询解析状态被拒绝：resumeId={}, ownerUserId={}, 请求方 userId={}",
+                    resumeId, resume.getUserId(), userId);
+            return forbidden();
+        }
+        return Result.success(resumeService.getParseStatus(resumeId));
     }
 
     /**

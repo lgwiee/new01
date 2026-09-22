@@ -32,8 +32,31 @@ public class MatchController {
         return Result.success(response);
     }
 
+    /**
+     * 保存匹配记录（T54/C-5）。
+     *
+     * <p><b>改前的状态</b>：{@code userId} 直接取自请求体，前端传谁就是谁 ——
+     * 任何人都能把一条匹配记录<b>写到别人名下</b>（写越权）。这是本次唯一一条
+     * "能改数据"的写越权，虽然只污染记录归属、不泄露隐私，但性质与
+     * {@code PUT /api/user/{id}/blacklist} 是同一类。
+     *
+     * <p><b>改法</b>：{@code userId} 一律以 token 为准，
+     * <b>请求体里传来的 userId 直接忽略</b>（不是"校验它是否等于 token 里的"，
+     * 而是根本不看它 —— 少一条分支就少一处判断错的可能）。
+     *
+     * <p><b>会不会打断演示</b>：不会。正常路径下前端传的就是本人的 userId
+     * （{@code MatchRecommend.vue} 从 {@code /api/user/info} 取的），与 token 一致；
+     * 且当前前端页面<b>并没有</b>实际调用 {@code saveMatch}（只有 {@code api/match.js} 里的定义）。
+     */
     @PostMapping("/save")
-    public Result<MatchResponse> saveMatch(@RequestBody MatchRequest request) {
+    public Result<MatchResponse> saveMatch(@RequestBody MatchRequest request,
+                                           @RequestHeader(value = JwtUtils.HEADER_NAME, required = false)
+                                           String authorization) {
+        Long currentUserId = resolveUserId(authorization);
+        if (currentUserId == null) {
+            return Result.error(ResultCode.UNAUTHORIZED.getCode(), ResultCode.UNAUTHORIZED.getMessage());
+        }
+        request.setUserId(currentUserId);
         MatchResponse response = matchService.saveOrUpdateMatch(request);
         return Result.success(response);
     }
@@ -135,9 +158,38 @@ public class MatchController {
         return JwtUtils.getUserId(token);
     }
 
+    /**
+     * 单条匹配记录（含 {@code scoreDetail}）（T54/C-4）。
+     *
+     * <p><b>改前的状态</b>：不读 Authorization，拼一个自增 matchId 就能读到
+     * 别人的匹配明细（看过哪个岗位、各项得分怎么来的）。不含姓名手机，
+     * 但属于"别人的行为数据"。
+     *
+     * <p><b>改法</b>：与 {@code GET /api/match/user/{userId}}（T51/E3）同一口径 ——
+     * 本人或管理员可读，其余 403。
+     *
+     * <p><b>会不会打断演示</b>：不会。全仓搜过，前端<b>没有页面</b>调这个端点
+     * （只有 {@code api/match.js} 里的 {@code getMatchDetail} 定义），也没有 Feign 调用方。
+     */
     @GetMapping("/{matchId}")
-    public Result<MatchRecord> getMatchDetail(@PathVariable Long matchId) {
+    public Result<MatchRecord> getMatchDetail(@PathVariable Long matchId,
+                                              @RequestHeader(value = JwtUtils.HEADER_NAME, required = false)
+                                              String authorization) {
+        Long currentUserId = resolveUserId(authorization);
+        if (currentUserId == null) {
+            return Result.error(ResultCode.UNAUTHORIZED.getCode(), ResultCode.UNAUTHORIZED.getMessage());
+        }
         MatchRecord match = matchService.getMatchDetail(matchId);
+        if (match == null) {
+            // 用业务码 900（"匹配记录不存在"），不要拿 500 表示"没找到" ——
+            // 500 会被读成服务器出错，而这里只是一个正常的查无此记录。
+            return Result.error(ResultCode.MATCH_NOT_FOUND.getCode(), ResultCode.MATCH_NOT_FOUND.getMessage());
+        }
+        if (!currentUserId.equals(match.getUserId()) && !"1".equals(resolveRole(authorization))) {
+            log.warn("越权读取匹配记录被拒绝：matchId={}, ownerUserId={}, 请求方 userId={}",
+                    matchId, match.getUserId(), currentUserId);
+            return Result.error(ResultCode.FORBIDDEN.getCode(), ResultCode.FORBIDDEN.getMessage());
+        }
         return Result.success(match);
     }
 
