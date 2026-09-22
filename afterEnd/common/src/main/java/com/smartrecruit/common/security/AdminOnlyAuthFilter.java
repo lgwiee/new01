@@ -111,7 +111,7 @@ public class AdminOnlyAuthFilter extends OncePerRequestFilter implements Ordered
     protected void doFilterInternal(HttpServletRequest request,
                                     HttpServletResponse response,
                                     FilterChain chain) throws ServletException, IOException {
-        String token = resolveToken(request);
+        String token = TokenAuth.resolveToken(request.getHeader(JwtUtils.HEADER_NAME));
         Long userId = JwtUtils.getUserId(token);
         if (userId == null) {
             log.warn("管理端接口被未授权访问：{} {}（无有效 token）",
@@ -149,22 +149,6 @@ public class AdminOnlyAuthFilter extends OncePerRequestFilter implements Ordered
             }
         }
         return false;
-    }
-
-    /**
-     * 去掉 {@code "Bearer "} 前缀；没有这个头就返回 null。
-     *
-     * <p>{@code JwtUtils} 解析 null 会返回 null 而不是抛异常，所以这里不需要 try-catch。
-     */
-    private String resolveToken(HttpServletRequest request) {
-        String header = request.getHeader(JwtUtils.HEADER_NAME);
-        if (header == null || header.isBlank()) {
-            return null;
-        }
-        if (header.startsWith(JwtUtils.TOKEN_PREFIX)) {
-            return header.substring(JwtUtils.TOKEN_PREFIX.length());
-        }
-        return header;
     }
 
     private void writeJson(HttpServletResponse response, int httpStatus, Integer code, String message)

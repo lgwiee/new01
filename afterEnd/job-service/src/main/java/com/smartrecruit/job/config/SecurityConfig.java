@@ -26,6 +26,16 @@ import java.util.List;
  * admin-service 已装 {@code FeignAuthPropagationInterceptor}，透传管理员自己的 token，
  * 所以 {@code GET /api/admin/dashboard} 这条链路照常。
  *
+ * <p><b>{@code POST /api/job/ingest} 的特殊之处（T56 影响面自查结论）</b>：
+ * 它有两个调用方 —— ① 管理端大盘 {@code Dashboard.vue} 的"粘贴文本导入"（浏览器，自带管理员 token）；
+ * ② admin-service {@code CrawlTaskServiceImpl} 的采集编排。第 ② 个<b>不在请求线程里</b>：
+ * 它在 {@code crawl-task} 单线程执行器中跑，{@code FeignAuthPropagationInterceptor}
+ * 依赖的 {@code RequestContextHolder} 是 ThreadLocal，后台线程拿不到 ——
+ * 所以光靠原有的"自动透传"救不了它，直接加 role=1 会把采集链路打成 401。
+ * T56 的做法是：{@code /api/admin/spider/start} 在<b>请求线程</b>里把管理员 token 抓下来，
+ * 显式传进后台任务，再由 {@code JobFeignClient.ingest} 以 {@code @RequestHeader} 带下去。
+ * <b>没有伪造身份</b>：带过去的仍是发起任务那位管理员自己的 token，下游照样按 role=1 判。
+ *
  * <p>判定逻辑在 {@link AdminOnlyAuthFilter}（common 模块），本类只声明路径。
  */
 @Configuration
@@ -45,7 +55,21 @@ public class SecurityConfig {
                 // T54/C-2：管理端岗位列表。泄露的是岗位不是 PII，风险等级低于 C-1，
                 // 但它是"管理端才该用的接口"，求职者没有理由调用，顺手收掉。
                 // 使用方只有管理端页面 JobManage.vue（getJobManageList），求职端不用。
-                AdminOnlyAuthFilter.rule("GET", "/api/job/admin/list")
+                AdminOnlyAuthFilter.rule("GET", "/api/job/admin/list"),
+
+                // ===== T56：三条此前完全不读 Authorization 的写操作 =====
+                // 它们的 Controller 方法签名里连 HttpServletRequest 都没有，
+                // 所以"忘记写校验"不是意外，而是从来没写过。挂 Filter 兜住：
+                // 以后 job-service 新增的 DELETE/PUT 端点，只要路径落在这两条
+                // 规则里就被自动保护，不依赖写代码的人记得。
+
+                // 删除岗位（不可逆）。前端唯一使用方：JobManage.vue 的 deleteJob。
+                AdminOnlyAuthFilter.rule("DELETE", "/api/job/*"),
+                // 岗位上下线。前端唯一使用方：JobManage.vue 的 updateJobStatus。
+                AdminOnlyAuthFilter.rule("PUT", "/api/job/*/status"),
+                // 采集/导入入库：既能向库里灌数据，也能触发一次真实采集。
+                // 调用方共两处，详见本类 javadoc（后台采集线程那份已显式透传 token）。
+                AdminOnlyAuthFilter.rule("POST", "/api/job/ingest")
         ));
     }
 }

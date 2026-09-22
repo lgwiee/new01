@@ -2,6 +2,7 @@ package com.smartrecruit.match.controller;
 
 import com.smartrecruit.common.result.Result;
 import com.smartrecruit.common.result.ResultCode;
+import com.smartrecruit.common.security.TokenAuth;
 import com.smartrecruit.common.utils.JwtUtils;
 import com.smartrecruit.match.dto.MatchExplainRequest;
 import com.smartrecruit.match.dto.MatchExplainResponse;
@@ -26,8 +27,31 @@ public class MatchController {
 
     private final MatchService matchService;
 
+    /**
+     * 单次匹配计算（不落库）（T56/#5）。
+     *
+     * <p><b>改前的状态</b>：方法签名里没有 Authorization，请求体里的 {@code userId}
+     * 由调用方随便填。虽然当前 service 实现只读 {@code resumeId}/{@code jobId}、
+     * 并不使用 {@code userId}（所以这条暂时没有真实的写越权后果），
+     * 但它和 {@code /save} 是同一个 DTO、同一个前端写法，
+     * 一旦将来实现改成"按 userId 取简历"就会立刻变成越权口子。
+     *
+     * <p><b>改法</b>：与 T54/C-5 对 {@code /save} 的处理完全一致 ——
+     * 必须登录，且 {@code userId} 一律以 token 为准、<b>请求体里的值直接覆盖掉</b>。
+     *
+     * <p><b>会不会打断演示</b>：不会。前端只有 {@code api/match.js} 里
+     * {@code calculateMatch(resumeId, jobId)} 这个定义，<b>没有任何页面调用它</b>；
+     * 真正的演示链路走的是 {@code /recommend}。
+     */
     @PostMapping("/calculate")
-    public Result<MatchResponse> calculateMatch(@RequestBody MatchRequest request) {
+    public Result<MatchResponse> calculateMatch(@RequestBody MatchRequest request,
+                                                @RequestHeader(value = JwtUtils.HEADER_NAME, required = false)
+                                                String authorization) {
+        Long currentUserId = resolveUserId(authorization);
+        if (currentUserId == null) {
+            return Result.error(ResultCode.UNAUTHORIZED.getCode(), ResultCode.UNAUTHORIZED.getMessage());
+        }
+        request.setUserId(currentUserId);
         MatchResponse response = matchService.calculateMatch(request);
         return Result.success(response);
     }
@@ -66,9 +90,20 @@ public class MatchController {
      *
      * <p>对应前端 {@code MatchRecommend.vue}（此前后端没有这个接口，页面是死的）。
      * 只算不存，需要落库时前端另调 {@code /api/match/save}。
+     *
+     * <p><b>T56/#5</b>：与 {@code /calculate} 同一处理 —— 必须登录，
+     * {@code userId} 以 token 为准并覆盖请求体。改前它同样不读 Authorization，
+     * 请求体里的 {@code userId} 形同虚设（service 只读 resumeId）。
      */
     @PostMapping("/recommend")
-    public Result<List<RecommendItem>> recommend(@RequestBody RecommendRequest request) {
+    public Result<List<RecommendItem>> recommend(@RequestBody RecommendRequest request,
+                                                 @RequestHeader(value = JwtUtils.HEADER_NAME, required = false)
+                                                 String authorization) {
+        Long currentUserId = resolveUserId(authorization);
+        if (currentUserId == null) {
+            return Result.error(ResultCode.UNAUTHORIZED.getCode(), ResultCode.UNAUTHORIZED.getMessage());
+        }
+        request.setUserId(currentUserId);
         List<RecommendItem> items = matchService.recommend(request);
         return Result.success(items);
     }
@@ -113,15 +148,18 @@ public class MatchController {
         return Result.success(matches);
     }
 
+    /**
+     * 以下解析逻辑 T56 起统一转调 {@link TokenAuth}，本类不再自己拼
+     * {@code "Bearer "} 前缀和 role 字符串比较 —— 全项目只有那一份实现。
+     * 保留私有方法只为不改动既有调用点签名，方法体已是纯转调。
+     */
     private String resolveRole(String authorization) {
-        if (authorization == null || authorization.isBlank()) {
-            return null;
-        }
-        String token = authorization;
-        if (token.startsWith(JwtUtils.TOKEN_PREFIX)) {
-            token = token.substring(JwtUtils.TOKEN_PREFIX.length());
-        }
-        return JwtUtils.getRole(token);
+        return TokenAuth.role(authorization);
+    }
+
+    /** token 里的 role 是否为管理员，判定与 {@link TokenAuth#isAdmin} 同源。 */
+    private boolean resolveIsAdmin(String authorization) {
+        return TokenAuth.isAdmin(authorization);
     }
 
     /**
@@ -146,16 +184,10 @@ public class MatchController {
      * <p>与 user-service 的写法不同：这里解析失败<b>不抛异常</b>，而是返回 null——
      * explain 是"可有可无的增强"，未登录时应该拿到一条温和的降级提示，
      * 而不是一个 401（那会让 MatchDetail 页面直接报错，违背优雅降级的要求）。
+     * 需要"必须登录"的端点请自行判 null 后返回 401。
      */
     private Long resolveUserId(String authorization) {
-        if (authorization == null || authorization.isBlank()) {
-            return null;
-        }
-        String token = authorization;
-        if (token.startsWith(JwtUtils.TOKEN_PREFIX)) {
-            token = token.substring(JwtUtils.TOKEN_PREFIX.length());
-        }
-        return JwtUtils.getUserId(token);
+        return TokenAuth.userId(authorization);
     }
 
     /**
@@ -193,15 +225,63 @@ public class MatchController {
         return Result.success(match);
     }
 
+    /**
+     * 切换"收藏"（T56/#4）。
+     *
+     * <p><b>改前的状态</b>：不读 Authorization，任何人拼一个自增 matchId 就能把
+     * <b>别人</b>的匹配记录反复收藏/取消收藏 —— 改的是别人的数据（写越权），
+     * 虽然不泄露隐私，但会让对方历史里的收藏状态被远程拨动。
+     *
+     * <p><b>改法</b>：与 {@code GET /api/match/{matchId}}（T54/C-4）同一口径 ——
+     * 无 token → 401；记录不存在 → 900（MATCH_NOT_FOUND）；非本人且非管理员 → 403。
+     *
+     * <p><b>会不会打断演示</b>：不会。全仓搜过，前端只有 {@code api/match.js} 里
+     * {@code toggleFavorite} 的定义，<b>没有页面调用</b>，也没有 Feign 调用方。
+     */
     @PutMapping("/favorite/{matchId}")
-    public Result<Void> toggleFavorite(@PathVariable Long matchId) {
-        matchService.toggleFavorite(matchId);
-        return Result.success(null);
+    public Result<Void> toggleFavorite(@PathVariable Long matchId,
+                                       @RequestHeader(value = JwtUtils.HEADER_NAME, required = false)
+                                       String authorization) {
+        return toggleFlag(matchId, authorization, true);
     }
 
+    /**
+     * 切换"忽略"（T56/#4）。与 {@link #toggleFavorite} 同口径，只是改的字段不同。
+     */
     @PutMapping("/ignore/{matchId}")
-    public Result<Void> toggleIgnore(@PathVariable Long matchId) {
-        matchService.toggleIgnore(matchId);
+    public Result<Void> toggleIgnore(@PathVariable Long matchId,
+                                     @RequestHeader(value = JwtUtils.HEADER_NAME, required = false)
+                                     String authorization) {
+        return toggleFlag(matchId, authorization, false);
+    }
+
+    /**
+     * 收藏 / 忽略两个切换端点的公共体：先认证、再查记录、再判归属，最后才改。
+     *
+     * <p>两个端点的判定完全一样，只有"改哪个字段"不同，所以把判定收在一处，
+     * 避免将来给收藏补了一条规则、却忘了给忽略补 —— 那正是本次要防的"两处逻辑漂移"。
+     *
+     * @param favorite true 走 {@code toggleFavorite}，false 走 {@code toggleIgnore}
+     */
+    private Result<Void> toggleFlag(Long matchId, String authorization, boolean favorite) {
+        Long currentUserId = resolveUserId(authorization);
+        if (currentUserId == null) {
+            return Result.error(ResultCode.UNAUTHORIZED.getCode(), ResultCode.UNAUTHORIZED.getMessage());
+        }
+        MatchRecord record = matchService.getMatchDetail(matchId);
+        if (record == null) {
+            return Result.error(ResultCode.MATCH_NOT_FOUND.getCode(), ResultCode.MATCH_NOT_FOUND.getMessage());
+        }
+        if (!currentUserId.equals(record.getUserId()) && !resolveIsAdmin(authorization)) {
+            log.warn("越权切换匹配标记被拒绝：matchId={}, 操作={}, ownerUserId={}, 请求方 userId={}",
+                    matchId, favorite ? "favorite" : "ignore", record.getUserId(), currentUserId);
+            return Result.error(ResultCode.FORBIDDEN.getCode(), ResultCode.FORBIDDEN.getMessage());
+        }
+        if (favorite) {
+            matchService.toggleFavorite(matchId);
+        } else {
+            matchService.toggleIgnore(matchId);
+        }
         return Result.success(null);
     }
 }

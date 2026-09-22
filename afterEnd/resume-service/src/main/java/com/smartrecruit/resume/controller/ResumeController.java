@@ -2,6 +2,7 @@ package com.smartrecruit.resume.controller;
 
 import com.smartrecruit.common.result.Result;
 import com.smartrecruit.common.result.ResultCode;
+import com.smartrecruit.common.security.TokenAuth;
 import com.smartrecruit.common.utils.JwtUtils;
 import com.smartrecruit.resume.dto.ParseStatusResponse;
 import com.smartrecruit.resume.entity.Resume;
@@ -27,12 +28,7 @@ public class ResumeController {
 
     @PostMapping("/upload")
     public Result<Map<String, Long>> uploadResume(@RequestParam("file") MultipartFile file, HttpServletRequest request) {
-        String token = request.getHeader(JwtUtils.HEADER_NAME);
-        if (token != null && token.startsWith(JwtUtils.TOKEN_PREFIX)) {
-            token = token.substring(JwtUtils.TOKEN_PREFIX.length());
-        }
-
-        Long userId = JwtUtils.getUserId(token);
+        Long userId = TokenAuth.userId(request.getHeader(JwtUtils.HEADER_NAME));
         Long resumeId = resumeService.uploadResume(userId, file);
 
         Map<String, Long> result = new HashMap<>();
@@ -155,53 +151,72 @@ public class ResumeController {
         return Result.success(resume);
     }
 
-    /** 无身份：业务码 401（与 /api/application、/api/story 的既有口径一致）。 */
+    /**
+     * 以下 401/403/取 userId/取 role 的判定，T56 起统一转调
+     * {@link TokenAuth} —— 本项目里这套「读 Authorization → 判身份」的逻辑<b>只有那一份实现</b>，
+     * 本类不再自己拼一遍 {@code "Bearer "} 前缀和 role 字符串比较。
+     * 保留这几个私有方法只是为了不改动本类既有调用点的签名，方法体已是纯转调。
+     */
     private <T> Result<T> unauthorized() {
-        return Result.error(ResultCode.UNAUTHORIZED.getCode(), ResultCode.UNAUTHORIZED.getMessage());
+        return TokenAuth.unauthorized();
     }
 
     /** 身份不对：业务码 403。 */
     private <T> Result<T> forbidden() {
-        return Result.error(ResultCode.FORBIDDEN.getCode(), ResultCode.FORBIDDEN.getMessage());
+        return TokenAuth.forbidden();
     }
 
     /** 从 Authorization 头解析 userId，取不到返回 null（不抛异常）。 */
     private Long currentUserId(HttpServletRequest request) {
-        String token = request.getHeader(JwtUtils.HEADER_NAME);
-        if (token != null && token.startsWith(JwtUtils.TOKEN_PREFIX)) {
-            token = token.substring(JwtUtils.TOKEN_PREFIX.length());
-        }
-        return JwtUtils.getUserId(token);
+        return TokenAuth.userId(request.getHeader(JwtUtils.HEADER_NAME));
     }
 
     /** token 里的 role 是否为管理员（"1"）。 */
     private boolean isAdmin(HttpServletRequest request) {
-        return "1".equals(extractRole(request));
-    }
-
-    private String extractRole(HttpServletRequest request) {
-        String token = request.getHeader(JwtUtils.HEADER_NAME);
-        if (token != null && token.startsWith(JwtUtils.TOKEN_PREFIX)) {
-            token = token.substring(JwtUtils.TOKEN_PREFIX.length());
-        }
-        return JwtUtils.getRole(token);
+        return TokenAuth.isAdmin(request.getHeader(JwtUtils.HEADER_NAME));
     }
 
     @GetMapping("/list")
     public Result<List<Resume>> getResumeList(HttpServletRequest request) {
-        String token = request.getHeader(JwtUtils.HEADER_NAME);
-        if (token != null && token.startsWith(JwtUtils.TOKEN_PREFIX)) {
-            token = token.substring(JwtUtils.TOKEN_PREFIX.length());
-        }
-
-        Long userId = JwtUtils.getUserId(token);
+        Long userId = TokenAuth.userId(request.getHeader(JwtUtils.HEADER_NAME));
         List<Resume> resumes = resumeService.getResumeList(userId);
         return Result.success(resumes);
     }
 
+    /**
+     * 删除一份简历（T56/#1）。
+     *
+     * <p><b>改前的状态</b>：方法签名里连 {@code HttpServletRequest} 都没有，
+     * 即完全不读 Authorization。任何人拼一个自增 resumeId 发一个 DELETE，
+     * 就能把<b>别人的简历删掉</b> —— 这是本批 6 条里唯一能直接销毁用户数据的，
+     * 比 T54 那个"能读"的 GET 更重。
+     *
+     * <p><b>改法</b>：与 T51 给 {@code GET /api/resume/{resumeId}} 加的口径完全一致 ——
+     * 无 token → 401；既不是本人也不是管理员 → 403；简历不存在 → 404（沿用 RESUME_NOT_FOUND）。
+     * 先查出简历、判归属，通过后才真正删。
+     *
+     * <p><b>会不会打断演示</b>：不会。唯一使用方是求职者端 {@code ResumeUpload.vue:227}
+     * 的"删除"按钮，删的是自己列表里的简历；前端 {@code api/request.js} 拦截器统一带
+     * {@code Authorization: Bearer <token>}，所以"本人删本人"这一路径原样通过。
+     * 全仓无内部 Feign 调用此端点。
+     */
     @DeleteMapping("/{resumeId}")
-    public Result<Void> deleteResume(@PathVariable Long resumeId) {
+    public Result<Void> deleteResume(@PathVariable Long resumeId, HttpServletRequest request) {
+        Long userId = currentUserId(request);
+        if (userId == null) {
+            return unauthorized();
+        }
+        Resume resume = resumeService.getResumeById(resumeId);
+        if (resume == null) {
+            throw new RuntimeException(ResultCode.RESUME_NOT_FOUND.getMessage());
+        }
+        if (!Objects.equals(resume.getUserId(), userId) && !isAdmin(request)) {
+            log.warn("越权删除简历被拒绝：resumeId={}, ownerUserId={}, 请求方 userId={}",
+                    resumeId, resume.getUserId(), userId);
+            return forbidden();
+        }
         resumeService.deleteResume(resumeId);
+        log.info("简历已删除：resumeId={}, 操作方 userId={}", resumeId, userId);
         return Result.success();
     }
 

@@ -8,6 +8,7 @@ import com.smartrecruit.admin.dto.UserStatusRequest;
 import com.smartrecruit.admin.entity.CrawlTask;
 import com.smartrecruit.admin.service.CrawlTaskService;
 import com.smartrecruit.common.result.Result;
+import com.smartrecruit.common.utils.JwtUtils;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.web.bind.annotation.*;
@@ -66,10 +67,23 @@ public class AdminController {
 
     // ==================== 采集任务 ====================
 
-    /** 启动采集任务，立即返回任务对象（含 taskId），实际抓取在后台跑 */
+    /**
+     * 启动采集任务，立即返回任务对象（含 taskId），实际抓取在后台跑。
+     *
+     * <p><b>为什么要把 Authorization 读出来往下传（T56）</b>：任务的每一页数据最后都要靠
+     * {@code POST /api/job/ingest} 入库，而那个接口已经收成"仅管理员"。
+     * 抓取逻辑跑在 {@code crawl-task} 后台线程里，拿不到请求上下文，
+     * 所以在这里（<b>还在 Tomcat 请求线程里</b>）把调用者的 token 抓下来交给任务，
+     * 由它一路带到 Feign 调用上。见 {@code CrawlTaskServiceImpl#ingest}。
+     *
+     * <p>能进到这个方法的请求本身已经通过了 {@code /api/admin/**} 的管理员过滤，
+     * 所以这里拿到的 token 必然是管理员的 —— 不需要也不应该额外签一个身份。
+     */
     @PostMapping("/spider/start")
-    public Result<CrawlTask> startSpider(@RequestBody CrawlStartRequest request) {
-        CrawlTask task = crawlTaskService.start(request);
+    public Result<CrawlTask> startSpider(@RequestBody CrawlStartRequest request,
+                                         @RequestHeader(value = JwtUtils.HEADER_NAME, required = false)
+                                         String authorization) {
+        CrawlTask task = crawlTaskService.start(request, authorization);
         return Result.success(task);
     }
 

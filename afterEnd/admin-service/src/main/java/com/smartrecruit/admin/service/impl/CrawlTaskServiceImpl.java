@@ -65,7 +65,7 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
     private final Set<Long> cancelled = ConcurrentHashMap.newKeySet();
 
     @Override
-    public CrawlTask start(CrawlStartRequest request) {
+    public CrawlTask start(CrawlStartRequest request, String authorization) {
         if (request.getQuery() == null || request.getQuery().isBlank()) {
             throw new IllegalArgumentException("搜索关键词不能为空");
         }
@@ -90,10 +90,11 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
         // 这里刻意不挂 @Transactional：insert 提交后再交给线程，
         // 否则后台线程可能比事务先跑，按 id 查不到刚建的任务。
         Long taskId = task.getId();
-        executor.submit(() -> runTask(taskId, delayMin, delayMax));
+        executor.submit(() -> runTask(taskId, delayMin, delayMax, authorization));
 
-        log.info("采集任务已创建：taskId={}, query={}, city={}, pages={}",
-                taskId, task.getQuery(), task.getCity(), pages);
+        log.info("采集任务已创建：taskId={}, query={}, city={}, pages={}, 调用方身份已透传={}",
+                taskId, task.getQuery(), task.getCity(), pages,
+                authorization != null && !authorization.isBlank());
         return task;
     }
 
@@ -119,7 +120,7 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
 
     // ==================== 后台执行 ====================
 
-    private void runTask(Long taskId, double delayMin, double delayMax) {
+    private void runTask(Long taskId, double delayMin, double delayMax, String authorization) {
         CrawlTask task = crawlTaskMapper.selectById(taskId);
         if (task == null) {
             log.warn("采集任务不存在，跳过执行：taskId={}", taskId);
@@ -151,7 +152,7 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
                 }
                 fetched += items.size();
 
-                Map<String, Object> result = ingest(items);
+                Map<String, Object> result = ingest(items, authorization);
                 inserted += intOf(result, "inserted");
                 duplicated += intOf(result, "duplicated");
                 failed += intOf(result, "failed");
@@ -186,12 +187,26 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
      *
      * <p>用 rawText 走导入模式，复用那边已有的 URL 去重、字段截断、
      * 技能标签查重逻辑，管理端不用重写一遍这些防御代码。
+     *
+     * <p><b>为什么要带 authorization（T56）</b>：这里跑在 {@code crawl-task} 后台线程，
+     * 不是 Tomcat 请求线程，所以 {@code RequestContextHolder} 里<b>没有</b>当前请求，
+     * {@code FeignAuthPropagationInterceptor} 取不到任何头 —— 而
+     * {@code POST /api/job/ingest} 已经加了 role=1。不带身份过去，
+     * 整个采集链路会在入库这一步被 401 掐死（任务状态直接变"失败"）。
+     * 所以由 {@code start()} 在请求线程里把调用者的 Authorization 头抓下来，一路传给这里。
+     *
+     * <p><b>这不等于"后台任务自动获得管理员权限"</b>：带过来的是发起任务那位用户自己的 token，
+     * 下游仍然按 role=1 判定；一个求职者即使绕过页面直接调 {@code /api/admin/spider/start}
+     * 也过不了 admin-service 自己的 {@code /api/admin/**} 过滤器。
+     *
+     * @param authorization 发起请求的原始 Authorization 头；为 null 时下游按匿名处理
      */
-    private Map<String, Object> ingest(List<Map<String, Object>> items) throws JsonProcessingException {
+    private Map<String, Object> ingest(List<Map<String, Object>> items, String authorization)
+            throws JsonProcessingException {
         Map<String, Object> body = new HashMap<>();
         body.put("rawText", objectMapper.writeValueAsString(items));
 
-        Result<Map<String, Object>> result = jobFeignClient.ingest(body);
+        Result<Map<String, Object>> result = jobFeignClient.ingest(authorization, body);
         if (result == null || result.getCode() == null || result.getCode() != 200) {
             throw new RuntimeException("入库失败：" + (result == null ? "空响应" : result.getMessage()));
         }
