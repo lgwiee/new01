@@ -21,3 +21,29 @@ mybatis-plus:
     map-underscore-to-camel-case: true
     log-impl: org.apache.ibatis.logging.stdout.StdOutImpl
   mapper-locations: classpath:mapper/*.xml
+
+# ══════════════════════════════════════════════════════════════════
+#  ⚠️ 安全相关必配项（2026-09-22 T51/T54/T56 之后新增）
+#  完整清单与理由见受版本控制的 `afterEnd/部署必配项.md`
+# ══════════════════════════════════════════════════════════════════
+
+# ① 只监听回环（T51/E4）。⚠️ 必须与下面的 nacos.discovery.ip 成对设置：
+#    只改这一项而不改注册地址，网关与 Feign 会按旧地址连 → 全站 503。
+# server:
+#   address: 127.0.0.1
+
+# ② 注册到 Nacos 的地址也要是回环，与 ① 配套
+# spring:
+#   cloud:
+#     nacos:
+#       discovery:
+#         ip: 127.0.0.1
+
+# ③ JWT 密钥（T55）：**不配就启动失败**，刻意不给默认值。
+#    源码里任何写死的密钥都等于公开（源码就是交付物），可被用来自铸 role=1 的 token
+#    绕过全部鉴权 —— 2026-09-22 已实测复现，故删掉兜底值改为启动即失败。
+#    生成：$b=New-Object byte[] 32; [Security.Cryptography.RandomNumberGenerator]::Fill($b);
+#          $env:APP_JWT_SECRET = (($b|%{$_.ToString("x2")}) -join "")
+app:
+  jwt:
+    secret: ${APP_JWT_SECRET:}     # 留空即启动失败，绝不回退到任何内置值

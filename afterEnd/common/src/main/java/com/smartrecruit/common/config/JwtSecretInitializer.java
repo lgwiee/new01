@@ -39,11 +39,15 @@ import org.springframework.stereotype.Component;
  * </ul>
  * 两者都没配 → 退化为内置开发兜底密钥（行为与改造前一致）。
  *
- * <p><b>未配置时的行为</b>：退化为内置开发兜底密钥（<b>取值与改造前逐字节相同</b>，
- * 因此已签发 token 继续有效、演示零风险），并在启动日志 WARN。
- * <b>如实说明</b>：这做到的是"从源码硬编码 → 配置可覆盖"，默认值仍在配置文件/仓库里可见，
- * 不是"密钥不可见"。要让密钥真正不可见需引入配置中心（Nacos）或部署时注入，
- * 属另一项工程量，本阶段未做。
+ * <p><b>未配置时的行为（2026-09-22 起已改）</b>：<b>直接抛异常、应用启动失败</b>。
+ * 改造前是"WARN 一句，然后退化为源码里写死的开发兜底密钥"—— 那个兜底值等于公开
+ * （源码就是交付物），实测可自铸 {@code role=1} 的 token 并绕过全部鉴权校验。
+ * 现在宁可起不来，也不带着一把公开的钥匙静默运行：
+ * **"配了但没生效"和"没配却以为配了"，都必须在启动时立刻暴露。**
+ *
+ * <p>⚠️ 因此**部署/本机开发都必须先设 {@code APP_JWT_SECRET}**；
+ * `E:\ds\start-services.ps1` 里已加了同样的前置守卫（没有密钥就拒绝启动），
+ * 这样即使有人绕过启动脚本（IDE / {@code mvn spring-boot:run}），也会在这里被拦住。
  */
 @Slf4j
 @Component
@@ -62,17 +66,23 @@ public class JwtSecretInitializer {
     @PostConstruct
     public void init() {
         boolean blank = configuredSecret == null || configuredSecret.isBlank();
-        JwtUtils.init(configuredSecret, configuredExpirationMs);
-
         if (blank) {
-            log.warn("app.jwt.secret 未配置（环境变量 APP_JWT_SECRET / JWT_SECRET 都没设），"
-                    + "正在使用内置的开发兜底密钥签发/校验 JWT。"
-                    + "交付/部署前请配置独立密钥，"
-                    + "否则任何拿到这份代码（或仓库里 test-resume/gen_token.py）的人"
-                    + "都能自行签发任意角色的 token。");
-        } else {
-            // 只报"配好了"，绝不回显密钥本身（与 KeyCipherService 一致）。
-            log.info("app.jwt.secret 已配置，JWT 签发/校验就绪（密钥不落日志）。");
+            // ⛔ 2026-09-22：由「WARN + 回退到源码里的公开兜底密钥」改为**启动即失败**。
+            //
+            // 原因（已实测）：源码里那把兜底密钥是公开的，而源码就是交付物本身。
+            // 任何人拿到它就能自铸 role=1 的 token —— 实测对 /api/admin/dashboard、
+            // /api/user/list、/api/job/crawl-summary 全部放行 HTTP 200，
+            // 也就是把 T51/T54/T56 加的鉴权全部绕过。
+            // 所以「没配密钥」必须是**响亮的启动失败**，而不是静默降级。
+            throw new IllegalStateException(
+                    "app.jwt.secret 未配置（环境变量 APP_JWT_SECRET / JWT_SECRET 都没设），拒绝启动。\n"
+                            + "  为什么不能默认：默认值写在源码里 = 公开，任何人都能自铸管理员 token。\n"
+                            + "  修法：设 APP_JWT_SECRET（用户级或进程级），然后重启服务。\n"
+                            + "  例：$b = New-Object byte[] 32; [System.Security.Cryptography.RandomNumberGenerator]::Fill($b); "
+                            + "$env:APP_JWT_SECRET = (($b | ForEach-Object { $_.ToString('x2') }) -join '')");
         }
+        JwtUtils.init(configuredSecret, configuredExpirationMs);
+        // 只报"配好了"，绝不回显密钥本身（与 KeyCipherService 一致）。
+        log.info("app.jwt.secret 已配置，JWT 签发/校验就绪（密钥不落日志）。");
     }
 }

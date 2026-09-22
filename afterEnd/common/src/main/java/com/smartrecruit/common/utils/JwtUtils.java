@@ -38,15 +38,27 @@ import java.util.Map;
 public class JwtUtils {
 
     /**
-     * 开发兜底密钥（仅在未配置 {@code app.jwt.secret} / {@code JWT_SECRET} 时使用）。
+     * ⛔ 2026-09-22 已删除的「开发兜底密钥」。
      *
-     * <p>取值<b>与改造前的 SECRET 一字不差</b>，目的是保证密钥不变、已签发 token 继续有效。
-     * 交付部署必须用环境变量覆盖 —— 口径与 {@code KeyCipherService} 的 {@code APP_CRYPTO_KEY} 一致。
+     * <p>原值 {@code "smart-recruit-secret-key-for-jwt-token-generation-2024"} 写死在本文件里，
+     * 未配置 {@code app.jwt.secret} / {@code JWT_SECRET} 时会被用来签发与校验 token。
+     *
+     * <p><b>为什么必须删掉</b>：**这份源码本身就是交付物**。任何人拿到它，
+     * 就能用这把公开密钥自铸一个 {@code role=1} 的 token。
+     * 2026-09-22 实测证实过：当时 `/api/admin/dashboard`、`/api/user/list`、
+     * `/api/job/crawl-summary` 三个接口对该伪造 token **全部放行 HTTP 200** ——
+     * 也就是说 T51/T54/T56 加的全部鉴权校验都可以被这样绕过去。
+     *
+     * <p>现在改为：**密钥没配置就直接启动失败**（见 {@link #init} 与
+     * {@code JwtSecretInitializer}）。宁可起不来，也不要带着一把公开的钥匙静默运行 ——
+     * "配了但没生效"和"没配却以为配了"这两种情况，都必须在启动时立刻暴露。
      */
-    private static final String DEV_FALLBACK_SECRET = "smart-recruit-secret-key-for-jwt-token-generation-2024";
 
     /**
      * Token 有效期兜底值（默认 7 天）。
+     *
+     * <p>注意：这是**有效期**的默认值，与密钥无关，保留它是安全的 ——
+     * 有效期公开不会让人伪造出合法 token。
      */
     private static final long DEV_FALLBACK_EXPIRATION_MS = 7 * 24 * 60 * 60 * 1000L;
 
@@ -69,37 +81,51 @@ public class JwtUtils {
     /**
      * 由 {@code JwtSecretInitializer} 在启动时调用，注入密钥与有效期。
      *
-     * @param secret       密钥原文；为空则沿用兜底密钥（并已由调用方打过 warn）
+     * <p>⛔ 2026-09-22 起：**{@code secret} 为空不再回退到兜底值，而是直接抛异常**。
+     * 理由见上面被删掉的 {@code DEV_FALLBACK_SECRET} 的说明 ——
+     * 带着一把写在源码里的公开密钥运行，等于所有鉴权都可被伪造绕过。
+     *
+     * @param secret       密钥原文；**为空即失败**（不再有兜底）
      * @param expirationMs 有效期（毫秒）；为空或非正则沿用 7 天
+     * @throws IllegalStateException 未配置密钥时抛出，使应用启动失败
      */
     public static void init(String secret, Long expirationMs) {
-        String effective = (secret == null || secret.isBlank()) ? DEV_FALLBACK_SECRET : secret.trim();
-        secretKey = Keys.hmacShaKeyFor(effective.getBytes(StandardCharsets.UTF_8));
+        if (secret == null || secret.isBlank()) {
+            throw new IllegalStateException(
+                    "JWT 密钥未配置：环境变量 APP_JWT_SECRET / JWT_SECRET 都没设，"
+                            + "拒绝启动。\n"
+                            + "  为什么不能有默认值：JwtUtils 的源码就是交付物本身，"
+                            + "任何写死在源码里的密钥都等于公开 —— 拿到代码的人可以自铸 role=1 的 token，"
+                            + "绕过全部鉴权校验（2026-09-22 已实测复现）。\n"
+                            + "  修法（任选其一）：\n"
+                            + "    用户级持久化： [Environment]::SetEnvironmentVariable('APP_JWT_SECRET', '<强随机密钥>', 'User')\n"
+                            + "    仅本次进程：   $env:APP_JWT_SECRET = '<强随机密钥>'\n"
+                            + "    然后重启服务。生成密钥示例：\n"
+                            + "      $b = New-Object byte[] 32; [System.Security.Cryptography.RandomNumberGenerator]::Fill($b);\n"
+                            + "      ($b | ForEach-Object { $_.ToString('x2') }) -join ''");
+        }
+        secretKey = Keys.hmacShaKeyFor(secret.trim().getBytes(StandardCharsets.UTF_8));
         if (expirationMs != null && expirationMs > 0) {
             JwtUtils.expirationMs = expirationMs;
         }
-        log.info("JwtUtils 已初始化（密钥来源：{}，有效期 {} 毫秒）",
-                (secret == null || secret.isBlank())
-                        ? "内置兜底值(APP_JWT_SECRET / JWT_SECRET 均未设置)"
-                        : "配置注入",
-                JwtUtils.expirationMs);
+        log.info("JwtUtils 已初始化（密钥由配置注入，长度 {}；有效期 {} 毫秒）",
+                secret.trim().length(), JwtUtils.expirationMs);
     }
 
     /**
-     * 取密钥对象：已被 Spring 注入则用注入值，否则懒加载兜底值。
+     * 取密钥对象。
      *
-     * <p>懒加载分支是为「不经 Spring 的单元测试 / 纯静态调用」保留的，行为与改造前一致。
+     * <p>⛔ 2026-09-22 起：**未注入即抛异常**（原先是懒加载兜底值）。
+     * 这条分支主要防"绕过 Spring 直接用静态方法"的场景（单元测试、临时脚本）——
+     * 那种场景同样不该拿到一把公开密钥。
      */
     private static SecretKey secretKey() {
         SecretKey k = secretKey;
         if (k == null) {
-            synchronized (JwtUtils.class) {
-                k = secretKey;
-                if (k == null) {
-                    k = Keys.hmacShaKeyFor(DEV_FALLBACK_SECRET.getBytes(StandardCharsets.UTF_8));
-                    secretKey = k;
-                }
-            }
+            throw new IllegalStateException(
+                    "JwtUtils 尚未初始化：请先调用 JwtUtils.init(secret, expirationMs) 注入密钥"
+                            + "（Spring 环境下由 JwtSecretInitializer 在启动时完成）。"
+                            + "故意不再提供兜底密钥 —— 详见 JwtUtils 中 DEV_FALLBACK_SECRET 的说明。");
         }
         return k;
     }
