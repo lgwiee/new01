@@ -433,7 +433,9 @@ public final class MatchScoringEngine {
      * 把薪资串解析成月薪区间，单位统一成 K/月。
      *
      * <p>支持的形态：{@code 15-30K·14薪}、{@code 10-15K}、{@code 18-22K}、
-     * {@code 150-200元/天}（按 21.5 个工作日折月）、{@code 1.2-1.8万}（×10 折 K）。
+     * {@code 150-200元/天}（按 21.5 个工作日折月）、{@code 1.2-1.8万}（×10 折 K）、
+     * {@code 3000-5000元} / {@code 13000-15000元/月}（元/月 ÷1000 折 K）。
+     * {@code 25元/时} 等时薪不猜工时口径，直接返回 null。
      * 解析不出来返回 null，由调用方走"中性满分"，不猜。
      */
     static BigDecimal[] parseSalaryRange(String raw) {
@@ -443,7 +445,17 @@ public final class MatchScoringEngine {
         String text = raw.trim();
         String lower = text.toLowerCase();
         boolean perDay = lower.contains("元/天") || lower.contains("/天") || lower.contains("元天");
+        boolean perHour = lower.contains("元/时") || lower.contains("/时") || lower.contains("小时");
         boolean wan = text.contains("万");
+        boolean yuan = text.contains("元");
+
+        // T61 修复（用户口径=保守）：判定顺序必须为 天→时→万→元。
+        // 元/天、元/时 自身都含"元"，不先判就会掉进④被 ÷1000（150-200元/天 变 0.15-0.2K）；
+        // 1.5-3万元 同时含"万"和"元"，必须先判万（×10），否则 3 万会被算成 3K。
+        if (perHour) {
+            // 25元/时 / 50-55元/时 等：工时口径未知，不猜，返回 null 由调用方走"中性满分"。
+            return null;
+        }
 
         BigDecimal low;
         BigDecimal high;
@@ -467,6 +479,9 @@ public final class MatchScoringEngine {
                     .divide(new BigDecimal("1000"), 6, RoundingMode.HALF_UP);
         } else if (wan) {
             multiplier = new BigDecimal("10");
+        } else if (yuan) {
+            // T61 修复：3000-5000元、13000-15000元/月 等按 元/月 ÷1000 折 K/月
+            multiplier = new BigDecimal("0.001");
         }
         return new BigDecimal[]{low.multiply(multiplier), high.multiply(multiplier)};
     }
