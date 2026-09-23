@@ -31,7 +31,13 @@ public class AiQuotaResponse {
 
     private Integer usedToday;
 
-    /** 0 = 不限（用户自带 Key 时）。 */
+    /**
+     * 每日调用上限。<b>0（或 null）= 不限</b>；正数 = 当日最多调这么多次，
+     * 超过后所有通道（自己的 Key / 平台免费额度）都会被拒绝，次日 00:00 自动重置。
+     *
+     * <p>K3 之前这个值只是"存着给前端显示"，代码里没有任何一处读它 —— 现在由
+     * {@code UserAiConfigService#quotaRejection} 真正执行。
+     */
     private Integer dailyQuota;
 
     /** 免费额度剩余次数：0 或 1（本项目口径为"每用户一次免费"）。 */

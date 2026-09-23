@@ -37,7 +37,8 @@ import org.springframework.stereotype.Component;
  *   <li>规范名 {@code APP_JWT_SECRET}（Spring 原生规则，与 {@code APP_CRYPTO_KEY} 对齐）——优先级更高；</li>
  *   <li>别名 {@code JWT_SECRET}（{@code test-resume/gen_token.py} 与需求文档里用的名字）——作为兜底。</li>
  * </ul>
- * 两者都没配 → 退化为内置开发兜底密钥（行为与改造前一致）。
+ * 两者都没配 → **启动失败**（旧表述"退化为内置开发兜底密钥"已于 2026-09-22 失效，
+ * 见下面"未配置时的行为"一节）。
  *
  * <p><b>未配置时的行为（2026-09-22 起已改）</b>：<b>直接抛异常、应用启动失败</b>。
  * 改造前是"WARN 一句，然后退化为源码里写死的开发兜底密钥"—— 那个兜底值等于公开
@@ -78,6 +79,7 @@ public class JwtSecretInitializer {
                     "app.jwt.secret 未配置（环境变量 APP_JWT_SECRET / JWT_SECRET 都没设），拒绝启动。\n"
                             + "  为什么不能默认：默认值写在源码里 = 公开，任何人都能自铸管理员 token。\n"
                             + "  修法：设 APP_JWT_SECRET（用户级或进程级），然后重启服务。\n"
+                            + "  要求：≥ 32 字节（HS256 要求 256 bit）；短于此会被 JwtUtils.init 拦下并单独报错。\n"
                             + "  例：$b = New-Object byte[] 32; [System.Security.Cryptography.RandomNumberGenerator]::Fill($b); "
                             + "$env:APP_JWT_SECRET = (($b | ForEach-Object { $_.ToString('x2') }) -join '')");
         }

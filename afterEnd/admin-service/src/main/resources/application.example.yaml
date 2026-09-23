@@ -1,0 +1,77 @@
+# =============================================================================
+#  admin-service 配置模板（样例）
+# -----------------------------------------------------------------------------
+#  用法：复制为同目录下的 application.yaml 再改。
+#  ⚠️ application.yaml 被 .gitignore 忽略、不进版本控制；
+#     本文件才是有版本控制的那份，请把「部署必配项」的变化同步回这里。
+#     完整清单与理由见 afterEnd/部署必配项.md
+# =============================================================================
+
+server:
+  port: 8085
+  # T51/E4：只监听回环，局域网（10.66.x / 192.168.x）不能再绕过网关直连本服务。
+  # ⚠️ 必须与下面 spring.cloud.nacos.discovery.ip **成对设置**：
+  #    只改这一项不改注册地址的话，网关与 Feign 会按旧地址去连 → 全站 503。
+  # address: 127.0.0.1
+
+spring:
+  application:
+    name: admin-service
+
+  cloud:
+    nacos:
+      discovery:
+        server-addr: localhost:8848
+        # T51/E4：与上面 server.address 配套，见那里的说明。
+        # ip: 127.0.0.1
+    openfeign:
+      client:
+        config:
+          default:
+            connectTimeout: 5000
+            # 采集任务里的入库动作是纯数据库操作，但同一时刻 Feign 可能
+            # 撞上 job-service 正在跑采集（同步阻塞），所以把读超时放宽。
+            readTimeout: 120000
+
+  datasource:
+    url: jdbc:mysql://localhost:3306/smart_resume?useSSL=false&serverTimezone=Asia/Shanghai&characterEncoding=utf8
+    username: root
+    password: 你的MySQL密码
+    driver-class-name: com.mysql.cj.jdbc.Driver
+
+mybatis-plus:
+  configuration:
+    map-underscore-to-camel-case: true
+    log-impl: org.apache.ibatis.logging.stdout.StdOutImpl
+  mapper-locations: classpath:mapper/*.xml
+
+# Python 采集端（boss-agent-cli 的 FastAPI 封装）。
+# 管理端的采集任务直接调它按页拉取，这样"停止"能在页与页之间真正生效 ——
+# 如果改成一次调用抓完所有页，任务就中途掐不断了。
+collector:
+  base-url: http://127.0.0.1:8000
+  # 单页采集含翻页等待，给足超时
+  timeout-seconds: 180
+
+# ══════════════════════════════════════════════════════════════════
+#  ⚠️ 安全相关必配项（2026-09-22 T51 / T54 / T56 之后）
+#    完整清单与理由见受版本控制的 `afterEnd/部署必配项.md`
+#
+#  ① server.address: 127.0.0.1            —— 上面 server: 节点里，注释状态
+#  ② spring.cloud.nacos.discovery.ip      —— 上面 discovery: 节点里，与 ① 成对
+#  ③ app.jwt.secret ← APP_JWT_SECRET      —— 正下方，已启用，**必配**
+#
+#  ⚠️ 解开 ①② 时要在**已有的** server: / discovery: 节点里就地解开，
+#     不要另起一个同名的顶层节点 —— 同一缩进层级出现重复键，Spring 会直接抛
+#     DuplicateKeyException: found duplicate key 'server'，而且报错位置很难看懂。
+# ══════════════════════════════════════════════════════════════════
+
+# ③ JWT 密钥（T55）：**不配就启动失败**，刻意不给默认值。
+#    源码里任何写死的密钥都等于公开（源码就是交付物），可被用来自铸 role=1 的 token
+#    绕过全部鉴权 —— 2026-09-22 已实测复现，故删掉兜底值改为启动即失败。
+#    要求 ≥ 32 字节（HS256 要求 256 bit），短于此也会在启动时被拦下并给出修法。
+#    生成：$b=New-Object byte[] 32; [Security.Cryptography.RandomNumberGenerator]::Fill($b);
+#          $env:APP_JWT_SECRET = (($b|%{$_.ToString("x2")}) -join "")
+app:
+  jwt:
+    secret: ${APP_JWT_SECRET:}     # 留空即启动失败，绝不回退到任何内置值

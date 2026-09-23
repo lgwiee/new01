@@ -1,0 +1,72 @@
+# =============================================================================
+#  gateway 配置模板（样例）
+# -----------------------------------------------------------------------------
+#  用法：复制为同目录下的 application.yaml 再改。
+#  ⚠️ application.yaml 被 .gitignore 忽略、不进版本控制；
+#     本文件才是有版本控制的那份，请把「部署必配项」的变化同步回这里。
+#     完整清单与理由见 afterEnd/部署必配项.md
+# =============================================================================
+
+server:
+  port: 8080
+  # T51/E4：只监听回环，局域网（10.66.x / 192.168.x）不能再绕过网关直连本服务。
+  # ⚠️ 必须与下面 spring.cloud.nacos.discovery.ip **成对设置**：
+  #    只改这一项不改注册地址的话，Nacos 里广播的仍是非回环网卡地址，
+  #    网关与 Feign 会按那个 IP 去连 → 全站 503（实测踩过）。
+  # address: 127.0.0.1
+
+spring:
+  application:
+    name: gateway
+  main:
+    web-application-type: reactive
+  autoconfigure:
+    # gateway 不连数据库，不排除的话会因为没配 datasource 而启动失败。
+    exclude:
+      - org.springframework.boot.autoconfigure.jdbc.DataSourceAutoConfiguration
+
+  cloud:
+    nacos:
+      discovery:
+        server-addr: localhost:8848
+        # T51/E4：与上面 server.address 配套，见那里的说明。
+        # ip: 127.0.0.1
+
+    gateway:
+      discovery:
+        locator:
+          # ────────────────────────────────────────────────────────────────
+          # T51/E1 ⛔ 必须为 false —— 这是本项目最重要的一条安全配置
+          # ────────────────────────────────────────────────────────────────
+          # 置 true 时，Nacos 里**每个服务**都会自动获得一条 /<服务名>/** 路由。
+          # 实测过：POST /user-service/internal/ai/chat、
+          #         GET  /resume-service/api/resume/1、
+          #         GET  /admin-service/api/admin/users  全部可达（能读到简历手机号）。
+          # 也就是说本应内网的接口、以及管理端接口都被一次配置带出去了。
+          # 置 false 后这三条 404，而 RouteConfig 里的 7 条显式业务路由照常。
+          # （全项目没有任何代码 / 前端访问 /<服务名>/** 形式，所以关掉不影响功能。）
+          enabled: false
+          lower-case-service-id: true
+
+      # 业务路由写在代码里：com.smartrecruit.gateway.config.RouteConfig
+      # 新增/删除服务时去那里改，改完记得同步本文档里的安全项。
+
+# ══════════════════════════════════════════════════════════════════
+#  ⚠️ 安全相关必配项清单（2026-09-22 T51 / T54 / T56 之后）
+#    完整清单与理由见受版本控制的 `afterEnd/部署必配项.md`
+# ══════════════════════════════════════════════════════════════════
+#
+#  ① 只监听回环 server.address: 127.0.0.1
+#     —— 上面 server: 节点里已给出（注释状态），解开即可，**不要另起一个 server: 节点**。
+#  ② 注册地址 spring.cloud.nacos.discovery.ip: 127.0.0.1
+#     —— 上面 spring.cloud.nacos.discovery: 节点里已给出，与 ① 成对。
+#  ③ 网关自动发现路由 discovery.locator.enabled: false
+#     —— 上面已经是 false，**不要改回 true**。
+#  ④ JWT 密钥 app.jwt.secret ← 环境变量 APP_JWT_SECRET
+#     —— gateway **不需要**：它不依赖 common、classpath 里没有 jjwt，也不做 JWT 校验
+#        （这是已知的、故意保留的局限，见部署必配项.md §3）。
+#        其余五个业务服务（user / resume / job / match / admin）都**必须配**，
+#        不配就启动失败。
+#
+#  ⚠️ 解开注释时的坑：YAML 不允许同一个缩进层级出现重复的键。
+#     照上面"就地解开、不要另起节点"的写法做，不会踩到 DuplicateKeyException。

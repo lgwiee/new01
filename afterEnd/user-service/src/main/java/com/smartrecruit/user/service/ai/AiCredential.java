@@ -15,7 +15,16 @@ package com.smartrecruit.user.service.ai;
  */
 public record AiCredential(AiChannel channel, String apiKey, String baseUrl, String model, String reason) {
 
-    /** 有通道并且真的拿到了 Key。 */
+    /**
+     * 有通道并且真的拿到了 Key。
+     *
+     * <p><b>K3 之后请注意</b>：每日额度<b>不在这里判</b>——额度判定在
+     * {@code UserAiConfigService#resolveCredential} 里，超限时直接返回
+     * {@link #none(String)}，本对象拿到的是 {@code channel=NONE} + 额度原因。
+     * 之所以放在上游而不是塞进 {@code usable()}：额度是"这一次能不能发请求"的门禁，
+     * 与"有没有钥匙"是两件事，分开才能让 {@code reason} 区分得开（用户要能看出
+     * 是"没填 Key"还是"今天用完了"）。
+     */
     public boolean usable() {
         return channel != AiChannel.NONE && apiKey != null && !apiKey.isBlank();
     }

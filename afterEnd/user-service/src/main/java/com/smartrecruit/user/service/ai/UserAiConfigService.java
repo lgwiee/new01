@@ -50,6 +50,20 @@ public class UserAiConfigService {
     /** 连接测试不需要等太久：超过这个秒数直接判失败，免得前端按钮转圈转到天荒地老。 */
     private static final int TEST_TIMEOUT_SECONDS = 20;
 
+    /**
+     * {@code daily_quota} 里"不限次数"的取值：<b>0（以及 null、负数）＝ 不限</b>。
+     *
+     * <p><b>为什么必须是 0 = 不限，而不是 0 = 一次都不许用</b>：
+     * 库里现存行的 {@code daily_quota} 全是 0（建行时写死的默认值）。若把 0 解释成
+     * "配额为 0"，本次改动一上线就会把所有已有账号一次性挡在门外 —— 那是<b>行为回退</b>，
+     * 不是加固。所以取 0 = 不限，与改造前的行为<b>逐字节一致</b>，
+     * 只有显式配了正数的账号才会被限额。
+     *
+     * <p>这个语义同时写在 {@code AiConfigResponse#dailyQuota} /
+     * {@code AiQuotaResponse#dailyQuota} 的注释里，与个人中心界面的文案同源。
+     */
+    public static final int QUOTA_UNLIMITED = 0;
+
     private final UserAiConfigMapper userAiConfigMapper;
     private final KeyCipherService keyCipherService;
     private final AiChatClient aiChatClient;
@@ -99,7 +113,8 @@ public class UserAiConfigService {
             resp.setHasOwnKey(hasText(row.getApiKeyCipher()));
             resp.setApiKeyMasked(maskStoredKey(row));
             resp.setFreeUsed(isFreeUsed(row));
-            resp.setUsedToday(nvl(row.getUsedToday()));
+            // K3：显示值也要按跨日口径折算，否则会把"昨天用了几次"当成"今天已用几次"。
+            resp.setUsedToday(effectiveUsedToday(row.getUsedToday(), row.getLastUsedDate(), LocalDate.now()));
             resp.setDailyQuota(nvl(row.getDailyQuota()));
             resp.setLastUsedDate(row.getLastUsedDate());
         }
@@ -235,7 +250,10 @@ public class UserAiConfigService {
         resp.setFreeUsed(freeUsed);
         resp.setFreeRemaining(freeUsed ? 0 : 1);
         resp.setPlatformKeyConfigured(isPlatformKeyConfigured());
-        resp.setUsedToday(nvl(row == null ? null : row.getUsedToday()));
+        resp.setUsedToday(effectiveUsedToday(
+                row == null ? null : row.getUsedToday(),
+                row == null ? null : row.getLastUsedDate(),
+                LocalDate.now()));
         resp.setDailyQuota(nvl(row == null ? null : row.getDailyQuota()));
 
         AiCredential credential = resolveCredential(userId);
@@ -332,10 +350,22 @@ public class UserAiConfigService {
 
     /**
      * 决定这一次该用哪把钥匙。三条分支的判断顺序即需求书 5.3 的顺序。
+     *
+     * <p><b>K3：额度判定排在最前面</b>。配额耗尽的账号，无论走自己的 Key 还是平台免费额度，
+     * 都不该再发出调用 —— 否则"每日额度"就只是一个展示用的数字（这正是 K3 要修的东西）。
      */
     private AiCredential resolveCredential(Long userId) {
         UserAiConfig row = find(userId);
         String decryptIssue = null;
+
+        String quotaIssue = quotaRejection(
+                row == null ? null : row.getDailyQuota(),
+                row == null ? null : row.getUsedToday(),
+                row == null ? null : row.getLastUsedDate(),
+                LocalDate.now());
+        if (quotaIssue != null) {
+            return AiCredential.none(quotaIssue);
+        }
 
         if (row != null && hasText(row.getApiKeyCipher())) {
             try {
@@ -406,7 +436,9 @@ public class UserAiConfigService {
         created.setBaseUrl(DEFAULT_BASE_URL);
         created.setModel(DEFAULT_MODEL);
         created.setDailyQuota(0);
-        created.setUsedToday(1);
+        // K3 顺带修掉的一处 off-by-one：这里写 1 的话，调用成功后 recordUsage 会再 +1，
+        // 于是"新用户第一次成功调用"被记成 2 次。占坑只是占坑，调用还没发生，应为 0。
+        created.setUsedToday(0);
         created.setLastUsedDate(LocalDate.now());
         created.setFreeUsed(1);
         try {
@@ -429,6 +461,54 @@ public class UserAiConfigService {
     }
 
     /**
+     * 每日额度判定（<b>纯函数，不查库</b>——抽成静态是为了能被离线探针直接单测）。
+     *
+     * <p>判定口径：{@code 0/null/负数 = 不限}；否则 {@code 今日已用 >= 配额} 即拒绝。
+     * "今日已用"按 {@link #effectiveUsedToday} 算，因此跨天自动失效。
+     *
+     * @return {@code null} = 放行；非 {@code null} = 拒绝原因（人类可读，且明确区别于"没填 Key"）
+     */
+    public static String quotaRejection(Integer dailyQuota, Integer usedToday,
+                                        LocalDate lastUsedDate, LocalDate today) {
+        int quota = nvl(dailyQuota);
+        if (quota <= QUOTA_UNLIMITED) {
+            return null;
+        }
+        int used = effectiveUsedToday(usedToday, lastUsedDate, today);
+        if (used < quota) {
+            return null;
+        }
+        // 措辞上的两处"不许说谎"：
+        // ① 重置是惰性的（下次读时按 last_used_date 折算），并没有凌晨跑的定时任务，
+        //    所以写"跨过自然日后自动恢复"而不是"每日 00:00 重置"；
+        // ② 当前版本的个人中心**没有**每日额度的展示与编辑入口（AiConfigUpdateRequest
+        //    里就没有 dailyQuota 字段），所以不写"请到个人中心调整"——那会指向一个
+        //    并不存在的按钮。如实说明只能改库，并注明 0 = 不限。
+        return "今日 AI 调用已达每日上限（" + used + "/" + quota + " 次），跨过自然日后自动恢复"
+                + "；当前版本没有修改入口，如需调整请联系管理员改 user_ai_config.daily_quota（填 0 = 不限）";
+    }
+
+    /**
+     * "今日已用次数"的统一口径：<b>{@code last_used_date} 不是今天 ⇒ 计 0</b>。
+     *
+     * <p>这是 <b>K3 第 3 条验收项</b>要求的"跨日重置"依据。重置是<b>惰性</b>的：
+     * 不做定时任务，而是"读的时候才折算"。所以：
+     * <ul>
+     *   <li>隔了三天不用，第四天第一次调用 → 这里算 0，{@link #recordUsage} 从 0 起重新计数；</li>
+     *   <li>只查询额度不调用 → 库里的 {@code used_today} 仍是上次那个数，但<b>读出来</b>是 0。</li>
+     * </ul>
+     * 第二条正是改之前的缺陷：{@code getConfig/getQuota} 原样返回库里的 {@code used_today}，
+     * 于是"昨天用了 5 次"在今天会被显示成"今日已用 5 次"（实测：user_id=54 的行
+     * {@code last_used_date=2026-09-21}、{@code used_today=5}，到 09-23 仍会显示 5）。
+     */
+    public static int effectiveUsedToday(Integer usedToday, LocalDate lastUsedDate, LocalDate today) {
+        if (lastUsedDate != null && today != null && lastUsedDate.isEqual(today)) {
+            return nvl(usedToday);
+        }
+        return 0;
+    }
+
+    /**
      * 记录用量。跨天按 {@code last_used_date} 重置 {@code used_today}。
      *
      * <p>用显式 set 而不是 updateById：{@code used_today} 恰好要写 0 之外的合法值，
@@ -437,9 +517,10 @@ public class UserAiConfigService {
     private void recordUsage(Long userId, boolean freeTrial) {
         UserAiConfig row = find(userId);
         LocalDate today = LocalDate.now();
-        int usedBefore = (row != null && row.getLastUsedDate() != null && row.getLastUsedDate().isEqual(today))
-                ? nvl(row.getUsedToday())
-                : 0;
+        int usedBefore = effectiveUsedToday(
+                row == null ? null : row.getUsedToday(),
+                row == null ? null : row.getLastUsedDate(),
+                today);
 
         LambdaUpdateWrapper<UserAiConfig> update = new LambdaUpdateWrapper<>();
         update.eq(UserAiConfig::getUserId, userId)

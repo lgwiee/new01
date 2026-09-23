@@ -12,7 +12,9 @@ import org.springframework.stereotype.Component;
 import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 
 /**
  * AI 解读的「规则内核」（T46 / E1-E2）。
@@ -232,7 +234,7 @@ public class RuleAdviceGenerator {
                     "本次规则引擎未产出可引用的优势或缺口条目，暂无针对性的面试建议",
                     "score", "highlights/gapNotes/requirements(strong) 均为空"));
         }
-        return tips;
+        return dedupeByText(tips, "interviewTips");
     }
 
     // ==================== 简历改进建议 ====================
@@ -277,26 +279,43 @@ public class RuleAdviceGenerator {
             advice.add(new RuleAdvice.AdviceItem(resumeAdviceText(n, inferred, profile, job), "gapNotes", note));
         }
 
-        if (advice.isEmpty()) {
-            advice.add(new RuleAdvice.AdviceItem(
+        List<RuleAdvice.AdviceItem> deduped = dedupeByText(advice, "resumeAdvice");
+        if (deduped.isEmpty()) {
+            deduped.add(new RuleAdvice.AdviceItem(
                     "本次规则引擎未在简历与岗位之间发现技能或要求缺口，暂无基于规则的简历改进建议",
                     "score", "gaps 与 gapNotes 均为空"));
         }
-        return advice;
+        return deduped;
     }
 
+    /**
+     * 把一条缺口渲染成一句改进建议。
+     *
+     * <p><b>K4 的两处修正，都对准同一个根因：把"岗位级字段"当成"这条缺口自己的取值"来回填。</b>
+     * <ol>
+     *   <li><b>模糊匹配 → 精确匹配</b>：原来是 {@code label.contains("经验")}。
+     *       于是「分布式经验」「HIS经验」这类<b>技能型</b>缺口也被判进"经验年限"分支；</li>
+     *   <li><b>回填岗位字段 → 优先用 note 自带的取值</b>：原来是先取
+     *       {@code job.getExperienceRequired()}，note 自带的 {@code 5-10年} 反而成了备胎。
+     *       两条不同的缺口因此拿到<b>同一个岗位字段值</b>，渲染出一字不差的两句话。</li>
+     * </ol>
+     * 改完后：「经验要求：5-10年」这条 note 自带取值 → 填 5-10年；
+     * 「分布式经验」不再进这个分支 → 走它自己那一路，两句话自然不同。
+     */
     private static String resumeAdviceText(ReqName n, boolean inferred, ResumeProfile profile, JobDetailDTO job) {
         String label = n.label();
-        if (label.contains("学历")) {
-            String required = hasText(job == null ? null : job.getEducationRequired())
-                    ? job.getEducationRequired() : (n.hasValue() ? n.value() : "—");
+        if ("学历".equals(label)) {
+            String required = n.hasValue() ? n.value()
+                    : (hasText(job == null ? null : job.getEducationRequired())
+                        ? job.getEducationRequired() : "—");
             String mine = profile != null && hasText(profile.getDegree()) ? profile.getDegree() : "简历中未填写";
             return "岗位对学历的要求是 " + required + "，你当前为 " + mine
                     + " —— 建议在简历中补充说明，并准备可出示的佐证材料";
         }
-        if (label.contains("经验")) {
-            String required = hasText(job == null ? null : job.getExperienceRequired())
-                    ? job.getExperienceRequired() : (n.hasValue() ? n.value() : "—");
+        if ("经验".equals(label)) {
+            String required = n.hasValue() ? n.value()
+                    : (hasText(job == null ? null : job.getExperienceRequired())
+                        ? job.getExperienceRequired() : "—");
             String mine = profile != null ? profile.getWorkMonths() + " 个月" : "简历中未填写";
             return "岗位对经验的要求是 " + required + "，你当前为 " + mine
                     + " —— 建议在简历中列明可对应的项目或实习时长";
@@ -310,6 +329,35 @@ public class RuleAdviceGenerator {
     }
 
     // ==================== 小工具 ====================
+
+    /**
+     * 按<b>最终文案</b>去重（保序，保留先出现的那条）。
+     *
+     * <p><b>为什么根因改完还要加这道闸</b>：渲染是"多来源 → 同一套模板"，
+     * 不同来源仍可能撞出同一句话 —— 最典型的是技能缺口 {@code AI}（走 ①）与
+     * 名为 {@code AI} 的 gapNote（走 ②）会渲染成<b>一字不差</b>的两条。
+     * 只改 {@code resumeAdviceText} 挡不住这一类，所以再兜一层。
+     *
+     * <p><b>丢掉的是什么</b>：只丢"渲染后完全相同"的重复项，且两条的
+     * {@code sourceRef} 指向的是<b>同一个事实</b>（同一个技能名 / 同一条要求），
+     * 因此不存在"真实缺口被吞掉"。真被丢了会在 INFO 日志里留痕，可事后核对。
+     */
+    private static List<RuleAdvice.AdviceItem> dedupeByText(List<RuleAdvice.AdviceItem> items, String section) {
+        List<RuleAdvice.AdviceItem> out = new ArrayList<>(items.size());
+        Set<String> seen = new LinkedHashSet<>();
+        for (RuleAdvice.AdviceItem item : items) {
+            if (item == null || !hasText(item.text())) {
+                continue;
+            }
+            if (seen.add(item.text())) {
+                out.add(item);
+            } else {
+                log.info("K4 去重：{} 段丢弃一条重复文案（sourceKind={}, sourceRef={}）—— {}",
+                        section, item.sourceKind(), item.sourceRef(), item.text());
+            }
+        }
+        return out;
+    }
 
     /**
      * 把"学历要求：本科""Java"这类要求名拆成 标签 + 取值。
@@ -339,6 +387,15 @@ public class RuleAdviceGenerator {
         }
         String head = s.substring(0, cut).trim();
 
+        // 【硬性缺口】<要求名>：重要性 x、证据 y，简历未满足 —— 这种注把元数据也用冒号接在
+        // 要求名后面。若不在第二个冒号处截断，"经验要求：3-5年：重要性 high、证据 structural"
+        // 会被整段当成取值。这个缺陷以前被"优先回填岗位字段"掩盖着；K4 把取值优先级改成
+        // 优先用 note 自带取值之后，它才会直接渲染进文案（实测 jobId=32/84），必须一并修掉。
+        int meta = metadataColon(head);
+        if (meta > 0) {
+            head = head.substring(0, meta).trim();
+        }
+
         int colon = head.indexOf('：');
         if (colon > 0) {
             String left = head.substring(0, colon).trim();
@@ -349,6 +406,29 @@ public class RuleAdviceGenerator {
             return new ReqName(left, "", false);
         }
         return new ReqName(head, "", false);
+    }
+
+    /** 元数据段的起始标记：出现在"要求名：取值"之后，说明后面不再是取值。 */
+    private static final String[] META_MARKERS = {"：重要性", "：证据"};
+
+    /**
+     * 找出元数据段的起始下标（没有则 -1）。
+     *
+     * <p>只从<b>第一个冒号之后</b>开始找：第一个冒号是"要求名/取值"的分界，
+     * 不能把取值自己内部的冒号误当成元数据。
+     */
+    private static int metadataColon(String head) {
+        int first = head.indexOf('：');
+        if (first < 0) {
+            return -1;
+        }
+        for (String marker : META_MARKERS) {
+            int i = head.indexOf(marker, first + 1);
+            if (i > 0) {
+                return i;
+            }
+        }
+        return -1;
     }
 
     private record ReqName(String label, String value, boolean hasValue) {}
