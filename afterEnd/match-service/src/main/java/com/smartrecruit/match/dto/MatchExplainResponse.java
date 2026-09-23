@@ -85,4 +85,16 @@ public class MatchExplainResponse {
 
     /** 亮点。 */
     private List<String> highlights = new ArrayList<>();
+
+    /**
+     * 薪资差距的结构化结论（T60 / E5）。
+     *
+     * <p>薪资一直参与五维打分（满分 20），但此前只有 {@code gapNotes} 里的一句散文本。
+     * 这里把同一个判断做成字段，前端才能画出"岗位区间 / 期望区间 / 差距方向 / 差距幅度"。
+     *
+     * <p><b>读它时必须先看 {@code neutralDueToIncompleteData}</b>：为 true 表示本次满分
+     * 来自"薪资信息不完整 → 按中性处理"，<b>不是</b>"薪资很匹配"。把它当成正面的匹配结论来展示，
+     * 就是把数据缺口说成优点。
+     */
+    private SalaryGapView salaryGap;
 }

@@ -59,4 +59,17 @@ public class RecommendDetailResponse {
     private String expectedCity;
 
     private String expectedSalary;
+
+    /**
+     * 薪资差距的结构化结论（T60 / E5）。
+     *
+     * <p><b>为什么这里也挂一份</b>：本对象是 {@code MatchDetail.vue} <b>进页面就加载</b>的数据，
+     * 不调 AI、不花额度。薪资差距是<b>规则算出来的</b>，本来就该一进页面就能看见；
+     * 若只挂在 {@code /api/match/explain} 上，用户必须点一次「生成 AI 解读」才看得到，
+     * 等于把规则结论绑在 AI 按钮上 —— 既不好用，也会让"没额度就看不到"变成常态。
+     *
+     * <p>{@code /api/match/explain} 的响应里也有一份，两者由同一个
+     * {@code SalaryGapAnalyzer} 产出，口径不可能分叉。
+     */
+    private SalaryGapView salaryGap;
 }

@@ -21,6 +21,7 @@ import com.smartrecruit.match.feign.dto.JobPageDTO;
 import com.smartrecruit.match.feign.dto.ResumeDTO;
 import com.smartrecruit.match.mapper.MatchRecordMapper;
 import com.smartrecruit.match.scoring.MatchScoringEngine;
+import com.smartrecruit.match.scoring.SalaryGapAnalyzer;
 import com.smartrecruit.match.scoring.ScoringDataLoader;
 import com.smartrecruit.match.scoring.SkillRelationGraph;
 import com.smartrecruit.match.scoring.model.JobProfile;
@@ -178,13 +179,18 @@ public class MatchServiceImpl implements MatchService {
             throw new RuntimeException(ResultCode.JOB_NOT_FOUND.getMessage());
         }
 
-        MatchScoreResult scored = scoreOne(resume, job);
+        Scored scored = scoreWithProfiles(resume, job);
+        MatchScoreResult result = scored.result;
 
         RecommendDetailResponse response = new RecommendDetailResponse();
-        response.setMatchScore(scored.getTotal());
-        response.setBand(scored.getBand());
-        response.setBandLabel(scored.getBandLabel());
-        response.setScoreDetail(JSON.toJSONString(scored));
+        response.setMatchScore(result.getTotal());
+        response.setBand(result.getBand());
+        response.setBandLabel(result.getBandLabel());
+        response.setScoreDetail(JSON.toJSONString(result));
+
+        // T60/E5：薪资差距。它是纯规则结论，跟着详情页一起回，
+        // 页面一进来就能看到，不需要（也不应该）先点一次 AI 解读。
+        response.setSalaryGap(SalaryGapAnalyzer.analyze(scored.resumeProfile, scored.jobProfile));
 
         response.setJobId(job.getId());
         response.setSource(job.getSource());
@@ -231,19 +237,25 @@ public class MatchServiceImpl implements MatchService {
             throw new RuntimeException(ResultCode.JOB_NOT_FOUND.getMessage());
         }
 
-        MatchScoreResult scored = scoreOne(resume, job);
+        Scored scored = scoreWithProfiles(resume, job);
+        MatchScoreResult result = scored.result;
 
         MatchExplainResponse response = new MatchExplainResponse();
-        response.setMatchScore(scored.getTotal());
-        response.setBand(scored.getBand());
-        response.setBandLabel(scored.getBandLabel());
-        response.setGaps(scored.getGaps());
-        response.setGapNotes(scored.getGapNotes());
-        response.setHighlights(scored.getHighlights());
+        response.setMatchScore(result.getTotal());
+        response.setBand(result.getBand());
+        response.setBandLabel(result.getBandLabel());
+        response.setGaps(result.getGaps());
+        response.setGapNotes(result.getGapNotes());
+        response.setHighlights(result.getHighlights());
+
+        // T60/E5：薪资差距的结构化结论。与 /recommend/{resumeId}/{jobId} 那份
+        // 出自同一个 SalaryGapAnalyzer，不会两处各算一套。
+        response.setSalaryGap(SalaryGapAnalyzer.analyze(scored.resumeProfile, scored.jobProfile));
 
         // T46：上移到 AI 分支之前 —— 规则内核在"没有身份 / AI 挂了 / 额度用完"这几种
         // 降级路径上都要用，不能只给"能调 AI"的那一路准备好。
-        ResumeProfile profile = scoringDataLoader.loadResumeProfile(resume);
+        // 复用打分时已经装配好的画像，不再重复查一遍库。
+        ResumeProfile profile = scored.resumeProfile;
 
         Long effectiveUserId = userId != null ? userId : request.getUserId();
         if (effectiveUserId == null) {
@@ -252,14 +264,14 @@ public class MatchServiceImpl implements MatchService {
             response.setSource(CHANNEL_NONE);
             response.setReason("未识别到当前登录用户，无法使用 AI 增强；规则匹配结果不受影响");
             // 仍然要把三段文案填上：AI 只是加成，规则才是内核。
-            ruleAdviceGenerator.fillInto(scored, profile, job, response);
+            ruleAdviceGenerator.fillInto(result, profile, job, response);
             response.setElapsedMs(System.currentTimeMillis() - start);
             return response;
         }
 
         AiChatRequestDTO chatRequest = new AiChatRequestDTO();
-        chatRequest.setSystemPrompt(matchExplainAssistant.systemPrompt(scored.isPromptInjectionDetected()));
-        chatRequest.setUserPrompt(matchExplainAssistant.userPrompt(resume, profile, job, scored));
+        chatRequest.setSystemPrompt(matchExplainAssistant.systemPrompt(result.isPromptInjectionDetected()));
+        chatRequest.setUserPrompt(matchExplainAssistant.userPrompt(resume, profile, job, result));
         chatRequest.setMaxTokens(MatchExplainAssistant.EXPLAIN_MAX_TOKENS);
 
         try {
@@ -272,7 +284,7 @@ public class MatchServiceImpl implements MatchService {
                 response.setReason(feignResult == null
                         ? "AI 服务没有返回内容，规则匹配结果不受影响"
                         : "AI 服务返回异常：" + feignResult.getMessage());
-                ruleAdviceGenerator.fillInto(scored, profile, job, response);
+                ruleAdviceGenerator.fillInto(result, profile, job, response);
             } else {
                 response.setAiAvailable(data.isAiAvailable());
                 response.setUsedFreeTrial(data.isUsedFreeTrial());
@@ -290,7 +302,7 @@ public class MatchServiceImpl implements MatchService {
                     // 通道通不通是一回事，页面有没有内容是另一回事：
                     // 模型没给（不可用 / 超时 / 返回了解析不了的 JSON），就用规则内核兜底，
                     // 这样"没 Key 也能演示"这条设计要求才真正成立。
-                    ruleAdviceGenerator.fillInto(scored, profile, job, response);
+                    ruleAdviceGenerator.fillInto(result, profile, job, response);
                 }
             }
         } catch (Exception e) {
@@ -302,7 +314,7 @@ public class MatchServiceImpl implements MatchService {
             response.setSource(CHANNEL_NONE);
             response.setReason("AI 服务暂时不可用（" + e.getClass().getSimpleName()
                     + "），规则匹配结果不受影响，可稍后重试");
-            ruleAdviceGenerator.fillInto(scored, profile, job, response);
+            ruleAdviceGenerator.fillInto(result, profile, job, response);
         }
 
         response.setElapsedMs(System.currentTimeMillis() - start);
@@ -411,11 +423,36 @@ public class MatchServiceImpl implements MatchService {
      * 跨服务拿到的简历、岗位与本库的关系图/技能表拼起来。
      */
     private MatchScoreResult scoreOne(ResumeDTO resume, JobDetailDTO job) {
+        return scoreWithProfiles(resume, job).result;
+    }
+
+    /**
+     * 与 {@link #scoreOne} 同一套装配，但把装配出来的两份画像一起带出来（T60/E5）。
+     *
+     * <p><b>为什么不另写一个只装画像的方法：</b>{@code ScoringDataLoader} 刻意
+     * <b>不做跨请求缓存</b>（注释里写了：宁可多查一次，也不要"库改了内存没改"）。
+     * 如果为了算薪资差距再调一次 {@code loadResumeProfile} / {@code loadJobSkillsByJob}，
+     * 一次详情请求就会多跑 4 条 SQL，而且两条路径读到的数据可能在时间上差一点点。
+     * 复用打分这一趟的产物，既省 SQL，也保证"展示的差距"和"参与打分的薪资"是同一份数据。
+     */
+    private Scored scoreWithProfiles(ResumeDTO resume, JobDetailDTO job) {
         ResumeProfile resumeProfile = scoringDataLoader.loadResumeProfile(resume);
         SkillRelationGraph graph = scoringDataLoader.loadRelationGraph();
         Map<Long, List<JobSkillRef>> jobSkillsByJob = scoringDataLoader.loadJobSkillsByJob();
         JobProfile jobProfile = scoringDataLoader.buildJobProfile(job, jobSkillsByJob);
-        return MatchScoringEngine.score(resumeProfile, jobProfile, graph);
+
+        Scored scored = new Scored();
+        scored.result = MatchScoringEngine.score(resumeProfile, jobProfile, graph);
+        scored.resumeProfile = resumeProfile;
+        scored.jobProfile = jobProfile;
+        return scored;
+    }
+
+    /** 一次打分的产物：分数 + 参与这次打分的简历/岗位画像。 */
+    private static final class Scored {
+        private MatchScoreResult result;
+        private ResumeProfile resumeProfile;
+        private JobProfile jobProfile;
     }
 
     private MatchResponse convertToResponse(MatchRecord record) {

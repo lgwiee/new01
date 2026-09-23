@@ -61,6 +61,36 @@ const bandStyle = computed(() => {
   return { background: m.bg, color: m.color, borderColor: m.border }
 })
 
+/**
+ * T60 / E5：薪资差距。
+ *
+ * 数据来自后端的结构化字段 salaryGap（同一个 SalaryGapAnalyzer 产出，
+ * /recommend/{resumeId}/{jobId} 与 /api/match/explain 两份响应里都有）。
+ * 这里刻意读 recommend-detail 那一份：它进页面就加载、不调 AI、不花额度 ——
+ * 薪资差距是**规则算出来的结论**，不该被绑在「生成 AI 解读」按钮上。
+ */
+const salaryGap = computed(() => detail.value?.salaryGap || null)
+
+/**
+ * 展示色调：有缺口=橙，不冲突/更高=绿，信息不全=灰。
+ *
+ * 「信息不全」必须是**灰色中性**，不能用绿 —— 它说的是"数据不够、所以没扣分"，
+ * 不是"薪资很合适"。用绿会把数据缺口渲染成优点。
+ */
+const salaryTone = computed(() => {
+  const d = salaryGap.value?.direction
+  if (d === 'JOB_BELOW_EXPECTATION') return 'warn'
+  if (d === 'INSUFFICIENT_DATA') return 'neutral'
+  return 'good'
+})
+
+/** 差距幅度：0.00 显示成 0，10.70 显示成 10.7；信息不全时返回 null（不猜）。 */
+const salaryGapAmount = computed(() => {
+  const v = salaryGap.value?.gapAmount
+  if (v === null || v === undefined) return null
+  return String(Number(v))
+})
+
 /** 单向闸门被触发时的说明（critical 缺失封顶 C / high 缺失封顶 B） */
 const gateNote = computed(() => {
   const p = parsed.value
@@ -238,6 +268,36 @@ onMounted(loadDetail)
             {{ band }} · {{ bandLabel }}
           </div>
           <p v-if="gateNote" class="gate-note">{{ gateNote }}</p>
+        </div>
+
+        <!-- ========== T60 / E5：薪资差距 ========== -->
+        <div class="dimension-section" v-if="salaryGap">
+          <h3 class="section-title">薪资差距</h3>
+          <div class="salary-gap" :class="'salary-gap--' + salaryTone">
+            <div class="salary-row">
+              <span class="salary-label">我的期望</span>
+              <span class="salary-value">{{ salaryGap.expectedSalaryText || '—' }}</span>
+            </div>
+            <div class="salary-row">
+              <span class="salary-label">岗位薪资</span>
+              <span class="salary-value">{{ salaryGap.jobSalaryText || '—' }}</span>
+            </div>
+
+            <div class="salary-conclusion">
+              <span class="salary-dir">{{ salaryGap.directionLabel }}</span>
+              <span v-if="salaryGapAmount !== null" class="salary-amount">
+                差距 {{ salaryGapAmount }} {{ salaryGap.unit }}
+              </span>
+              <span v-else class="salary-amount salary-amount--none">差距无法计算</span>
+            </div>
+
+            <p class="salary-note">{{ salaryGap.note }}</p>
+
+            <!-- 中性分支必须显式说明，否则"满分"会被读成"薪资很匹配" -->
+            <p v-if="salaryGap.neutralDueToIncompleteData" class="salary-neutral">
+              薪资信息不完整，打分按中性（满分）处理：这是「没数据所以不扣分」，不代表薪资匹配。
+            </p>
+          </div>
         </div>
 
         <div class="dimension-section">
@@ -632,6 +692,97 @@ onMounted(loadDetail)
   border-radius: 8px;
   padding: 8px 10px;
   text-align: center;
+}
+
+/* ---- T60 / E5：薪资差距 ---- */
+.salary-gap {
+  border: 1px solid #e7e5e4;
+  border-radius: 10px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* 有缺口：橙 —— 需要用户注意，但不是错误 */
+.salary-gap--warn {
+  border-color: #fed7aa;
+  background: #fff7ed;
+}
+
+/* 不冲突 / 岗位更高：绿 */
+.salary-gap--good {
+  border-color: #a7f3d0;
+  background: #ecfdf5;
+}
+
+/* 信息不全：灰。刻意不用绿 —— 中性不等于"匹配好" */
+.salary-gap--neutral {
+  border-color: #e2e8f0;
+  background: #f8fafc;
+}
+
+.salary-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 13px;
+}
+
+.salary-label {
+  color: #78716c;
+}
+
+.salary-value {
+  color: #18181b;
+  font-weight: 600;
+}
+
+.salary-conclusion {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-top: 4px;
+  border-top: 1px dashed rgba(120, 113, 108, 0.35);
+}
+
+.salary-dir {
+  font-size: 12px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.75);
+  color: #44403c;
+}
+
+.salary-amount {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #44403c;
+}
+
+.salary-amount--none {
+  font-weight: 500;
+  color: #94a3b8;
+}
+
+.salary-note {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: #57534e;
+}
+
+.salary-neutral {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: #475569;
+  background: #f1f5f9;
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  padding: 6px 8px;
 }
 
 /* 逐条要求 */
