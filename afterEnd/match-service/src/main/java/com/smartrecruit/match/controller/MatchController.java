@@ -12,12 +12,14 @@ import com.smartrecruit.match.dto.RecommendDetailResponse;
 import com.smartrecruit.match.dto.RecommendItem;
 import com.smartrecruit.match.dto.RecommendRequest;
 import com.smartrecruit.match.entity.MatchRecord;
+import com.smartrecruit.match.feign.dto.ResumeDTO;
 import com.smartrecruit.match.service.MatchService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
+import java.util.Objects;
 
 @Slf4j
 @RestController
@@ -112,11 +114,43 @@ public class MatchController {
      * 单条推荐详情，对应前端 {@code MatchDetail.vue}。
      *
      * <p>路径有 3 段，与下面的 {@code GET /{matchId}}（1 段）不会互相抢占。
+     *
+     * <p><b>T62：必须登录（无 token 401 / 非本人且非管理员 403）。</b>
+     *
+     * <p><b>改前到底是什么问题（T60 的定级已被推翻，照实写）</b>：
+     * 这个端点既不读 Authorization、也不判归属，但<b>它并没有泄露数据</b> ——
+     * 归属其实由 resume-service（T51/E3）挡住了，非本人拿到的是 403。
+     * 真正的缺陷是<b>语义</b>：越权（403）、未登录（401）、不存在（500）
+     * 三种情况全被伪装成 {@code code 500 简历不存在}，而 HTTP 恒为 200 ⇒
+     * 只看 HTTP 码的巡检看不见，看业务码也分不清"无权"与"没有"。
+     * 根因见 {@link #resumeDenial}（下游 code 被丢掉了）。
+     *
+     * <p><b>★ 一条必须知道的隐式依赖（T62 工单 3.3）</b>：
+     * <b>归属校验的权威在 resume-service（T51/E3）</b>；match-service 读简历走 Feign，
+     * 而 {@code Authorization} 是通过 {@code FeignAuthPropagationInterceptor}
+     * 【隐式透传】的 —— 本文件任何一处都<b>没有</b>显式传 token。
+     * <b>因此：改 resume-service 的鉴权（或改 Feign 拦截器）时，必须同步评估
+     * 本文件这两个端点（本方法 与 {@code /explain}）。</b>
      */
     @GetMapping("/recommend/{resumeId}/{jobId}")
     public Result<RecommendDetailResponse> recommendDetail(@PathVariable Long resumeId,
-                                                           @PathVariable Long jobId) {
-        RecommendDetailResponse response = matchService.getRecommendDetail(resumeId, jobId);
+                                                           @PathVariable Long jobId,
+                                                           @RequestHeader(value = JwtUtils.HEADER_NAME, required = false)
+                                                           String authorization) {
+        Long currentUserId = resolveUserId(authorization);
+        if (currentUserId == null) {
+            return TokenAuth.unauthorized();
+        }
+
+        // 简历由本层取（而不是 service 内部再取一次）：取这一趟的下游业务码
+        // 就是判定 401/403/不存在的<b>唯一</b>依据，不能取完就扔。
+        Result<ResumeDTO> probe = matchService.loadResume(resumeId);
+        Result<RecommendDetailResponse> denial = resumeDenial(probe, authorization, resumeId, currentUserId);
+        if (denial != null) {
+            return denial;
+        }
+
+        RecommendDetailResponse response = matchService.getRecommendDetail(probe.getData(), jobId);
         return Result.success(response);
     }
 
@@ -165,26 +199,149 @@ public class MatchController {
     /**
      * AI 增强解读（T16/P2）：匹配理由 / 面试准备建议 / 简历改进建议。
      *
-     * <p><b>设计上永不失败</b>：AI 不可用时返回 {@code aiAvailable=false} + 原因，
+     * <p><b>AI 那一半永不失败</b>：AI 不可用时返回 {@code aiAvailable=false} + 原因，
      * 规则匹配结论照常返回，页面其余部分必须正常（需求书 5.4）。
      *
-     * <p>Authorization 头原样透传给 user-service —— 由它决定"用谁的 Key、扣谁的免费额度"，
-     * 所以这里解析出的 userId 只是给 match-service 自己判断"有没有登录"用的。
+     * <p>Authorization 头原样透传给 user-service —— 由它决定"用谁的 Key、扣谁的免费额度"。
+     *
+     * <p><b>T62：本端点改为必须登录（无 token 401 / 非本人且非管理员 403）。</b>
+     * 改前的口径是"未登录也能用、给一条温和的降级提示"（见 {@code resolveUserId} 的说明），
+     * 但那条降级分支<b>从来没被执行过</b>：{@code getResume()} 在它之前就先抛了
+     * {@code RESUME_NOT_FOUND}，所以无 token 与有 token 两条路都到不了它 —— 是<b>死代码</b>，
+     * T62 已删除。保留的降级只有一种：{@link com.smartrecruit.match.service.rule.RuleAdviceGenerator}
+     * 这个规则内核（T46），它不联网、不消耗额度、不会失败。
+     *
+     * <p>★ 隐式依赖与 {@link #recommendDetail} 同一句话：<b>归属权威在 resume-service，
+     * token 靠 Feign 拦截器隐式透传，本文件没有显式传 token</b>；
+     * 改下游鉴权或改拦截器时必须同步评估本端点。
      */
     @PostMapping("/explain")
     public Result<MatchExplainResponse> explain(@RequestBody MatchExplainRequest request,
-                                                @RequestHeader(value = JwtUtils.HEADER_NAME, required = false)
-                                                String authorization) {
-        return Result.success(matchService.explain(authorization, resolveUserId(authorization), request));
+                                               @RequestHeader(value = JwtUtils.HEADER_NAME, required = false)
+                                               String authorization) {
+        Long currentUserId = resolveUserId(authorization);
+        if (currentUserId == null) {
+            return TokenAuth.unauthorized();
+        }
+        // 校验放在鉴权之后：没登录就该是 401，不该因为"参数不全"先回 400
+        // —— 否则未登录者能靠参数探测出端点的参数形状。
+        if (request == null || request.getResumeId() == null) {
+            return Result.error(ResultCode.BAD_REQUEST.getCode(), "resumeId 不能为空");
+        }
+
+        Result<ResumeDTO> probe = matchService.loadResume(request.getResumeId());
+        Result<MatchExplainResponse> denial = resumeDenial(probe, authorization, request.getResumeId(), currentUserId);
+        if (denial != null) {
+            return denial;
+        }
+
+        return Result.success(matchService.explain(authorization, probe.getData(), request));
     }
 
     /**
-     * 从 Authorization 头解析 userId。
+     * T62：把「读简历」这一步的**下游业务码**翻译成本端点对外的业务码。
      *
-     * <p>与 user-service 的写法不同：这里解析失败<b>不抛异常</b>，而是返回 null——
-     * explain 是"可有可无的增强"，未登录时应该拿到一条温和的降级提示，
-     * 而不是一个 401（那会让 MatchDetail 页面直接报错，违背优雅降级的要求）。
-     * 需要"必须登录"的端点请自行判 null 后返回 401。
+     * <p><b>为什么必须在这一层翻译</b>：resume-service 的实测合同是
+     * 「HTTP 一律 200，靠业务码区分」——
+     *
+     * <table border="1">
+     *   <tr><th>场景</th><th>业务 code</th><th>message</th><th>data</th></tr>
+     *   <tr><td>本人</td><td>200</td><td>操作成功</td><td>简历对象</td></tr>
+     *   <tr><td>管理员</td><td>200</td><td>操作成功</td><td>简历对象</td></tr>
+     *   <tr><td>非本人</td><td>403</td><td>无权限访问</td><td>null</td></tr>
+     *   <tr><td>无 token</td><td>401</td><td>未授权，请先登录</td><td>null</td></tr>
+     *   <tr><td>简历不存在</td><td>500</td><td>简历不存在</td><td>null</td></tr>
+     * </table>
+     *
+     * <p>改前 {@code MatchServiceImpl.getResume()} 写的是
+     * {@code return resumeFeignClient.getResumeById(resumeId).getData();} ——
+     * <b>把 code 丢掉了</b>，于是 401/403/不存在三种情况全被压成 {@code null}，
+     * 上层一律 {@code throw new RuntimeException(RESUME_NOT_FOUND)} ⇒ 被
+     * {@code GlobalExceptionHandler} 接成 <b>code 500「简历不存在」</b>。这就是本单的根因。
+     *
+     * <p><b>不泄露存在性（工单 §3.1.4）</b>：非管理员看到的「不存在」与「无权」
+     * 必须是**同一个 403** —— 否则拿 403 与 500 的差别一探，就知道某个 resumeId 到底存不存在。
+     * 只有管理员才把「不存在」与 403 分开（他不缺这个信息，本来就被允许读全部）。
+     * ⚠️ 边界：resume-service 自身是"先判不存在、再判归属"，
+     * <b>直接打 resume-service 仍能用 500/403 的差别探测存在性</b>；本层遮住了，
+     * 上游那处按工单 §7.1 不许动，已在交付报告里单列。
+     *
+     * <p><b>本层不是第一道防线</b>：归属的真正权威仍然是 resume-service（T51/E3）；
+     * 这里做的是 (a) 把它的结论翻译准确、(b) 加一道本地归属比对作为纵深防御的第二道。
+     *
+     * @param probe          {@link MatchService#loadResume} 的原始应答；null = 调用没打通
+     * @param authorization  原始 Authorization 头（用于判管理员，以及回 401 时统一格式）
+     * @param resumeId       仅用于日志
+     * @param currentUserId  已解析出的请求方 userId
+     * @return {@code null} 表示放行；非 null 表示应当直接返回给调用方的错误响应
+     */
+    private <T> Result<T> resumeDenial(Result<ResumeDTO> probe, String authorization,
+                                       Long resumeId, Long currentUserId) {
+        boolean admin = resolveIsAdmin(authorization);
+
+        // ① 调用没打通（超时 / 503 / Nacos 抖动 / 响应体解析不了）。
+        //    这不是"业务拒绝"，绝不能伪装成 403 或"简历不存在" —— 那会把一次故障
+        //    说成一个权限结论。如实回 503，由调用方决定重试。
+        if (probe == null) {
+            log.error("读取简历失败：resume-service 调用未打通，resumeId={}, 请求方 userId={}",
+                    resumeId, currentUserId);
+            return Result.error(ResultCode.SERVICE_UNAVAILABLE.getCode(),
+                    ResultCode.SERVICE_UNAVAILABLE.getMessage());
+        }
+
+        Integer code = probe.getCode();
+
+        // ② 下游说"你没登录"（token 过期、密钥轮换、拦截器没把 token 带下去）。
+        //    改前这一步会被压成 500"简历不存在"，调用方只会看到一句莫名其妙的文案。
+        if (ResultCode.UNAUTHORIZED.getCode().equals(code)) {
+            log.warn("下游判定未授权（本层按原样回 401）：resumeId={}, 请求方 userId={}", resumeId, currentUserId);
+            return TokenAuth.unauthorized();
+        }
+
+        // ③ 下游放行。再做一次本地归属比对（纵深防御的第二道）：
+        //    万一将来 resume-service 的归属校验被放开或被改坏，这里仍然拦得住。
+        if (ResultCode.SUCCESS.getCode().equals(code) && probe.getData() != null) {
+            ResumeDTO resume = probe.getData();
+            if (!Objects.equals(resume.getUserId(), currentUserId) && !admin) {
+                log.warn("越权读取简历被拒绝（本地归属比对）：resumeId={}, ownerUserId={}, 请求方 userId={}",
+                        resumeId, resume.getUserId(), currentUserId);
+                return TokenAuth.forbidden();
+            }
+            return null;
+        }
+
+        // ④ 其余非 200（下游 403 / 500"简历不存在" / 404 / 任何意料之外的码）
+        if (admin) {
+            // 管理员允许读全部，"查不到"对他不是敏感信息，所以可以与 403 分开。
+            // 用 404 + "简历不存在"，比笼统的 500 更能说明"这条记录确实没有"。
+            log.warn("管理员读取简历未命中：resumeId={}, 下游 code={}, message={}",
+                    resumeId, code, probe.getMessage());
+            return Result.error(ResultCode.NOT_FOUND.getCode(), ResultCode.RESUME_NOT_FOUND.getMessage());
+        }
+
+        // 非管理员：下游给 403 还是 500"简历不存在"一律 403 —— 两者必须不可区分。
+        // 原始 code 只进日志：可观测性留在这里，不泄给调用方。
+        log.warn("拒绝读取简历（统一按无权处理，不区分存在与否）：resumeId={}, 请求方 userId={}, 下游 code={}, message={}",
+                resumeId, currentUserId, code, probe.getMessage());
+        return TokenAuth.forbidden();
+    }
+
+    /**
+     * 从 Authorization 头解析 userId；解析失败返回 {@code null}（不抛异常）。
+     *
+     * <p><b>T62 起：本类所有端点都是"必须登录"</b>，一律
+     * {@code resolveUserId(...) == null} ⇒ 401。所以这里的 null <b>只表示"没登录"</b>，
+     * 不再有"没登录也放它降级跑"的含义。
+     *
+     * <p><b>改前的注释已经与事实不符，这里改成事实</b>：原文写的是
+     * 「explain 是"可有可无的增强"，未登录时应该拿到一条温和的降级提示，而不是一个 401」——
+     * 那句在实现上<b>从未成立</b>：{@code MatchServiceImpl.explain()} 在到达降级分支之前
+     * 就先抛了 {@code RESUME_NOT_FOUND}（查不到简历），而有 token 时 {@code userId != null}
+     * 又根本进不去那个分支 ⇒ <b>两条路都到不了它，是一段死代码</b>。T62 已删除该分支。
+     *
+     * <p>仍然返回 null 而不抛异常：401/403 是<b>业务码</b>，统一由各端点在 Controller 里
+     * 显式 {@code return Result.error(...)}；不要靠异常穿透到 {@code GlobalExceptionHandler}
+     * —— 那会被压成 {@code code 500}（这正是 T62 要修的根因）。
      */
     private Long resolveUserId(String authorization) {
         return TokenAuth.userId(authorization);

@@ -167,11 +167,21 @@ public class MatchServiceImpl implements MatchService {
         return items.size() > limit ? new ArrayList<>(items.subList(0, limit)) : items;
     }
 
+    /**
+     * 单条推荐详情（T62：简历由调用方取好并判过可见性再传进来）。
+     *
+     * <p>改前这里自己 {@code getResume(resumeId)}，而那个方法把下游业务码丢掉了，
+     * 于是"无权"和"不存在"都变成 null ⇒ 一律 500"简历不存在"。
+     * 现在这一步上移给 Controller 做（它才拿得到下游业务码），这里只负责算分与装配。
+     *
+     * @param resume 已判定可见的简历（非 null）
+     */
     @Override
-    public RecommendDetailResponse getRecommendDetail(Long resumeId, Long jobId) {
-        ResumeDTO resume = getResume(resumeId);
+    public RecommendDetailResponse getRecommendDetail(ResumeDTO resume, Long jobId) {
+        // 契约防御：本方法的调用方必须先过 MatchController#resumeDenial。
+        // 真走到这里说明有人绕过了那道闸门，宁可明确报错，也不要拿 null 去打分。
         if (resume == null) {
-            throw new RuntimeException(ResultCode.RESUME_NOT_FOUND.getMessage());
+            throw new IllegalArgumentException("简历不能为空");
         }
 
         JobDetailDTO job = getJob(jobId);
@@ -219,19 +229,43 @@ public class MatchServiceImpl implements MatchService {
      * 规则那一半无论如何都要算出来并返回，AI 只是锦上添花。
      * 这样即使 user-service 全挂、用户没填 Key、免费额度用尽，
      * 这个接口依然是一个<b>有效响应</b>，而不是一个错误。
+     *
+     * <p><b>T62：本方法只负责"算 + 调 AI"，不再负责任何身份判定。</b>
+     * 必须登录（无 token 401）与归属（非本人且非管理员 403）都由
+     * {@code MatchController} 在进入本方法之前判完，签名里因此也没有了
+     * {@code userId} 参数 —— 它原来只服务于一条<b>死掉的降级分支</b>：
+     *
+     * <pre>
+     * // 改前（已删除）：
+     * Long effectiveUserId = userId != null ? userId : request.getUserId();
+     * if (effectiveUserId == null) { ...未登录优雅降级... }
+     * </pre>
+     *
+     * <p>那段注释写的是"未登录时应该拿到一条温和的降级提示，而不是一个 401"，
+     * 但<b>它从来没被执行过</b>：上面 {@code getResume(request.getResumeId())} 在
+     * 未登录（下游 401 → data 为 null）时就已经先抛了 {@code RESUME_NOT_FOUND}，
+     * 而有 token 时 {@code userId != null} 又进不去这个分支
+     * ⇒ <b>无 token / 有 token 两条路都到不了它，是死代码</b>。
+     *
+     * <p><b>必须保留的降级只有一种</b>：AI 不可用（没 Key / 额度用完 / 通道挂了）时，
+     * {@link RuleAdviceGenerator} 的规则内核照常把三段文案填上（T46 的核心，本次未动）。
+     *
+     * @param authorization 透传给 user-service，决定"用谁的 Key、扣谁的额度"
+     * @param resume        已判定可见的简历（非 null）
+     * @param request       请求体
      */
     @Override
-    public MatchExplainResponse explain(String authorization, Long userId, MatchExplainRequest request) {
+    public MatchExplainResponse explain(String authorization, ResumeDTO resume, MatchExplainRequest request) {
         long start = System.currentTimeMillis();
 
-        if (request == null || request.getResumeId() == null || request.getJobId() == null) {
-            throw new IllegalArgumentException("resumeId 与 jobId 不能为空");
+        if (request == null || request.getJobId() == null) {
+            throw new IllegalArgumentException("jobId 不能为空");
+        }
+        if (resume == null) {
+            // 同 getRecommendDetail：本方法的契约是"简历已判过可见性"。
+            throw new IllegalArgumentException("简历不能为空");
         }
 
-        ResumeDTO resume = getResume(request.getResumeId());
-        if (resume == null) {
-            throw new RuntimeException(ResultCode.RESUME_NOT_FOUND.getMessage());
-        }
         JobDetailDTO job = getJob(request.getJobId());
         if (job == null) {
             throw new RuntimeException(ResultCode.JOB_NOT_FOUND.getMessage());
@@ -252,22 +286,12 @@ public class MatchServiceImpl implements MatchService {
         // 出自同一个 SalaryGapAnalyzer，不会两处各算一套。
         response.setSalaryGap(SalaryGapAnalyzer.analyze(scored.resumeProfile, scored.jobProfile));
 
-        // T46：上移到 AI 分支之前 —— 规则内核在"没有身份 / AI 挂了 / 额度用完"这几种
-        // 降级路径上都要用，不能只给"能调 AI"的那一路准备好。
+        // T46：上移到 AI 分支之前 —— 规则内核在"AI 挂了 / 额度用完"这些降级路径上
+        // 都要用，不能只给"能调 AI"的那一路准备好。
         // 复用打分时已经装配好的画像，不再重复查一遍库。
+        // （T62 修正：原注释还列了一项"没有身份"，那条路径已随死分支删除 ——
+        //   未登录根本进不到本方法，Controller 直接 401。）
         ResumeProfile profile = scored.resumeProfile;
-
-        Long effectiveUserId = userId != null ? userId : request.getUserId();
-        if (effectiveUserId == null) {
-            // 没有身份就没有"谁的 Key / 谁的免费额度"这回事，直接降级，不调 AI。
-            response.setAiAvailable(false);
-            response.setSource(CHANNEL_NONE);
-            response.setReason("未识别到当前登录用户，无法使用 AI 增强；规则匹配结果不受影响");
-            // 仍然要把三段文案填上：AI 只是加成，规则才是内核。
-            ruleAdviceGenerator.fillInto(result, profile, job, response);
-            response.setElapsedMs(System.currentTimeMillis() - start);
-            return response;
-        }
 
         AiChatRequestDTO chatRequest = new AiChatRequestDTO();
         chatRequest.setSystemPrompt(matchExplainAssistant.systemPrompt(result.isPromptInjectionDetected()));
@@ -356,6 +380,48 @@ public class MatchServiceImpl implements MatchService {
         }
     }
 
+    /**
+     * T62：读一份简历，<b>保留下游的业务码</b>，交给调用方去判定 401 / 403 / 不存在。
+     *
+     * <p><b>为什么不复用下面的 {@link #getResume}</b>：那个方法写的是
+     * {@code return resumeFeignClient.getResumeById(resumeId).getData();} ——
+     * <b>把 code 丢掉了</b>。而 resume-service 的合同是"HTTP 一律 200、靠业务码区分"：
+     *
+     * <pre>
+     * 本人/管理员 → 200 + 简历对象      非本人 → 403 无权限访问
+     * 无 token    → 401 未授权          不存在 → 500 简历不存在
+     * </pre>
+     *
+     * <p>丢掉 code ⇒ 401/403/不存在 三种情况全被压成 null ⇒ 上层一律 500"简历不存在"，
+     * 既分不清"无权"与"没有"，也让"未登录"看起来像"服务器出错"。这就是 T62 的根因。
+     *
+     * <p><b>★ 这里没有任何一行显式传 token</b>：Authorization 是靠
+     * {@code FeignAuthPropagationInterceptor} 从当前请求上下文【隐式透传】给
+     * resume-service 的。所以改下游鉴权（T51/E3）或改那个拦截器时，
+     * 必须同步评估本文件的两个端点 —— 否则它们会静默退化成"简历不存在"。
+     *
+     * @return 下游原始应答；{@code null} 表示调用没打通（超时 / 不可用 / 响应体解析失败）
+     */
+    @Override
+    public Result<ResumeDTO> loadResume(Long resumeId) {
+        try {
+            return resumeFeignClient.getResumeById(resumeId);
+        } catch (Exception e) {
+            // 注意：这里刻意<b>不</b>返回"一个 code=500 的 Result"来冒充业务失败 ——
+            // 调用方需要能区分"下游明确拒绝"和"根本没连上下游"，前者回 403，后者回 503。
+            log.error("获取简历失败（下游调用未打通）: {}", resumeId, e);
+            return null;
+        }
+    }
+
+    /**
+     * ⚠️ T62 未改动的遗留方法，<b>仍然会把下游业务码丢掉</b>：失败/无权/不存在一律返回 null。
+     *
+     * <p>现在只有 {@link #calculateMatch} 与 {@link #recommend} 还在用它 ——
+     * 也就是说那两个端点同样存在"越权/未登录被伪装成 code 500 简历不存在"的问题，
+     * 与 T62 修的两个端点<b>同根因</b>，但不在本单范围内，故保持原样。
+     * 若后续要把它们也收敛，把调用点换成 {@link #loadResume} 即可。
+     */
     private ResumeDTO getResume(Long resumeId) {
         try {
             return resumeFeignClient.getResumeById(resumeId).getData();
