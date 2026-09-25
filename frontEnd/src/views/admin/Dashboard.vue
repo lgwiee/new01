@@ -38,10 +38,12 @@ const funnelTrendRef = ref(null)
 let funnelChart = null
 let funnelTrendChart = null
 
-// 趋势窗口默认 14 天而不是后端默认的 7 天：本演示库的 10 条投递全部创建在上周
-// （2026-09-14 / 09-17），7 天窗口（09-19 ~ 09-25）落下来是全 0，大盘一打开是张空图。
-// 7 天仍然留在切换选项里，可以一键复现"窗口内确实没数据"这件事。
-const funnelDays = ref(14)
+// 趋势窗口默认与【后端】保持一致（ApplicationFunnelController 文档：默认 7、上限 90）。
+// ⚠️ 不要在前后端各写一个默认窗口 —— 那会产生第二处真相，改一边就静默偏离；要改默认请在【后端】改。
+// 注：本演示库的 10 条投递创建于 2026-09-14 / 09-17，7 天窗口内是 0，页面会如实提示
+//    「本窗口内 4 个指标全部为 0」，切到 14天 / 30天 即可看到真实曲线。
+
+const funnelDays = ref(7)
 const funnelGran = ref('day')
 
 const funnel = ref(null)
