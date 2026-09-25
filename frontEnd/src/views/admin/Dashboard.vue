@@ -1,5 +1,5 @@
 <script setup>
-import { ref, onMounted, onBeforeUnmount, watch } from 'vue'
+import { ref, computed, nextTick, onMounted, onBeforeUnmount, watch } from 'vue'
 import * as echarts from 'echarts'
 import { ElMessage } from 'element-plus'
 import {
@@ -9,7 +9,17 @@ import {
   Loading,
   Upload
 } from '@element-plus/icons-vue'
-import { ingestJobs, getParseSummary, getParseStats, getCrawlSummary, getCrawlStats, getJobTypeDistribution } from '@/api/admin'
+import {
+  ingestJobs,
+  getParseSummary,
+  getParseStats,
+  getCrawlSummary,
+  getCrawlStats,
+  getJobTypeDistribution,
+  getApplicationFunnel,
+  getApplicationFunnelTrend,
+  getApplicationWeeklyDigest
+} from '@/api/admin'
 import { getFreshnessStats } from '@/api/job'
 
 const loading = ref(true)
@@ -21,6 +31,22 @@ const jobTypeRef = ref(null)
 let trendChart = null
 let jobTypeChart = null
 const chartDays = ref(7)
+
+// ---- T63：投递漏斗 / 趋势 / 周报 ----
+const funnelRef = ref(null)
+const funnelTrendRef = ref(null)
+let funnelChart = null
+let funnelTrendChart = null
+
+// 趋势窗口默认 14 天而不是后端默认的 7 天：本演示库的 10 条投递全部创建在上周
+// （2026-09-14 / 09-17），7 天窗口（09-19 ~ 09-25）落下来是全 0，大盘一打开是张空图。
+// 7 天仍然留在切换选项里，可以一键复现"窗口内确实没数据"这件事。
+const funnelDays = ref(14)
+const funnelGran = ref('day')
+
+const funnel = ref(null)
+const funnelTrend = ref(null)
+const digest = ref(null)
 
 // 采集概况
 const crawlerStats = ref({ today: 0, week: 0, successRate: 0, sources: 0 })
@@ -171,9 +197,181 @@ const loadTrendChart = async (days) => {
   initTrendChart(crawlData, parsedData, dateLabels)
 }
 
+/**
+ * 漏斗图 —— 这里用的是**横向条形图，不是 echarts 的 funnel 形状**。
+ *
+ * 为什么：statusFunnel 每一档的 count 是"当前停在这个状态的条数"（存量分布），
+ * 不是"经过逐级转化后剩下的条数"。实测 7 档是 1/2/2/1/1/2/1 —— 并不单调递减。
+ * 硬套 funnel 形状会画出一张忽宽忽窄的"漏斗"，视觉上暗示了根本不存在的逐级流失，
+ * 答辩被问"为什么漏斗第三档比第二档宽"时答不上来。横条图只承诺"这一档有多少条"。
+ *
+ * 想换成真·漏斗形状的话：把下面 series 的 type 改成 'funnel' 并加 sort:'none'，
+ * 但那只是换了画法，数据的存量语义没变，照样会被问。
+ */
+const initFunnelChart = (stages = []) => {
+  if (!funnelRef.value) return
+  if (funnelChart) funnelChart.dispose()
+  funnelChart = echarts.init(funnelRef.value)
+
+  // 反向：echarts 类目轴 data[0] 在最下面，翻过来才能让"待投递"在最上面
+  const list = [...stages].reverse()
+  const dwellText = (s) =>
+    s.avgHoursInStatus == null ? '该档 0 条，无停留时长' : `${s.avgHoursInStatus} 小时`
+
+  funnelChart.setOption({
+    tooltip: {
+      trigger: 'axis',
+      axisPointer: { type: 'shadow' },
+      backgroundColor: '#fff',
+      borderColor: '#e7e5e4',
+      textStyle: { color: '#57534e', fontSize: 13 },
+      formatter: (params) => {
+        const s = list[params[0].dataIndex]
+        return [
+          `<b>${s.label}</b>`,
+          `条数：${s.count}（占 ${s.percentage}%）`,
+          `平均停留：${dwellText(s)}`,
+          `其中已进入面试及以后：${s.interviewReachedCount}`,
+          s.terminal ? '终态：不会再流转' : `下一跳：${(s.nextStates || []).join(' / ') || '无'}`
+        ].join('<br/>')
+      }
+    },
+    // right 留 90：条形末端的「N 条 · x%」是画在坐标系外的，留窄了会被卡片裁掉（实测踩过）
+    grid: { top: 8, right: 90, bottom: 8, left: 8, containLabel: true },
+    xAxis: {
+      type: 'value',
+      minInterval: 1,
+      splitLine: { lineStyle: { color: '#f5f5f4' } },
+      axisLabel: { color: '#78716c', fontSize: 12 }
+    },
+    yAxis: {
+      type: 'category',
+      data: list.map(s => s.label),
+      axisLine: { lineStyle: { color: '#e7e5e4' } },
+      axisTick: { show: false },
+      axisLabel: { color: '#78716c', fontSize: 12 }
+    },
+    series: [
+      {
+        type: 'bar',
+        data: list.map(s => s.count),
+        barMaxWidth: 18,
+        itemStyle: { color: '#6366f1', borderRadius: [0, 4, 4, 0] },
+        label: {
+          show: true,
+          position: 'right',
+          color: '#57534e',
+          fontSize: 12,
+          formatter: (p) => `${list[p.dataIndex].count} 条 · ${list[p.dataIndex].percentage}%`
+        }
+      }
+    ]
+  })
+}
+
+/** 趋势图：4 条线，x 轴直接用后端给的 label（后端已处理"按周"时的区间标签）。 */
+const initFunnelTrendChart = (points = []) => {
+  if (!funnelTrendRef.value) return
+  if (funnelTrendChart) funnelTrendChart.dispose()
+  funnelTrendChart = echarts.init(funnelTrendRef.value)
+
+  const line = (name, key, color) => ({
+    name,
+    type: 'line',
+    data: points.map(p => p[key] ?? 0),
+    itemStyle: { color },
+    lineStyle: { width: 2 },
+    symbolSize: 5,
+    smooth: true
+  })
+
+  funnelTrendChart.setOption({
+    tooltip: {
+      trigger: 'axis',
+      backgroundColor: '#fff',
+      borderColor: '#e7e5e4',
+      textStyle: { color: '#57534e', fontSize: 13 }
+    },
+    legend: {
+      data: ['新增投递', '状态变化', '进面试', '被拒'],
+      bottom: 0,
+      textStyle: { color: '#78716c', fontSize: 12 }
+    },
+    // left 留 30：boundaryGap:false 时首个 x 轴标签是骑在原点上的，containLabel 管不到它，
+    // 不留白会把 "2026-09-12" 的头一个字裁掉（实测踩过）
+    grid: { top: 20, right: 20, bottom: 50, left: 30, containLabel: true },
+    xAxis: {
+      type: 'category',
+      data: points.map(p => p.label),
+      boundaryGap: false,
+      axisLine: { lineStyle: { color: '#e7e5e4' } },
+      axisLabel: { color: '#78716c', fontSize: 12 }
+    },
+    yAxis: {
+      type: 'value',
+      minInterval: 1,
+      splitLine: { lineStyle: { color: '#f5f5f4' } },
+      axisLabel: { color: '#78716c', fontSize: 12 }
+    },
+    series: [
+      line('新增投递', 'newApplications', '#3b82f6'),
+      line('状态变化', 'statusChanged', '#8b5cf6'),
+      line('进面试', 'interviewReached', '#10b981'),
+      line('被拒', 'rejected', '#ef4444')
+    ]
+  })
+}
+
+const loadFunnel = async () => {
+  try {
+    const r = await getApplicationFunnel()
+    funnel.value = (r?.code === 200 && r.data) ? r.data : null
+  } catch {
+    funnel.value = null
+  }
+  await nextTick()
+  initFunnelChart(funnel.value?.statusFunnel || [])
+}
+
+const loadFunnelTrend = async () => {
+  try {
+    const r = await getApplicationFunnelTrend({ days: funnelDays.value, granularity: funnelGran.value })
+    funnelTrend.value = (r?.code === 200 && r.data) ? r.data : null
+  } catch {
+    funnelTrend.value = null
+  }
+  await nextTick()
+  initFunnelTrendChart(funnelTrend.value?.points || [])
+}
+
+const loadDigest = async () => {
+  try {
+    const r = await getApplicationWeeklyDigest()
+    digest.value = (r?.code === 200 && r.data) ? r.data : null
+  } catch {
+    digest.value = null
+  }
+}
+
+/** 窗口内 4 个量全是 0 —— 如实提示，而不是让用户对着一张空图猜是不是接口挂了。 */
+const funnelTrendEmpty = computed(() => {
+  const t = funnelTrend.value
+  if (!t) return true
+  return !(t.totalNew || t.totalStatusChanged || t.totalInterviewReached || t.totalRejected)
+})
+
+/** delta 是【环比差值】，必须带符号；0 就显示 0，不写 +/-。 */
+const signed = (n) => (n > 0 ? `+${n}` : String(n ?? 0))
+/** passRate 的 delta 是百分点差，不是百分比差，单位要写"个百分点"。 */
+const signedPp = (n) => (n > 0 ? `+${n}` : String(n ?? 0))
+/** 差值的配色只做视觉区分，不带"红=坏/绿=好"的判断 —— 投递量下降未必是坏事。 */
+const dCls = (n) => (n > 0 ? 'delta--up' : n < 0 ? 'delta--down' : 'delta--flat')
+
 const handleResize = () => {
   trendChart?.resize()
   jobTypeChart?.resize()
+  funnelChart?.resize()
+  funnelTrendChart?.resize()
 }
 
 const handleImport = () => {
@@ -290,15 +488,26 @@ onMounted(async () => {
   } catch {
     initJobTypeChart([])
   }
+
+  // T63：投递漏斗 / 趋势 / 周报。
+  // 三个接口各自在 load 函数里 try 包住了，任一挂掉只让那一块显示"暂无数据"，
+  // 不会把整个大盘拖成白屏。三个并发，不串行等。
+  await Promise.all([loadFunnel(), loadFunnelTrend(), loadDigest()])
+
   window.addEventListener('resize', handleResize)
 })
 
 watch(chartDays, (val) => loadTrendChart(val))
 
+// 趋势窗口 / 粒度一变就重新拉。days 越界由后端压到上下限并在 paramNote 里说明，前端不拦。
+watch([funnelDays, funnelGran], () => loadFunnelTrend())
+
 onBeforeUnmount(() => {
   window.removeEventListener('resize', handleResize)
   trendChart?.dispose()
   jobTypeChart?.dispose()
+  funnelChart?.dispose()
+  funnelTrendChart?.dispose()
 })
 </script>
 
@@ -474,6 +683,258 @@ onBeforeUnmount(() => {
           <el-icon class="is-loading" :size="28" color="#d4d4d4"><Loading /></el-icon>
         </div>
         <div v-else ref="jobTypeRef" class="chart"></div>
+      </el-card>
+    </div>
+
+    <!-- ==========================================================
+         T63：投递漏斗 / 趋势 / 周报
+         三个接口后端（T60 / commit 594f39b）早已在跑，本单只做前端接入。
+         口径文案一律原样展示 —— 答辩被问"这数字怎么来的"时，屏幕上就是答案。
+         ========================================================== -->
+    <div class="dashboard__funnel">
+
+      <!-- ① 投递漏斗 -->
+      <el-card class="chart-card" shadow="never">
+        <template #header>
+          <div class="chart-card__header">
+            <span class="chart-card__title">投递漏斗 · 各状态存量</span>
+            <el-tag size="small" type="info">共 {{ funnel?.total ?? 0 }} 条</el-tag>
+          </div>
+        </template>
+        <div v-if="!funnel" class="chart-empty">
+          暂无数据：接口未返回数据，或当前身份无权访问 /api/admin/**。
+        </div>
+        <template v-else>
+          <div ref="funnelRef" class="chart chart--funnel"></div>
+
+          <p class="funnel-caveat">
+            图上每条是<b>当前停在该状态的条数（存量分布）</b>，<b>不是</b>逐级转化后剩下的量。
+            库里只存当前状态、没有状态流转历史，画不出真正的逐级漏斗，
+            所以这里用横条图而不是漏斗形状 —— 免得暗示一个并不存在的逐级流失。
+          </p>
+
+          <div class="funnel-sub">各来源渠道通过率</div>
+          <table class="mini-table">
+            <thead>
+              <tr>
+                <th>来源</th><th>总数</th><th>进面试</th><th>被拒</th><th>进行中</th><th>通过率</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="s in funnel.sourcePassRate || []" :key="s.source">
+                <td>{{ s.label }}</td>
+                <td>{{ s.total }}</td>
+                <td>{{ s.interviewReached }}</td>
+                <td>{{ s.rejected }}</td>
+                <td>{{ s.inProgress }}</td>
+                <td>{{ s.passRate }}%</td>
+              </tr>
+              <tr v-if="!(funnel.sourcePassRate || []).length">
+                <td colspan="6" class="mini-table__empty">暂无数据</td>
+              </tr>
+            </tbody>
+          </table>
+
+          <div class="def-note">
+            <div class="def-note__row">
+              <span class="def-note__k">通过口径</span>{{ funnel.passDefinition }}
+            </div>
+            <div class="def-note__row">
+              <span class="def-note__k">停留口径</span>{{ funnel.dwellDefinition }}
+            </div>
+            <div class="def-note__row">
+              <span class="def-note__k">原库对照</span>
+              <code>GROUP BY status</code> =
+              <span v-for="(v, k, i) in (funnel.rawGroupByStatus || {})" :key="k">{{ i ? '、' : '' }}{{ k }}:{{ v }}</span>
+              <span v-if="!Object.keys(funnel.rawGroupByStatus || {}).length">（空）</span>
+            </div>
+            <div
+              v-if="Object.keys(funnel.illegalStatusInDb || {}).length"
+              class="def-note__row def-note__row--warn"
+            >
+              <span class="def-note__k">非法状态</span>
+              库里出现了不属于 7 个合法状态的值：
+              <span v-for="(v, k, i) in funnel.illegalStatusInDb" :key="k">{{ i ? '、' : '' }}{{ k }}:{{ v }}</span>
+            </div>
+          </div>
+        </template>
+      </el-card>
+
+      <!-- ② 投递趋势 -->
+      <el-card class="chart-card" shadow="never">
+        <template #header>
+          <div class="chart-card__header">
+            <span class="chart-card__title">投递趋势</span>
+            <div class="chart-tabs">
+              <span
+                v-for="d in [7, 14, 30]"
+                :key="d"
+                :class="['chart-tab', { 'chart-tab--active': funnelDays === d }]"
+                @click="funnelDays = d"
+              >{{ d }}天</span>
+              <span class="chart-tab__sep"></span>
+              <span
+                v-for="g in [{ l: '按日', v: 'day' }, { l: '按周', v: 'week' }]"
+                :key="g.v"
+                :class="['chart-tab', { 'chart-tab--active': funnelGran === g.v }]"
+                @click="funnelGran = g.v"
+              >{{ g.l }}</span>
+            </div>
+          </div>
+        </template>
+        <div v-if="!funnelTrend" class="chart-empty">
+          暂无数据：接口未返回数据，或当前身份无权访问 /api/admin/**。
+        </div>
+        <template v-else>
+          <div class="funnel-range">
+            窗口 {{ funnelTrend.from }} ~ {{ funnelTrend.toExclusive }}（<b>含起不含止</b>）
+            · {{ funnelTrend.granularity === 'week' ? '按周' : '按日' }}
+            · 时区 {{ funnelTrend.timezone }}
+          </div>
+
+          <div class="stat-grid stat-grid--4">
+            <div class="stat-item">
+              <div class="stat-item__value" style="color:#3b82f6">{{ funnelTrend.totalNew }}</div>
+              <div class="stat-item__label">新增投递</div>
+            </div>
+            <div class="stat-item">
+              <div class="stat-item__value" style="color:#8b5cf6">{{ funnelTrend.totalStatusChanged }}</div>
+              <div class="stat-item__label">状态变化</div>
+            </div>
+            <div class="stat-item">
+              <div class="stat-item__value" style="color:#10b981">{{ funnelTrend.totalInterviewReached }}</div>
+              <div class="stat-item__label">进面试</div>
+            </div>
+            <div class="stat-item">
+              <div class="stat-item__value" style="color:#ef4444">{{ funnelTrend.totalRejected }}</div>
+              <div class="stat-item__label">被拒</div>
+            </div>
+          </div>
+
+          <div ref="funnelTrendRef" class="chart"></div>
+
+          <!-- 全 0 必须说出来：否则用户分不清"真没数据"和"接口挂了" -->
+          <div v-if="funnelTrendEmpty" class="funnel-warn">
+            本窗口内 4 个指标全部为 0（这是真实结果，不是接口故障）。
+            本演示库的投递都创建于更早的日期 —— 切到「30天」或「按周」即可看到数据。
+          </div>
+
+          <div class="def-note">
+            <div class="def-note__row">
+              <span class="def-note__k">统计口径</span>{{ funnelTrend.definition }}
+            </div>
+            <div v-if="funnelTrend.paramNote" class="def-note__row def-note__row--warn">
+              <span class="def-note__k">入参说明</span>{{ funnelTrend.paramNote }}
+            </div>
+          </div>
+        </template>
+      </el-card>
+
+      <!-- ③ 投递周报 -->
+      <el-card class="chart-card" shadow="never">
+        <template #header>
+          <div class="chart-card__header">
+            <span class="chart-card__title">投递周报 · 本周 vs 上周</span>
+            <el-tag size="small" type="info">{{ digest?.timezone || '时区未知' }}</el-tag>
+          </div>
+        </template>
+        <div v-if="!digest" class="chart-empty">
+          暂无数据：接口未返回数据，或当前身份无权访问 /api/admin/**。
+        </div>
+        <template v-else>
+          <table class="mini-table">
+            <thead>
+              <tr>
+                <th>指标</th>
+                <th>本周 {{ digest.thisWeek?.label }}</th>
+                <th>上周 {{ digest.lastWeek?.label }}</th>
+                <th>环比（本周 − 上周）</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>新增投递</td>
+                <td>{{ digest.thisWeek?.newApplications }}</td>
+                <td>{{ digest.lastWeek?.newApplications }}</td>
+                <td :class="dCls(digest.delta?.newApplications)">{{ signed(digest.delta?.newApplications) }}</td>
+              </tr>
+              <tr>
+                <td>状态变化</td>
+                <td>{{ digest.thisWeek?.statusChanged }}</td>
+                <td>{{ digest.lastWeek?.statusChanged }}</td>
+                <td :class="dCls(digest.delta?.statusChanged)">{{ signed(digest.delta?.statusChanged) }}</td>
+              </tr>
+              <tr>
+                <td>进面试</td>
+                <td>{{ digest.thisWeek?.interviewReached }}</td>
+                <td>{{ digest.lastWeek?.interviewReached }}</td>
+                <td :class="dCls(digest.delta?.interviewReached)">{{ signed(digest.delta?.interviewReached) }}</td>
+              </tr>
+              <tr>
+                <td>已 offer</td>
+                <td>{{ digest.thisWeek?.offer }}</td>
+                <td>{{ digest.lastWeek?.offer }}</td>
+                <td :class="dCls(digest.delta?.offer)">{{ signed(digest.delta?.offer) }}</td>
+              </tr>
+              <tr>
+                <td>被拒</td>
+                <td>{{ digest.thisWeek?.rejected }}</td>
+                <td>{{ digest.lastWeek?.rejected }}</td>
+                <td :class="dCls(digest.delta?.rejected)">{{ signed(digest.delta?.rejected) }}</td>
+              </tr>
+              <tr>
+                <td>转化率</td>
+                <td>{{ digest.thisWeek?.passRate }}%</td>
+                <td>{{ digest.lastWeek?.passRate }}%</td>
+                <td :class="dCls(digest.delta?.passRate)">
+                  {{ signedPp(digest.delta?.passRate) }} 个百分点
+                </td>
+              </tr>
+            </tbody>
+          </table>
+
+          <!-- 工单 §4.1：delta 是环比差值，不是绝对值 —— 这句必须写在页面上 -->
+          <p class="funnel-caveat">
+            ⚠️「环比」列是 <b>本周 − 上周 的差值</b>，<b>不是本周的绝对值</b>；
+            负值表示比上周少，属正常现象。转化率的环比单位是<b>百分点</b>，不是百分比。
+          </p>
+
+          <div class="funnel-sub">各状态两周对照</div>
+          <table class="mini-table">
+            <thead>
+              <tr><th>状态</th><th>本周</th><th>上周</th><th>环比</th></tr>
+            </thead>
+            <tbody>
+              <tr v-for="s in digest.statusBreakdown || []" :key="s.status">
+                <td>{{ s.label }}</td>
+                <td>{{ s.thisWeek }}</td>
+                <td>{{ s.lastWeek }}</td>
+                <td :class="dCls(s.delta)">{{ signed(s.delta) }}</td>
+              </tr>
+              <tr v-if="!(digest.statusBreakdown || []).length">
+                <td colspan="4" class="mini-table__empty">暂无数据</td>
+              </tr>
+            </tbody>
+          </table>
+
+          <div class="def-note">
+            <div class="def-note__row">
+              <span class="def-note__k">周的定义</span>{{ digest.weekDefinition }}
+            </div>
+            <div class="def-note__row">
+              <span class="def-note__k">新增投递</span>{{ digest.newApplicationDefinition }}
+            </div>
+            <div class="def-note__row">
+              <span class="def-note__k">进面试</span>{{ digest.interviewReachedDefinition }}
+            </div>
+            <div class="def-note__row">
+              <span class="def-note__k">转化率</span>{{ digest.conversionDefinition }}
+            </div>
+            <div class="def-note__row def-note__row--warn">
+              <span class="def-note__k">归因限制</span>{{ digest.attributionNote }}
+            </div>
+          </div>
+        </template>
       </el-card>
     </div>
 
@@ -722,6 +1183,143 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   justify-content: center;
+}
+
+/* ---- T63：投递漏斗 / 趋势 / 周报 ---- */
+.dashboard__funnel {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  margin-top: 24px;
+}
+
+/* 漏斗 7 档竖着排，比默认的 240px 高一点才放得下 */
+.chart--funnel {
+  height: 260px;
+}
+
+.chart-empty {
+  padding: 40px 0;
+  text-align: center;
+  font-size: 13px;
+  color: #a8a29e;
+}
+
+.funnel-sub {
+  font-size: 13px;
+  font-weight: 600;
+  color: #44403c;
+  margin: 16px 0 8px;
+}
+
+.funnel-range {
+  font-size: 12px;
+  color: #78716c;
+  margin-bottom: 12px;
+}
+
+/* 全 0 不能静默：用橙色条明确说"不是故障" */
+.funnel-warn {
+  margin-top: 10px;
+  padding: 8px 12px;
+  border-radius: 6px;
+  background: rgba(245, 158, 11, 0.08);
+  color: #b45309;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.funnel-caveat {
+  margin: 10px 0 0;
+  padding: 8px 12px;
+  border-radius: 6px;
+  background: #fafaf9;
+  border: 1px solid #f5f5f4;
+  font-size: 12px;
+  line-height: 1.7;
+  color: #78716c;
+}
+
+.stat-grid--4 {
+  grid-template-columns: repeat(4, 1fr);
+}
+
+.mini-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.mini-table th,
+.mini-table td {
+  padding: 7px 10px;
+  text-align: right;
+  border-bottom: 1px solid #f5f5f4;
+  color: #57534e;
+}
+
+.mini-table th {
+  color: #a8a29e;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.mini-table th:first-child,
+.mini-table td:first-child {
+  text-align: left;
+}
+
+.mini-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.mini-table__empty {
+  text-align: center !important;
+  color: #a8a29e;
+}
+
+/* 环比差值：只做视觉区分，不隐含好坏判断 */
+.delta--up { color: #2563eb; font-weight: 600; }
+.delta--down { color: #d97706; font-weight: 600; }
+.delta--flat { color: #a8a29e; }
+
+/* 口径文案块：后端特意把定义写进响应体，前端不许吞掉 */
+.def-note {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid #f5f5f4;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.def-note__row {
+  font-size: 12px;
+  line-height: 1.7;
+  color: #78716c;
+}
+
+.def-note__row--warn {
+  color: #b45309;
+}
+
+.def-note__k {
+  display: inline-block;
+  min-width: 60px;
+  margin-right: 8px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: #f5f5f4;
+  color: #57534e;
+  font-weight: 600;
+  text-align: center;
+}
+
+.chart-tab__sep {
+  width: 1px;
+  align-self: stretch;
+  margin: 2px 4px;
+  background: #e7e5e4;
 }
 
 .dashboard__alerts {

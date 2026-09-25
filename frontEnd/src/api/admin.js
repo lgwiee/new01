@@ -30,3 +30,14 @@ export const getParseStats = (days = 7) => request.get('/resume/parse-stats', { 
 // 采集统计（岗位）
 export const getCrawlSummary = () => request.get('/job/crawl-summary')
 export const getCrawlStats = (days = 7) => request.get('/job/crawl-stats', { params: { days } })
+
+// 投递漏斗（T60 后端已交付 / T63 接上前端）
+// 三个端点都在 /api/admin/** 下，继承 AdminOnlyAuthFilter，只有管理员拿得到数据。
+export const getApplicationFunnel = () => request.get('/admin/application-funnel')
+
+// days / granularity 都是可选 @RequestParam，不传就用后端默认（days=7, granularity=day）。
+// 后端对越界入参的处理是"压到上下限 + 在 paramNote 里说明"，不会报错，所以这里原样透传。
+export const getApplicationFunnelTrend = (params) =>
+  request.get('/admin/application-funnel/trend', { params })
+
+export const getApplicationWeeklyDigest = () => request.get('/admin/application-funnel/weekly-digest')
