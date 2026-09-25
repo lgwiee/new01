@@ -9,8 +9,8 @@ import java.util.List;
 /**
  * 投递流水线健康检查报告（{@code GET /api/application/health}）。
  *
- * <p>三类问题各自独立成段，<b>每段都带让人能直接去修的信息</b>
- * （哪几条 id、哪个岗位、卡了多少天），而不是只回一个布尔值：
+ * <p>四类问题各自独立成段，<b>每段都带让人能直接去修的信息</b>
+ * （哪几条 id、哪个岗位、卡了多少天或时间线早了多少天），而不是只回一个布尔值：
  * 报告的价值在于"看完就知道该动哪一条"。
  */
 @Data
@@ -24,7 +24,7 @@ public class ApplicationHealthReport {
 
     private int total;
 
-    /** 整体是否健康（三类问题都为 0 才是 true）。 */
+    /** 整体是否健康（四类问题都为 0 才是 true）。 */
     private boolean healthy;
 
     // ---- 1. 同岗位重复投递 ----
@@ -47,6 +47,17 @@ public class ApplicationHealthReport {
     private int staleCount;
 
     private List<StaleRow> stale = new ArrayList<>();
+
+    // ---- 4. 时间线倒置 ----
+    /** status_changed_at 早于 created_at 的行数。 */
+    private int changedBeforeCreatedCount;
+
+    private List<TimestampOrderRow> changedBeforeCreated = new ArrayList<>();
+
+    /** applied_at 非空且早于 created_at 的行数。 */
+    private int appliedBeforeCreatedCount;
+
+    private List<TimestampOrderRow> appliedBeforeCreated = new ArrayList<>();
 
     /** 一句话结论，直接给页面当提示用。 */
     private String summary;
@@ -82,5 +93,21 @@ public class ApplicationHealthReport {
         private String statusLabel;
         private LocalDateTime statusChangedAt;
         private long daysSinceUpdate;
+    }
+
+    /** 时间线倒置的一行；issueType 明确区分状态变更与实际投递两种问题。 */
+    @Data
+    public static class TimestampOrderRow {
+        private String issueType;
+        private String issueLabel;
+        private Long applicationId;
+        private Long jobId;
+        private String jobTitle;
+        private String status;
+        private String statusLabel;
+        private LocalDateTime createdAt;
+        private LocalDateTime appliedAt;
+        private LocalDateTime statusChangedAt;
+        private long daysBeforeCreated;
     }
 }

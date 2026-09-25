@@ -20,9 +20,10 @@ T32 演示数据种子脚本（幂等，可反复执行）
     见 frontEnd/src/utils/matchScore.js 的 parseScoreDetail —— 前端只认这些键。
 
 运行：
-    python t32_demo_seed.py            # 真正写入
-    python t32_demo_seed.py --plan     # 只算不写，打印全库档位分布
-    python t32_demo_seed.py --check    # 只打印三表当前行数
+    python t32_demo_seed.py              # 真正写入
+    python t32_demo_seed.py --plan       # 只算不写，打印全库档位分布
+    python t32_demo_seed.py --check      # 只打印三表当前行数
+    python t32_demo_seed.py --dry-run    # 只打印完整 SQL，并在内存中自检时间线
 """
 
 import argparse
@@ -75,20 +76,20 @@ EDU_SCORE = {"学历不限": 10, "初中及以下": 10, "中专/中技": 10, "�
 # ============================== mysql 调用 ==============================
 
 def _mysql(args, sql=None):
-    """调用 mysql.exe。sql 为 None 时用 -e 传参（args 里自带）。"""
-    base = [MYSQL, "-h" + HOST, "-P" + PORT, "-u" + USER, "-p" + PWD,
-            "--default-character-set=utf8mb4"]
+    """调用 mysql.exe；统一使用长参数，避免短参数被外层 shell 改写。"""
+    base = [MYSQL, "--host=" + HOST, "--port=" + PORT, "--user=" + USER,
+            "--password=" + PWD, "--default-character-set=utf8mb4"]
     if sql is not None:
         # 写操作：整段 SQL 走 stdin，避免命令行长度与编码问题
         return subprocess.run(base + [DB], input=sql.encode("utf-8"),
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    return subprocess.run(base + ["-N", "-B"] + args,
+    return subprocess.run(base + ["--skip-column-names", "--batch"] + args,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
 
 def query(sql):
-    """-N -B 模式：无表头、制表符分隔。返回 list[list[str]]。"""
-    r = _mysql([DB, "-e", sql])
+    """无表头、制表符分隔。返回 list[list[str]]。"""
+    r = _mysql([DB, "--execute", sql])
     if r.returncode != 0:
         raise RuntimeError("SQL 执行失败：\n" + r.stderr.decode("utf-8", "replace"))
     out = r.stdout.decode("utf-8", "replace")
@@ -380,12 +381,66 @@ def pick_jobs(scored, fixed_ids):
     return chosen[:TARGET_MATCH_ROWS]
 
 
+def application_timeline(status, day_off):
+    """为一条演示投递生成单调不减的 SQL 时间线与可机械校验的顺序值。"""
+    days_ago = abs(day_off)
+    created_at = "DATE_SUB(NOW(), INTERVAL %d DAY)" % days_ago
+    if status == "PENDING":
+        # 待投递还没有 applied_at；初始状态与记录创建发生在同一时刻。
+        applied_at = "NULL"
+        applied_order = None
+        status_changed_at = created_at
+        changed_order = 0
+    else:
+        applied_at = "DATE_ADD(%s, INTERVAL 1 HOUR)" % created_at
+        applied_order = 1
+        status_changed_at = "DATE_ADD(%s, INTERVAL 2 HOUR)" % created_at
+        changed_order = 2
+    return {
+        "created_at": created_at,
+        "applied_at": applied_at,
+        "status_changed_at": status_changed_at,
+        "updated_at": status_changed_at,
+        "created_order": 0,
+        "applied_order": applied_order,
+        "changed_order": changed_order,
+    }
+
+
+def planned_timeline_violations(seed_rows):
+    """检查 dry-run 计划；两个口径分开计数，任一非 0 都必须阻止执行。"""
+    changed_before_created = sum(
+        1 for row in seed_rows if row["timeline"]["changed_order"] < row["timeline"]["created_order"])
+    applied_before_created = sum(
+        1 for row in seed_rows
+        if row["timeline"]["applied_order"] is not None
+        and row["timeline"]["applied_order"] < row["timeline"]["created_order"])
+    return changed_before_created, applied_before_created
+
+
+def persisted_timeline_violations(seed_rows):
+    """只检查本轮种子脚本负责的 application 键，不把历史脏行混进本轮结论。"""
+    if not seed_rows:
+        return 0, 0
+    scope = " OR ".join(
+        "(job_id=%d AND status=%s)" % (row["job_id"], esc(row["status"]))
+        for row in seed_rows)
+    where = "user_id=%d AND (%s)" % (DEMO_USER_ID, scope)
+    changed = int(q1(
+        "SELECT COUNT(*) FROM application WHERE %s AND status_changed_at < created_at" % where))
+    applied = int(q1(
+        "SELECT COUNT(*) FROM application WHERE %s AND applied_at IS NOT NULL AND applied_at < created_at" % where))
+    return changed, applied
+
+
 # ============================== 主流程 ==============================
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--plan", action="store_true", help="只算不写，打印全库档位分布")
-    ap.add_argument("--check", action="store_true", help="只打印三表行数")
+    modes = ap.add_mutually_exclusive_group()
+    modes.add_argument("--plan", action="store_true", help="只算不写，打印全库档位分布")
+    modes.add_argument("--check", action="store_true", help="只打印三表行数")
+    modes.add_argument("--dry-run", action="store_true", help="只打印完整 SQL，并在内存中自检时间线")
     args = ap.parse_args()
 
     if not os.path.exists(MYSQL):
@@ -467,7 +522,6 @@ def main():
             "score_detail=VALUES(score_detail),is_favorite=VALUES(is_favorite),"
             "is_ignored=VALUES(is_ignored),updated_at=NOW();"
             % (DEMO_USER_ID, DEMO_RESUME_ID, jid, v["total"], jlit(detail), fav, ign))
-    sql.append("COMMIT;")
 
     # ---------- 2. interview_story ----------
     exist_titles = {r[0] for r in query(
@@ -527,22 +581,52 @@ def main():
             ("VIEWED", "RECOMMEND", -4, "HR 已查看简历，还没给结论"),
             ("PENDING", "MANUAL", -2, "档位偏低，先放进待投递观察"),
             ("IGNORED", "MANUAL", -1, "技能与城市都不太匹配，不跟进了")]
+    seed_app_rows = []
     for jid, (status, source, day_off, note) in zip(new_jobs, plan):
         if (jid, status) in exist_apps:
             continue
-        applied = "NULL" if status == "PENDING" else "DATE_SUB(NOW(), INTERVAL %d DAY)" % abs(day_off)
+        timeline = application_timeline(status, day_off)
+        seed_app_rows.append({"job_id": jid, "status": status, "timeline": timeline})
         sql.append(
             "INSERT INTO application (user_id,job_id,match_id,status,source,applied_at,"
             "status_changed_at,note,created_at,updated_at) VALUES (%d,%d,"
             "(SELECT id FROM match_record WHERE user_id=%d AND job_id=%d LIMIT 1),"
-            "%s,%s,%s,DATE_SUB(NOW(), INTERVAL %d DAY),%s,NOW(),NOW());"
+            "%s,%s,%s,%s,%s,%s,%s);"
             % (DEMO_USER_ID, jid, DEMO_USER_ID, jid, esc(status), esc(source),
-               applied, abs(day_off), esc(note)))
+               timeline["applied_at"], timeline["status_changed_at"], esc(note),
+               timeline["created_at"], timeline["updated_at"]))
+
+    planned_changed, planned_applied = planned_timeline_violations(seed_app_rows)
+    if planned_changed or planned_applied:
+        print("\n时间线自检失败（执行前）：status_changed_at < created_at 为 %d 行，"
+              "applied_at < created_at 为 %d 行" % (planned_changed, planned_applied))
+        return 1
+
+    # COMMIT 必须在三类种子数据与执行前自检之后，不能像旧版那样夹在 match_record 后面。
+    sql.append("COMMIT;")
+
+    if args.dry_run:
+        print("\n== --dry-run：以下 SQL 仅打印，不会发送给数据库 ==")
+        print("\n".join(sql))
+        print("\n== 时间线自检（dry-run 计划） ==")
+        print("  status_changed_at < created_at : %d 行" % planned_changed)
+        print("  applied_at < created_at        : %d 行" % planned_applied)
+        print("  结果：PASS（未写入任何数据）")
+        return 0
 
     ok, msg = execute("\n".join(sql))
     if not ok:
         print("\n写入失败：\n" + msg)
         return 1
+
+    persisted_changed, persisted_applied = persisted_timeline_violations(seed_app_rows)
+    print("\n== 时间线自检（写入后，仅本脚本负责的 application 键） ==")
+    print("  status_changed_at < created_at : %d 行" % persisted_changed)
+    print("  applied_at < created_at        : %d 行" % persisted_applied)
+    if persisted_changed or persisted_applied:
+        print("  结果：FAIL；检测到时间线倒置，脚本以非 0 退出码结束")
+        return 1
+    print("  结果：PASS")
 
     after = counts()
     print("\n== 执行后行数 ==")

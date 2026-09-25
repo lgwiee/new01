@@ -105,10 +105,10 @@ public class ApplicationController {
     }
 
     /**
-     * 流水线健康检查：同岗位重复投递 / 状态非法值 / 超 14 天无更新。
+     * 流水线健康检查：同岗位重复投递 / 状态非法值 / 超 14 天无更新 / 时间线倒置。
      *
      * <p>只扫当前登录用户自己的数据 —— 这是一个"体检我的流水线"的接口，
-     * 不该顺带把别人卡了多久也报出来。
+     * 不该顺带把别人的数据问题也报出来。
      */
     @GetMapping("/health")
     public Result<ApplicationHealthReport> health(

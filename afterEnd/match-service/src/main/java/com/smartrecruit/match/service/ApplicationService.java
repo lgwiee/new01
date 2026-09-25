@@ -27,6 +27,6 @@ public interface ApplicationService {
     /** 删除一条投递（只允许删自己的）。 */
     void delete(Long userId, Long applicationId);
 
-    /** 流水线健康检查：同岗位重复、状态非法值、长时间无更新。 */
+    /** 流水线健康检查：同岗位重复、状态非法值、长时间无更新、时间线倒置。 */
     ApplicationHealthReport health(Long userId);
 }

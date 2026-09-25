@@ -74,6 +74,8 @@ const sourceLabelOf = (code) => {
   return hit ? hit.label : code
 }
 
+const formatTime = (value) => value ? String(value).replace('T', ' ').slice(0, 19) : '—'
+
 function flash (msg) {
   successMsg.value = msg
   setTimeout(() => { successMsg.value = '' }, 2500)
@@ -235,7 +237,7 @@ onMounted(async () => {
         <div>
           <h2>流水线体检</h2>
           <p class="hint">
-            查三件事：同岗位重复投递、状态非法值、超过 {{ options.staleThresholdDays || 14 }} 天没有任何更新。
+            查四件事：同岗位重复投递、状态非法值、超过 {{ options.staleThresholdDays || 14 }} 天没有任何更新、变更时间早于创建时间（并核对投递时间）。
           </p>
         </div>
         <el-button :loading="healthLoading" @click="loadHealth">开始体检</el-button>
@@ -276,6 +278,28 @@ onMounted(async () => {
               <li v-for="s in health.stale" :key="s.applicationId">
                 投递 {{ s.applicationId }}「{{ s.jobTitle || '未知岗位' }}」停在
                 {{ s.statusLabel }} 已 {{ s.daysSinceUpdate }} 天
+              </li>
+            </ul>
+          </div>
+
+          <div class="health-card">
+            <span class="k">时间线倒置</span>
+            <span
+              class="v"
+              :class="{ bad: (health.changedBeforeCreatedCount || 0) > 0 || (health.appliedBeforeCreatedCount || 0) > 0 }"
+            >
+              {{ health.changedBeforeCreatedCount || 0 }} 条变更倒置 / {{ health.appliedBeforeCreatedCount || 0 }} 条投递倒置
+            </span>
+            <ul v-if="health.changedBeforeCreated?.length" class="health-list">
+              <li v-for="row in health.changedBeforeCreated" :key="`changed-${row.applicationId}`">
+                投递 {{ row.applicationId }}「{{ row.jobTitle || '未知岗位' }}」：{{ row.issueLabel }}
+                {{ row.daysBeforeCreated }} 天（创建 {{ formatTime(row.createdAt) }}，变更 {{ formatTime(row.statusChangedAt) }}）
+              </li>
+            </ul>
+            <ul v-if="health.appliedBeforeCreated?.length" class="health-list">
+              <li v-for="row in health.appliedBeforeCreated" :key="`applied-${row.applicationId}`">
+                投递 {{ row.applicationId }}「{{ row.jobTitle || '未知岗位' }}」：{{ row.issueLabel }}
+                {{ row.daysBeforeCreated }} 天（创建 {{ formatTime(row.createdAt) }}，投递 {{ formatTime(row.appliedAt) }}）
               </li>
             </ul>
           </div>

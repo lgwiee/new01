@@ -270,14 +270,55 @@ public class ApplicationServiceImpl implements ApplicationService {
         }
         report.setStaleCount(report.getStale().size());
 
+        // ---------- 4. 时间线倒置 ----------
+        // 两个字段分别统计、分别列明细，避免把“状态变更倒置”和“实际投递倒置”混成一个数。
+        for (Application row : rows) {
+            if (row.getCreatedAt() == null) {
+                continue;
+            }
+            if (row.getStatusChangedAt() != null && row.getStatusChangedAt().isBefore(row.getCreatedAt())) {
+                report.getChangedBeforeCreated().add(timestampOrderRow(
+                        row, titleByJob, "STATUS_CHANGED_BEFORE_CREATED", "状态变更时间早于创建时间",
+                        row.getStatusChangedAt()));
+            }
+            if (row.getAppliedAt() != null && row.getAppliedAt().isBefore(row.getCreatedAt())) {
+                report.getAppliedBeforeCreated().add(timestampOrderRow(
+                        row, titleByJob, "APPLIED_BEFORE_CREATED", "实际投递时间早于创建时间",
+                        row.getAppliedAt()));
+            }
+        }
+        report.setChangedBeforeCreatedCount(report.getChangedBeforeCreated().size());
+        report.setAppliedBeforeCreatedCount(report.getAppliedBeforeCreated().size());
+
         report.setHealthy(report.getDuplicateCount() == 0
                 && report.getIllegalStatusCount() == 0
-                && report.getStaleCount() == 0);
+                && report.getStaleCount() == 0
+                && report.getChangedBeforeCreatedCount() == 0
+                && report.getAppliedBeforeCreatedCount() == 0);
         report.setSummary(buildSummary(report));
         return report;
     }
 
     // ============================ 内部工具 ============================
+
+    private ApplicationHealthReport.TimestampOrderRow timestampOrderRow(
+            Application row, Map<Long, String> titleByJob, String issueType, String issueLabel,
+            LocalDateTime earlierAt) {
+        ApplicationStatus status = ApplicationStatus.of(row.getStatus());
+        ApplicationHealthReport.TimestampOrderRow detail = new ApplicationHealthReport.TimestampOrderRow();
+        detail.setIssueType(issueType);
+        detail.setIssueLabel(issueLabel);
+        detail.setApplicationId(row.getId());
+        detail.setJobId(row.getJobId());
+        detail.setJobTitle(titleByJob.computeIfAbsent(row.getJobId(), this::jobTitleOf));
+        detail.setStatus(row.getStatus());
+        detail.setStatusLabel(status == null ? "未知状态（" + row.getStatus() + "）" : status.getLabel());
+        detail.setCreatedAt(row.getCreatedAt());
+        detail.setAppliedAt(row.getAppliedAt());
+        detail.setStatusChangedAt(row.getStatusChangedAt());
+        detail.setDaysBeforeCreated(Math.max(0, ChronoUnit.DAYS.between(earlierAt, row.getCreatedAt())));
+        return detail;
+    }
 
     /** 岗位标题（健康检查报告里要显示"是哪一条卡住了"）。拿不到就给空串，不让报告整体失败。 */
     private String jobTitleOf(Long jobId) {
@@ -288,7 +329,7 @@ public class ApplicationServiceImpl implements ApplicationService {
     private static String buildSummary(ApplicationHealthReport report) {
         if (report.isHealthy()) {
             return "流水线健康：共 " + report.getTotal() + " 条投递，无重复、无非法状态、无超 "
-                    + report.getStaleThresholdDays() + " 天未更新的记录。";
+                    + report.getStaleThresholdDays() + " 天未更新的记录，时间线顺序正常。";
         }
         List<String> problems = new ArrayList<>();
         if (report.getDuplicateCount() > 0) {
@@ -299,6 +340,12 @@ public class ApplicationServiceImpl implements ApplicationService {
         }
         if (report.getStaleCount() > 0) {
             problems.add("超 " + report.getStaleThresholdDays() + " 天无更新 " + report.getStaleCount() + " 条");
+        }
+        if (report.getChangedBeforeCreatedCount() > 0) {
+            problems.add("状态变更时间早于创建时间 " + report.getChangedBeforeCreatedCount() + " 条");
+        }
+        if (report.getAppliedBeforeCreatedCount() > 0) {
+            problems.add("实际投递时间早于创建时间 " + report.getAppliedBeforeCreatedCount() + " 条");
         }
         return "共 " + report.getTotal() + " 条投递，发现问题：" + String.join("；", problems) + "。";
     }
