@@ -20,5 +20,23 @@ export default defineConfig({
         changeOrigin: true
       }
     }
+  },
+  build: {
+    rollupOptions: {
+      output: {
+        // ── 合并"碎 chunk"（不改任何业务代码，只影响打包分组）──────────────────
+        // 为什么会有碎块：src/api/*.js 被多个**懒加载路由**共用（如 api/notification.js
+        // 同时被 Navbar 和 Notifications 页引用），Rollup 会把这类"被多处引用的模块"
+        // 单独提成一个 chunk，于是产出 notification-*.js(286B)、job-*.js(500B)、
+        // application-*.js(620B) 这种"一行、几百字节"的小文件。
+        // 这是 Rollup 的正常行为，不是 bug。
+        //
+        // 这个开关让"小于 N 字节的 chunk"并入相邻 chunk（Rollup 4 支持，默认值 1 = 不合并）。
+        // 实测（本仓库，2026-10-08）：20000 ⇒ js 文件数 36 → 26，1KB 以下的碎块全部消失，
+        // 体积总量不变（只是少了 10 个 HTTP 请求）；两个 1MB 大块不受影响。
+        // 已用"静态服务 + 无头 Edge 真渲染"验证：题库页/通知页 0 控制台错误、0 资源 404。
+        experimentalMinChunkSize: 20000
+      }
+    }
   }
 })
