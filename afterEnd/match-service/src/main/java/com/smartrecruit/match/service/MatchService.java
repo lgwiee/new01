@@ -15,7 +15,18 @@ import java.util.List;
 
 public interface MatchService {
 
-    MatchResponse calculateMatch(MatchRequest request);
+    /**
+     * 单次匹配计算（不落库）。
+     *
+     * <p><b>T67：简历由调用方取好并判过可见性再传进来</b> —— 与
+     * {@link #getRecommendDetail}、{@link #explain} 完全同一契约。改前本方法自己
+     * {@code getResume(resumeId)}，而那个方法把下游业务码丢掉了，于是
+     * 「未登录 / 非本人 / 简历不存在」全被压成 {@code code 500 简历不存在}；
+     * 现在"读简历 + 判四态"这一步上移到 {@code MatchController}（只有它看得到下游 code）。
+     *
+     * @param resume 已判定可见的简历（非 null）
+     */
+    MatchResponse calculateMatch(MatchRequest request, ResumeDTO resume);
 
     MatchResponse saveOrUpdateMatch(MatchRequest request);
 
@@ -23,8 +34,13 @@ public interface MatchService {
      * 批量推荐：用一份简历对全部在招岗位逐条打分，按分数倒序返回。
      *
      * <p>只算不存——需要落库时前端会另调 {@code /api/match/save}。
+     *
+     * <p><b>T67：与 {@link #calculateMatch} 同一处理</b> —— 简历由调用方判过可见性
+     * 再传进来，本方法不再自己读简历（同根因，与 T62 修的两个端点收敛到同一条通道）。
+     *
+     * @param resume 已判定可见的简历（非 null）
      */
-    List<RecommendItem> recommend(RecommendRequest request);
+    List<RecommendItem> recommend(RecommendRequest request, ResumeDTO resume);
 
     /**
      * 读一份简历，并把「下游怎么答的」<b>原样</b>交回调用方（T62）。
@@ -34,9 +50,10 @@ public interface MatchService {
      * 压成 null 就再也分不开了 —— 那正是 T62 的根因
      * （见 {@code MatchController#resumeDenial} 的说明与下游实测合同表）。
      *
-     * <p>只有"必须登录"的两个端点用它。{@code /calculate} 与 {@code /recommend}
-     * 仍走旧的 {@code getResume()}（吞掉 code、失败即 null ⇒ 上层一律 500），
-     * <b>本单未改它们</b>，属已知的同根因遗留项。
+     * <p><b>T67 起：本类全部四个"要读简历"的端点都统一走它</b>
+     * （{@code /calculate}、{@code /recommend}、{@code /explain}、
+     * {@code GET /recommend/{resumeId}/{jobId}}）—— 类里不再有第二份"吞掉 code"的实现。
+     * {@code /save} 也改成经由它读取，但保持原先"读不到即 500"的对外语义（不在三态矩阵内）。
      *
      * @return 下游的原始应答；{@code null} 表示<b>调用没打通</b>
      *         （超时 / 服务不可用 / 响应体解析失败）—— 那是基础设施故障，不是业务拒绝

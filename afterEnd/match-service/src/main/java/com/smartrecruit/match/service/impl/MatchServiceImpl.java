@@ -66,12 +66,22 @@ public class MatchServiceImpl implements MatchService {
     /** T46：AI 不出文案时的规则内核。它不联网、不消耗额度、不会失败。 */
     private final RuleAdviceGenerator ruleAdviceGenerator;
 
+    /**
+     * 单次匹配计算（不落库）。
+     *
+     * <p><b>T67</b>：改前这里是 {@code getResume(request.getResumeId())} 自己读简历，
+     * 那个方法把下游业务码丢掉了 ⇒ 「未登录 / 非本人 / 不存在」一律 500。
+     * 现在简历由 {@code MatchController} 取好、判过可见性（401/403/404）再传进来，
+     * 与 {@link #getRecommendDetail}、{@link #explain} 完全同构。
+     *
+     * @param resume 已判定可见的简历（非 null）
+     */
     @Override
-    public MatchResponse calculateMatch(MatchRequest request) {
-        // 获取简历信息
-        ResumeDTO resume = getResume(request.getResumeId());
+    public MatchResponse calculateMatch(MatchRequest request, ResumeDTO resume) {
+        // 契约防御：调用方必须先过 MatchController#resumeDenial。
+        // 真走到这里说明有人绕过了那道闸门，宁可明确报错，也不要拿 null 去打分。
         if (resume == null) {
-            throw new RuntimeException(ResultCode.RESUME_NOT_FOUND.getMessage());
+            throw new IllegalArgumentException("简历不能为空");
         }
 
         // 获取职位信息
@@ -95,13 +105,19 @@ public class MatchServiceImpl implements MatchService {
 
     @Override
     public MatchResponse saveOrUpdateMatch(MatchRequest request) {
+        // T67：读简历的通道收敛到 loadResume 一处（本类不再有第二份"吞 code"的实现）。
+        // 但本方法只被 /save 调用，而 /save 不在本单的三态矩阵里 —— 所以这里用
+        // requireResume 保持它改动前"读不到简历 ⇒ code 500 简历不存在"的对外语义，
+        // 不借《修 bug》之名顺手改掉一个未被点名的端点契约。
+        ResumeDTO resume = requireResume(request.getResumeId());
+
         // 检查是否已存在匹配记录
         MatchRecord existRecord = matchRecordMapper.selectByUserAndJob(
                 request.getUserId(), request.getJobId());
 
         if (existRecord != null) {
             // 更新
-            MatchResponse calcResult = calculateMatch(request);
+            MatchResponse calcResult = calculateMatch(request, resume);
             existRecord.setMatchScore(calcResult.getMatchScore());
             existRecord.setScoreDetail(calcResult.getScoreDetail());
             matchRecordMapper.updateById(existRecord);
@@ -109,7 +125,7 @@ public class MatchServiceImpl implements MatchService {
         }
 
         // 新建
-        MatchResponse calcResult = calculateMatch(request);
+        MatchResponse calcResult = calculateMatch(request, resume);
         MatchRecord record = new MatchRecord();
         record.setUserId(request.getUserId());
         record.setResumeId(request.getResumeId());
@@ -123,15 +139,23 @@ public class MatchServiceImpl implements MatchService {
         return convertToResponse(record);
     }
 
+    /**
+     * 批量推荐。
+     *
+     * <p><b>T67</b>：与 {@link #calculateMatch(MatchRequest, ResumeDTO)} 同一处理 ——
+     * 简历由 {@code MatchController} 判过可见性再传进来，本方法不再自己读。
+     * 改前那句 {@code getResume(request.getResumeId())} 同样是"吞掉 code"的通道，
+     * 会让非本人拿到 code 500 而不是 403。
+     *
+     * @param resume 已判定可见的简历（非 null）
+     */
     @Override
-    public List<RecommendItem> recommend(RecommendRequest request) {
-        if (request == null || request.getResumeId() == null) {
-            throw new IllegalArgumentException("resumeId 不能为空");
+    public List<RecommendItem> recommend(RecommendRequest request, ResumeDTO resume) {
+        if (request == null) {
+            throw new IllegalArgumentException("请求不能为空");
         }
-
-        ResumeDTO resume = getResume(request.getResumeId());
         if (resume == null) {
-            throw new RuntimeException(ResultCode.RESUME_NOT_FOUND.getMessage());
+            throw new IllegalArgumentException("简历不能为空");
         }
 
         List<JobDetailDTO> jobs = listOnSaleJobs();
@@ -242,9 +266,9 @@ public class MatchServiceImpl implements MatchService {
      * </pre>
      *
      * <p>那段注释写的是"未登录时应该拿到一条温和的降级提示，而不是一个 401"，
-     * 但<b>它从来没被执行过</b>：上面 {@code getResume(request.getResumeId())} 在
-     * 未登录（下游 401 → data 为 null）时就已经先抛了 {@code RESUME_NOT_FOUND}，
-     * 而有 token 时 {@code userId != null} 又进不去这个分支
+     * 但<b>它从来没被执行过</b>：改前的 {@code getResume(request.getResumeId())}
+     * （那个吞 code 的方法 T67 已删除）在未登录（下游 401 → data 为 null）时就已经先抛了
+     * {@code RESUME_NOT_FOUND}，而有 token 时 {@code userId != null} 又进不去这个分支
      * ⇒ <b>无 token / 有 token 两条路都到不了它，是死代码</b>。
      *
      * <p><b>必须保留的降级只有一种</b>：AI 不可用（没 Key / 额度用完 / 通道挂了）时，
@@ -383,7 +407,7 @@ public class MatchServiceImpl implements MatchService {
     /**
      * T62：读一份简历，<b>保留下游的业务码</b>，交给调用方去判定 401 / 403 / 不存在。
      *
-     * <p><b>为什么不复用下面的 {@link #getResume}</b>：那个方法写的是
+     * <p><b>为什么不复用旧方法</b>：T67 之前本类还有一个 {@code getResume()}，它写的是
      * {@code return resumeFeignClient.getResumeById(resumeId).getData();} ——
      * <b>把 code 丢掉了</b>。而 resume-service 的合同是"HTTP 一律 200、靠业务码区分"：
      *
@@ -393,12 +417,14 @@ public class MatchServiceImpl implements MatchService {
      * </pre>
      *
      * <p>丢掉 code ⇒ 401/403/不存在 三种情况全被压成 null ⇒ 上层一律 500"简历不存在"，
-     * 既分不清"无权"与"没有"，也让"未登录"看起来像"服务器出错"。这就是 T62 的根因。
+     * 既分不清"无权"与"没有"，也让"未登录"看起来像"服务器出错"。这就是 T62 的根因；
+     * T67 把最后两个还在用旧方法的端点（{@code /calculate}、{@code /recommend}）也收敛到本方法，
+     * <b>全类不再有第二份"吞 code"的实现</b>。
      *
      * <p><b>★ 这里没有任何一行显式传 token</b>：Authorization 是靠
      * {@code FeignAuthPropagationInterceptor} 从当前请求上下文【隐式透传】给
      * resume-service 的。所以改下游鉴权（T51/E3）或改那个拦截器时，
-     * 必须同步评估本文件的两个端点 —— 否则它们会静默退化成"简历不存在"。
+     * 必须同步评估 Controller 里每个读简历的端点 —— 否则它们会静默退化成"简历不存在"。
      *
      * @return 下游原始应答；{@code null} 表示调用没打通（超时 / 不可用 / 响应体解析失败）
      */
@@ -415,20 +441,23 @@ public class MatchServiceImpl implements MatchService {
     }
 
     /**
-     * ⚠️ T62 未改动的遗留方法，<b>仍然会把下游业务码丢掉</b>：失败/无权/不存在一律返回 null。
+     * T67：只被 {@code /save} 用的"必得简历"通道。
      *
-     * <p>现在只有 {@link #calculateMatch} 与 {@link #recommend} 还在用它 ——
-     * 也就是说那两个端点同样存在"越权/未登录被伪装成 code 500 简历不存在"的问题，
-     * 与 T62 修的两个端点<b>同根因</b>，但不在本单范围内，故保持原样。
-     * 若后续要把它们也收敛，把调用点换成 {@link #loadResume} 即可。
+     * <p>任何非 200 的下游应答（无 token / 非本人 / 不存在）与"调用没打通"都按
+     * {@code RESUME_NOT_FOUND} 抛出，<b>维持 /save 改动前的对外语义</b>（code 500）。
+     *
+     * <p>为什么不做三态翻译：{@code /save} 不在本单的三态矩阵里，顺手改它的对外契约
+     * 会超出工单范围（本单只点名 {@code /calculate} 与 {@code /recommend}）。
+     * 这里只做<b>通道收敛</b> —— 让全类只剩 {@link #loadResume} 一条读简历的路。
      */
-    private ResumeDTO getResume(Long resumeId) {
-        try {
-            return resumeFeignClient.getResumeById(resumeId).getData();
-        } catch (Exception e) {
-            log.error("获取简历失败: {}", resumeId, e);
-            return null;
+    private ResumeDTO requireResume(Long resumeId) {
+        Result<ResumeDTO> probe = loadResume(resumeId);
+        if (probe == null
+                || !ResultCode.SUCCESS.getCode().equals(probe.getCode())
+                || probe.getData() == null) {
+            throw new RuntimeException(ResultCode.RESUME_NOT_FOUND.getMessage());
         }
+        return probe.getData();
     }
 
     private JobDetailDTO getJob(Long jobId) {

@@ -57,6 +57,18 @@ const routes = [
         component: () => import('@/views/seeker/StoryLibrary.vue')
       },
       {
+        // T67 §B：面试题库（内置静态题库，零 AI 额度）
+        path: 'seeker/questions',
+        name: 'QuestionBank',
+        component: () => import('@/views/seeker/QuestionBank.vue')
+      },
+      {
+        // T67 §C：站内通知（铃铛入口 + 列表 + 标记已读）
+        path: 'seeker/notifications',
+        name: 'Notifications',
+        component: () => import('@/views/seeker/Notifications.vue')
+      },
+      {
         path: 'admin',
         component: () => import('@/layouts/AdminLayout.vue'),
         children: [

@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { ElDropdown, ElDropdownMenu, ElDropdownItem, ElAvatar, ElIcon } from 'element-plus'
 import {
@@ -7,11 +7,13 @@ import {
   Document,
   Setting,
   SwitchButton,
-  ArrowDown
+  ArrowDown,
+  Bell
 } from '@element-plus/icons-vue'
 import { useUserStore } from '@/store/user'
 import { storeToRefs } from 'pinia'
 import { getToken } from '@/utils/auth'
+import { getUnreadCount } from '@/api/notification'
 
 const router = useRouter()
 const route = useRoute()
@@ -23,6 +25,33 @@ const isAdmin = computed(() => userInfo.value?.role === 1)
 const isLoggedIn = computed(() => !!getToken())
 
 const isScrolled = ref(false)
+
+/**
+ * 未读通知数（T67 §C）。
+ *
+ * <p>为什么单独拉一个数、而不是拉一页通知去数：徽标挂在**每一个页面**上，
+ * 它只需要一个整数。后端也为它专门开了一个 /unread-count 接口。
+ *
+ * <p>为什么失败就当 0：徽标是装饰性的辅助信息，它取不到时不该在导航栏弹错误、
+ * 更不该把用户踢去登录页 —— 真正的鉴权失败由页面自己的请求去触发统一处理。
+ */
+const unreadCount = ref(0)
+
+async function loadUnread () {
+  if (!getToken()) {
+    unreadCount.value = 0
+    return
+  }
+  try {
+    const res = await getUnreadCount()
+    if (res?.code === 200 && res.data) {
+      unreadCount.value = res.data.unreadCount || 0
+    }
+  } catch (e) {
+    // 静默降级：徽标不显示即可，不影响页面本身
+    unreadCount.value = 0
+  }
+}
 
 const handleScroll = () => {
   isScrolled.value = window.scrollY > 20
@@ -36,6 +65,34 @@ onMounted(() => {
   if (getToken() && !userInfo.value) {
     userStore.fetchUserInfo()
   }
+  loadUnread()
+  // 通知页读到/读完后会广播一次未读数，这里直接采用广播里的值 ——
+  // 不重新发请求，避免"页面已经说 2，徽标还去拉回来一个 3"的竞态。
+  window.addEventListener('notification:unread-changed', onUnreadChanged)
+})
+
+onUnmounted(() => {
+  window.removeEventListener('notification:unread-changed', onUnreadChanged)
+})
+
+/**
+ * 接收通知页广播的未读数。
+ *
+ * <p>为什么不是"订阅后端推送"：本项目没有 WebSocket/MQ，为一个徽标引一套实时通道
+ * 不划算。而"读通知"是**同一个标签页里**发生的动作，用浏览器原生事件在这一页内
+ * 同步就够了 —— 零依赖、零新增请求。跨标签页/跨设备不做保证（下次换页会重新拉）。
+ */
+function onUnreadChanged (e) {
+  const v = e?.detail?.unreadCount
+  if (typeof v === 'number') unreadCount.value = v
+  else loadUnread()
+}
+
+// 换页时刷新徽标：用户可能刚在通知页读完，也可能在别的页面待久了。
+// 只按 path 变化触发，不做轮询 —— 轮询会给每个页面都挂一个定时器，
+// 对一个"页页都有导航栏"的组件来说代价不成比例。
+watch(() => route.path, () => {
+  loadUnread()
 })
 
 const navLinks = [
@@ -44,6 +101,7 @@ const navLinks = [
   { path: '/seeker/match', label: '智能匹配' },
   { path: '/seeker/applications', label: '我的投递' },
   { path: '/seeker/stories', label: '经历素材' },
+  { path: '/seeker/questions', label: '面试题库' },
   { path: '/seeker/resume', label: '简历管理' }
 ]
 
@@ -103,8 +161,23 @@ const getInitials = (name) => {
 
       <!-- User Menu -->
       <div class="navbar__user">
-        <!-- 已登录：显示头像下拉 -->
+        <!-- 已登录：铃铛（未读徽标）+ 头像下拉 -->
         <template v-if="isLoggedIn">
+          <button
+            class="navbar__bell"
+            title="站内通知"
+            @click="router.push('/seeker/notifications')"
+          >
+            <el-badge
+              :value="unreadCount"
+              :hidden="!unreadCount"
+              :max="99"
+              class="navbar__bellBadge"
+            >
+              <el-icon :size="18"><Bell /></el-icon>
+            </el-badge>
+          </button>
+
           <el-dropdown trigger="click" @command="handleCommand">
             <button class="navbar__userBtn">
               <el-avatar :size="32" class="navbar__avatar">
@@ -223,6 +296,37 @@ const getInitials = (name) => {
 .navbar__user {
   display: flex;
   align-items: center;
+  gap: 10px;
+}
+
+/* T67 §C：通知铃铛。未读数由 el-badge 显示，没有未读时徽标整体隐藏。 */
+.navbar__bell {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border: 1px solid #e7e5e4;
+  border-radius: 9999px;
+  background: transparent;
+  color: #57534e;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.navbar__bell:hover {
+  color: #18181b;
+  border-color: #d6d3d1;
+  background: rgba(0, 0, 0, 0.02);
+}
+
+/* 徽标贴着铃铛右上角，不把铃铛本身挤大 */
+.navbar__bellBadge :deep(.el-badge__content) {
+  font-size: 11px;
+  height: 16px;
+  line-height: 16px;
+  padding: 0 5px;
+  border: none;
 }
 
 .navbar__userBtn {

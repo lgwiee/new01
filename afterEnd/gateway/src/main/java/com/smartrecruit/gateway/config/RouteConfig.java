@@ -39,6 +39,17 @@ public class RouteConfig {
                 .route("match-story", r -> r
                         .path("/api/story/**")
                         .uri("lb://match-service"))
+                // T67 §B/§C：面试题库与站内通知同样落在 match-service。
+                // 为什么还是 match-service：题库与通知都**贴着他的数据域**——
+                // 通知的来源是 application（投递流水线）的"超期未更新"，
+                // 题库与 interview_story（经历素材库）同属"面试准备"这一个面；
+                // 再拆一个服务只会多一个 Nacos 实例与一轮 Feign，换不来任何解耦收益。
+                .route("match-question", r -> r
+                        .path("/api/question/**")
+                        .uri("lb://match-service"))
+                .route("match-notification", r -> r
+                        .path("/api/notification/**")
+                        .uri("lb://match-service"))
                 .build();
     }
 }

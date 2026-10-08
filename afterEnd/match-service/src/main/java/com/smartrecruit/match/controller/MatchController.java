@@ -44,6 +44,21 @@ public class MatchController {
      * <p><b>会不会打断演示</b>：不会。前端只有 {@code api/match.js} 里
      * {@code calculateMatch(resumeId, jobId)} 这个定义，<b>没有任何页面调用它</b>；
      * 真正的演示链路走的是 {@code /recommend}。
+     *
+     * <p><b>★ T67：三态映射与 {@code /explain} 对齐</b>。<b>改前的缺陷</b>是
+     * 它调 {@code matchService.calculateMatch(request)}，而那个方法内部用的是
+     * <b>吞掉下游业务码的 {@code getResume()}</b> ⇒
+     * 「未登录 / 非本人 / 简历不存在」三种情况都被压成 {@code code 500 简历不存在}
+     * （无 token 已在上面被挡成 401，但<b>非本人没被挡成 403</b>）。
+     *
+     * <p><b>改法</b>：把"读简历 + 判四态"提到本层（只有本层看得到下游业务码），
+     * 复用与 {@code /explain} 同一份 {@link #resumeDenial}：
+     * <pre>
+     * 无 token → 401   非本人（含"非本人 + 不存在"，不泄露存在性）→ 403
+     * 本人 + 不存在 → 404「简历不存在」   管理员 + 不存在 → 404
+     * 下游调用没打通 → 503（如实报故障，不伪装成权限结论）
+     * </pre>
+     * 判完可见性再把简历传进 service，service 不再自己取一次（避免两次 Feign 往返）。
      */
     @PostMapping("/calculate")
     public Result<MatchResponse> calculateMatch(@RequestBody MatchRequest request,
@@ -53,8 +68,22 @@ public class MatchController {
         if (currentUserId == null) {
             return Result.error(ResultCode.UNAUTHORIZED.getCode(), ResultCode.UNAUTHORIZED.getMessage());
         }
+        // 校验放在鉴权之后：没登录就该是 401，不该因为"参数不全"先回 400
+        // —— 与 /explain 同一顺序，免得未登录者靠参数探测出端点的参数形状。
+        if (request == null || request.getResumeId() == null) {
+            return Result.error(ResultCode.BAD_REQUEST.getCode(), "resumeId 不能为空");
+        }
         request.setUserId(currentUserId);
-        MatchResponse response = matchService.calculateMatch(request);
+
+        // 简历由本层取（而不是 service 内部再取一次）：取这一趟的下游业务码
+        // 就是判定 401/403/不存在的唯一依据，不能取完就扔（T62 同款手法）。
+        Result<ResumeDTO> probe = matchService.loadResume(request.getResumeId());
+        Result<MatchResponse> denial = resumeDenial(probe, authorization, request.getResumeId(), currentUserId);
+        if (denial != null) {
+            return denial;
+        }
+
+        MatchResponse response = matchService.calculateMatch(request, probe.getData());
         return Result.success(response);
     }
 
@@ -96,6 +125,13 @@ public class MatchController {
      * <p><b>T56/#5</b>：与 {@code /calculate} 同一处理 —— 必须登录，
      * {@code userId} 以 token 为准并覆盖请求体。改前它同样不读 Authorization，
      * 请求体里的 {@code userId} 形同虚设（service 只读 resumeId）。
+     *
+     * <p><b>★ T67：三态映射与 {@code /explain} 对齐（本单 §A）</b>。
+     * <b>这是演示链路</b>（{@code MatchRecommend.vue} 用它），也是四个端点里
+     * 最该把语义分清的一个：改前它同样走"吞掉下游业务码"的通道 ⇒
+     * 用户拿别人的 resumeId 调用时收到的是 {@code code 500 简历不存在}，
+     * 而不是应有的 403 —— 既误导用户，也让"无权"与"没有"不可区分。
+     * 现在与 {@code /calculate}、{@code /explain} 用同一份 {@link #resumeDenial} 判四态。
      */
     @PostMapping("/recommend")
     public Result<List<RecommendItem>> recommend(@RequestBody RecommendRequest request,
@@ -105,8 +141,19 @@ public class MatchController {
         if (currentUserId == null) {
             return Result.error(ResultCode.UNAUTHORIZED.getCode(), ResultCode.UNAUTHORIZED.getMessage());
         }
+        // 与 /explain、/calculate 同一顺序：先鉴权、再校验参数，避免未登录者探测参数形状。
+        if (request == null || request.getResumeId() == null) {
+            return Result.error(ResultCode.BAD_REQUEST.getCode(), "resumeId 不能为空");
+        }
         request.setUserId(currentUserId);
-        List<RecommendItem> items = matchService.recommend(request);
+
+        Result<ResumeDTO> probe = matchService.loadResume(request.getResumeId());
+        Result<List<RecommendItem>> denial = resumeDenial(probe, authorization, request.getResumeId(), currentUserId);
+        if (denial != null) {
+            return denial;
+        }
+
+        List<RecommendItem> items = matchService.recommend(request, probe.getData());
         return Result.success(items);
     }
 
@@ -206,7 +253,7 @@ public class MatchController {
      *
      * <p><b>T62：本端点改为必须登录（无 token 401 / 非本人且非管理员 403）。</b>
      * 改前的口径是"未登录也能用、给一条温和的降级提示"（见 {@code resolveUserId} 的说明），
-     * 但那条降级分支<b>从来没被执行过</b>：{@code getResume()} 在它之前就先抛了
+     * 但那条降级分支<b>从来没被执行过</b>：{@code getResume()}（T67 已删除）在它之前就先抛了
      * {@code RESUME_NOT_FOUND}，所以无 token 与有 token 两条路都到不了它 —— 是<b>死代码</b>，
      * T62 已删除。保留的降级只有一种：{@link com.smartrecruit.match.service.rule.RuleAdviceGenerator}
      * 这个规则内核（T46），它不联网、不消耗额度、不会失败。
