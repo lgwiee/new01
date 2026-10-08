@@ -299,9 +299,12 @@ const initFunnelTrendChart = (points = []) => {
       bottom: 0,
       textStyle: { color: '#78716c', fontSize: 12 }
     },
-    // left 留 30：boundaryGap:false 时首个 x 轴标签是骑在原点上的，containLabel 管不到它，
-    // 不留白会把 "2026-09-12" 的头一个字裁掉（实测踩过）
-    grid: { top: 20, right: 20, bottom: 50, left: 30, containLabel: true },
+    // 左右各留 40：boundaryGap:false 时首/尾的 x 轴标签骑在坐标系**两端外侧**，containLabel 管不到它俩。
+    // 【T66 像素实测】right:20 → 右端标签的墨迹到达画布最后一列（= 被右边界裁掉）；
+    //                right:40 → 右端仍余 14 设备像素，完整。
+    // left 30→40 是留余量：本次数据下 left:30 尚未出现缺字（y 轴标签宽度会被 containLabel 预留），
+    // 但 T63 报过首字被裁，两端都留够更稳。
+    grid: { top: 20, right: 40, bottom: 50, left: 40, containLabel: true },
     xAxis: {
       type: 'category',
       data: points.map(p => p.label),
@@ -818,7 +821,11 @@ onBeforeUnmount(() => {
           <!-- 全 0 必须说出来：否则用户分不清"真没数据"和"接口挂了" -->
           <div v-if="funnelTrendEmpty" class="funnel-warn">
             本窗口内 4 个指标全部为 0（这是真实结果，不是接口故障）。
-            本演示库的投递都创建于更早的日期 —— 切到「30天」或「按周」即可看到数据。
+            本演示库的投递都创建于更早的日期 —— 切到「14天」「30天」或「按周」即可看到数据。
+            <br>
+            其中<b>「按周」不只是换个刻度</b>：为了让第一周不是残周，后端会把窗口起点往前顶到那一周的周一
+            （<code>ApplicationFunnelService.trend()</code>），所以<b>实际覆盖的天数会多于你选的天数</b>，
+            看起来就像窗口被静默拉长了。真正查了哪一段，以上面那行「窗口 x ~ y（含起不含止）」为准。
           </div>
 
           <div class="def-note">

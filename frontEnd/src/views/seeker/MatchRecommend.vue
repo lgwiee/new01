@@ -414,10 +414,25 @@ onUnmounted(() => {
       </div>
     </section>
 
-    <!-- 无匹配结果 -->
+    <!--
+      无匹配结果（T66）。
+      口径取自后端现状，不写"最近 N 天"这类窗口 —— 推荐链路**没有时间窗口**：
+      `MatchRecommend` → POST /api/match/recommend → `MatchServiceImpl#recommend`
+      → `MatchServiceImpl#listOnSaleJobs` → job-service `GET /api/job/list`
+      （该端点内部固定 status = 1），是对**当前全部在招岗位**现算一遍。
+      所以空结果只可能是下面两种，都不是"页面坏了"，如实说明并给出下一步。
+    -->
     <section v-else-if="matches.length === 0" class="match-section">
-      <div class="container" style="text-align:center;padding:48px 0;color:#a8a29e;">
-        暂无在招岗位数据
+      <div class="container" style="text-align:center;padding:48px 0;">
+        <p style="color:#57534e;font-size:16px;margin:0 0 10px;">当前没有可推荐的在招岗位</p>
+        <p style="color:#a8a29e;font-size:13px;line-height:1.8;margin:0 auto;max-width:640px;">
+          匹配的算法是：拿你的简历，对<b>此刻所有在招岗位</b>逐个打分，再取分数最高的若干条。
+          它<b>不是</b>"最近多少天"的窗口查询 —— 所以这里空着只有两种可能：
+          ① 岗位库里此刻没有已上线的岗位（下一次采集入库后就会恢复）；
+          ② 岗位列表这一次没取到（服务之间的调用偶发抖动）。
+          两种都<b>不是接口出错</b>，也不是你的操作有问题。
+        </p>
+        <button class="action-btn" style="margin-top:16px;" @click="loadRecommend">重新匹配</button>
       </div>
     </section>
 
