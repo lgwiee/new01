@@ -247,7 +247,9 @@ onMounted(async () => {
 .question-bank {
   max-width: 1000px;
   margin: 0 auto;
-  padding: 32px 24px 64px;
+  /* T71 §B：同 MyApplications / StoryLibrary / Notifications。
+     32px 上内边距 → 首个标题 top=32，被固定导航栏盖住；统一提到 96px。 */
+  padding: 96px 24px 64px;
 }
 
 .page-head {

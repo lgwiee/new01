@@ -2,6 +2,7 @@ package com.smartrecruit.resume.config;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.smartrecruit.common.security.AdminOnlyAuthFilter;
+import com.smartrecruit.common.security.LoginRequiredAuthFilter;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
@@ -37,5 +38,35 @@ public class SecurityConfig {
                 // 最近 N 天每日上传量（工单列出的是上面一条，这一条是自查补的，理由见类注释）
                 AdminOnlyAuthFilter.rule("GET", "/api/resume/parse-stats")
         ));
+    }
+
+    /**
+     * 「必须登录」闸门（T68/§B）：{@code /api/resume/**} 全部要求有效身份，<b>白名单为空</b>。
+     *
+     * <p><b>为什么一个是白名单都不给</b>：简历服务没有任何"登录前必须能进"的页 ——
+     * 登录、注册、找回密码都在 user-service。所以这里可以取最严的口径。
+     *
+     * <p><b>本服务实测到的两个缺口（本单靶点）</b>：
+     * <ul>
+     *   <li>{@code POST /api/resume/upload}：匿名 multipart 实测越过鉴权走到
+     *       {@code INSERT INTO resume}，靠 DB 的 NOT NULL 才报错（并回显原始 SQL）；</li>
+     *   <li>{@code GET /api/resume/list}：匿名实测 {@code code=200} + 空数组 ——
+     *       没有数据泄露（拿不到 userId 就查不到行），但"未登录却拿 200"这个口径本身是错的，
+     *       巡检脚本无法据此判断鉴权是否生效。</li>
+     * </ul>
+     * 加上本闸门后两者都变成真 HTTP 401。
+     *
+     * <p><b>内部 Feign 调用</b>：match-service 的 {@code ResumeFeignClient}
+     * 走 {@code GET /api/resume/{id}}；admin-service 的走
+     * {@code /api/resume/admin/list} 与 {@code /api/resume/parse-summary}。
+     * 两者都有 {@code FeignAuthPropagationInterceptor} 透传调用者自己的 token，
+     * 且发起方（推荐/解读/管理端大盘）本身要求登录，所以链路照常，
+     * <b>下游权限没有被放宽</b>（match 仍只能读到"本人"的简历）。
+     */
+    @Bean
+    public LoginRequiredAuthFilter loginRequiredAuthFilter(ObjectMapper objectMapper) {
+        return new LoginRequiredAuthFilter(objectMapper,
+                List.of(LoginRequiredAuthFilter.rule("*", "/api/**")),
+                List.of());
     }
 }

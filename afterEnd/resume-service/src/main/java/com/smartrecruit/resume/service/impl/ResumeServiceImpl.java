@@ -33,6 +33,19 @@ public class ResumeServiceImpl implements ResumeService {
 
     @Override
     public Long uploadResume(Long userId, MultipartFile file) {
+        // ── T68/§B-1 第 2 道防线 ──────────────────────────────────────
+        // 断言放在**所有副作用之前**：一是别往磁盘写文件，二是更重要的 ——
+        // 不能靠 DB 的 NOT NULL 去兜底。改前正是这个缺口让匿名请求一路走到了
+        // `INSERT INTO resume`，并把原始 SQL 当成错误消息回了出去。
+        //
+        // 这里抛 IllegalArgumentException（GlobalExceptionHandler 映射为 400 + 原文），
+        // 而不是伪造一个 401：项目对"未登录"的口径是**在 Controller / Filter 层返回 401**，
+        // 让异常穿透到全局处理器只会得到 code=500（ResumeController 里对这一点有专门说明）。
+        // 本类拿不到 HTTP 语义，所以它只负责一件事 —— **fail-closed，绝不落库**。
+        if (userId == null) {
+            throw new IllegalArgumentException("未登录：上传简历需要有效身份（userId 为空）");
+        }
+
         try {
             Path uploadPath = Paths.get(UPLOAD_DIR);
             if (!Files.exists(uploadPath)) {

@@ -1,16 +1,32 @@
 <script setup>
 import { computed, reactive, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { User, Lock, View, Hide } from '@element-plus/icons-vue'
 import AnimatedCharacters from '@/components/common/AnimatedCharacters.vue'
 import { login, register } from '@/api/user'
 import { setToken } from '@/utils/auth'
+import { safeRedirectTarget } from '@/router/guards'
 import { useUserStore } from '@/store/user'
 import './index.css'
 
+const route = useRoute()
 const router = useRouter()
 const userStore = useUserStore()
+
+/**
+ * 登录（或注册）成功后的落点（T68/§A-2）。
+ *
+ * 正常操作下守卫会把用户被弹走前的地址塞进 `?redirect=`，
+ * 这里把它取回来回跳 —— 否则用户每登一次都被丢到首页，
+ * 从"某个岗位详情页被弹走"再回来时上下文全丢。
+ *
+ * 校验复用守卫里的同一份 `safeRedirectTarget`（拒绝站外地址与登录页自身），
+ * 所以开放重定向的口子在两处都堵着，不存在"这里松了"的可能。
+ */
+function redirectTarget() {
+  return safeRedirectTarget(route.query?.redirect) || { name: 'SeekerHome' }
+}
 
 // 模式切换
 const isRegistering = ref(false)
@@ -19,6 +35,20 @@ const toggleMode = () => {
   isRegistering.value = !isRegistering.value
   error.value = ''
 }
+
+/**
+ * 被守卫弹回登录页时，把模式复位到「登录」（2026-10-10 修，T68 遗留）。
+ *
+ * 现象（用户实测）：「进入登录页后不想注册，但有时会被强制送回注册页」。
+ * 根因：`isRegistering` 是**组件本地状态**，而守卫的弹回是 `next({name:'Login'})`
+ * —— 目标路由与当前路由相同 ⇒ 组件**不重挂**，本地状态原样留着 ⇒ 用户留在注册表单上。
+ * 修法：守卫现在会把原目标放进 `?redirect=`，于是弹回时这个 query 一定变化，
+ * 这里监听它并复位到登录表单（用户按返回键也不会再"粘"在注册页）。
+ */
+watch(() => route.query.redirect, () => {
+  isRegistering.value = false
+  error.value = ''
+})
 
 // 切换模式时重置密码相关状态
 watch(isRegistering, () => {
@@ -147,7 +177,8 @@ const handleLogin = async (formEl) => {
     userStore.fetchUserInfo()
     ElMessage.success('登录成功')
     setTimeout(() => {
-      router.push({ name: 'SeekerHome' })
+      // replace 而不是 push：登录页不该留在历史里，否则用户按返回键会回到登录页
+      router.replace(redirectTarget())
     }, 500)
   } catch (err) {
     error.value = err.response?.data?.message || '账号或密码有误，请重新输入'
@@ -182,7 +213,8 @@ const handleRegister = async (formEl) => {
     userStore.fetchUserInfo()
     ElMessage.success('注册成功，已自动登录')
     setTimeout(() => {
-      router.push({ name: 'SeekerHome' })
+      // 同上：注册后也回跳原目标（若这次是被守卫弹来登录页的）
+      router.replace(redirectTarget())
     }, 500)
   } catch (err) {
     error.value = err.response?.data?.message || '注册失败，请稍后重试'
@@ -417,7 +449,13 @@ const handleRegister = async (formEl) => {
         <label class="login-agreementRow">
           <input type="checkbox" v-model="agreed" class="login-agreementCheck" />
           <span class="login-agreementText">
-            已阅读并同意BOSS直聘 <a href="#" class="login-agreementLink">《用户协议》</a><a href="#" class="login-agreementLink">《隐私政策》</a>，允许BOSS直聘统一管理本人账号信息
+            <!-- T71 §D：这里原来写的是「BOSS直聘」—— 那是在**冒用第三方平台的名义**
+                 做本系统的协议告知，等于对用户谎称"你的账号由 BOSS 直聘管理"。
+                 改成项目自己的名称「AI 直聘」，与同一张卡片上的标题
+                 （「登录 AI 直聘」/「创建 AI 直聘账号」，本文件上方 h1）保持一致。
+                 注意：**只改这一处冒名**。SpiderControl 的「调度 BOSS 直聘岗位采集」、
+                 JobManage 的来源平台配色表里的「Boss直聘」是**数据来源的客观事实**，保留不动。 -->
+            已阅读并同意 AI 直聘 <a href="#" class="login-agreementLink">《用户协议》</a><a href="#" class="login-agreementLink">《隐私政策》</a>，允许 AI 直聘统一管理本人账号信息
           </span>
         </label>
       </div>

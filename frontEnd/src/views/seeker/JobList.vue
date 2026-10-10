@@ -1,6 +1,7 @@
 <script setup>
 import { ref, computed, onMounted } from 'vue'
 import { useRoute } from 'vue-router'
+import { ElMessage } from 'element-plus'
 import { getJobList, getFilterOptions, getJobDetail, getJobCredibility } from '@/api/job'
 import {
   Search,
@@ -73,15 +74,77 @@ async function fetchFilterOptions() {
   }
 }
 
+// ==================== T68/§C：筛选栏溢出修复 ====================
+// 背景（CDP 真渲染实测）：筛选栏卡片右边界 1356px，而「行业」组末个标签右边界 3880px、
+// 「城市」组 3000px —— 77 / 61 个标签统统被卡片右边界裁掉，看不见也点不到。
+//
+// 根因不在 .filter-tags（它本来就有 flex-wrap: wrap），而在内层 .filter-group：
+// 它是 display:flex 却没有 flex-wrap，于是作为父容器的一个 flex 子项无法收缩，
+// 整组只能横向撑出去（CSS 里补的 flex-wrap: wrap 就是修这一条）。
+//
+// 但"全平铺"本身也不对：138 个标签会把筛选栏铺成十几行、把首屏挤没。
+// 所以行业/城市两组改「前 N 个 + 更多▾」，收起态只显示前 12 个。
+//
+// 为什么选"就地展开"而不是下拉选择：筛选栏里其余 6 组都是"点标签即筛"的平铺交互，
+// 这两组若换成下拉，同一根筛选栏里会出现两种操作方式（答辩问"为什么这两个不一样"
+// 很难解释）；而且下拉要多一次点击才看得到可选项，前 12 个常用项本可以直接可见。
+const COLLAPSE_LIMIT = 12
+
+/** 只有行业/城市两组需要折叠（实测 77 / 61 个；其余 6 组都 ≤ 12，保持平铺）。 */
+const expandedGroups = ref({ industry: false, city: false })
+
+/**
+ * 某一组"当前应该显示哪些标签"。
+ *
+ * 收起态 = 前 {@link COLLAPSE_LIMIT} 个。但**已选中的那一项必须始终可见**
+ * （工单 §C-2 的硬要求）：它若排在第 13 位之后，就补到可见列表末尾。
+ * 不这么做的话，用户会陷入"筛选明明生效了，却看不到选中态、也点不掉它"的困境。
+ */
+function visibleOptions(key) {
+  const all = filterOptions.value[key] || []
+  if (all.length <= COLLAPSE_LIMIT || expandedGroups.value[key]) {
+    return all
+  }
+  const head = all.slice(0, COLLAPSE_LIMIT)
+  const active = activeFilters.value[key]
+  if (active && !head.includes(active)) {
+    return [...head, active]
+  }
+  return head
+}
+
+/** 收起态下被折叠了几个（用于"更多 N ▾"上的数字）。 */
+function collapsedCount(key) {
+  const all = filterOptions.value[key] || []
+  if (all.length <= COLLAPSE_LIMIT) return 0
+  return all.length - visibleOptions(key).length
+}
+
+function toggleGroup(key) {
+  expandedGroups.value[key] = !expandedGroups.value[key]
+}
+
 // 自定义筛选输入
+// T70 §A：空值回车原先什么都不做（`if (val)` 不成立就静默返回）——用户观感就是"回车没反应"。
+// 现在显式提示，且文案按分组给出语境（"请输入城市关键词"），不是全站一句"操作失败"。
+const CUSTOM_FILTER_LABELS = {
+  industry: '行业',
+  city: '城市',
+  experience: '经验',
+  education: '学历',
+  companyScale: '公司规模'
+}
+
 function applyCustomFilter(key) {
   const val = filterInput.value[key]?.trim()
-  if (val) {
-    activeFilters.value[key] = val
-    filterInput.value[key] = ''
-    currentPage.value = 1
-    fetchJobs()
+  if (!val) {
+    ElMessage.warning(`请输入${CUSTOM_FILTER_LABELS[key] || ''}关键词`)
+    return
   }
+  activeFilters.value[key] = val
+  filterInput.value[key] = ''
+  currentPage.value = 1
+  fetchJobs()
 }
 
 // 获取职位列表
@@ -132,7 +195,30 @@ function clearAll() {
   fetchJobs()
 }
 
+/**
+ * 搜索（点「搜索」按钮 / 输入框回车）。
+ *
+ * T70 §A：空关键词点「搜索」原来直接 `fetchJobs()` —— 用空条件把同一份列表又取了一遍，
+ * 界面上没有任何变化，用户观感就是"点了没反应"。现在空值先提示再 return，不发请求。
+ */
 function handleSearch() {
+  if (!searchKeyword.value.trim()) {
+    ElMessage.warning('请输入职位、公司或技能关键词')
+    return
+  }
+  currentPage.value = 1
+  fetchJobs()
+}
+
+/**
+ * 清空搜索框（el-input 的 clear 图标）。
+ *
+ * ⚠️ T70 §A：这里**必须与「搜索」拆成两个函数**。原先 `@clear` 也绑在 `handleSearch` 上，
+ * 一旦给 handleSearch 加了空值提示，用户点清空图标就会被弹一句"请输入关键词"——
+ * 而清空本来是正常操作（把关键词置空、退回全量列表），不该被警告。
+ */
+function handleClear() {
+  searchKeyword.value = ''
   currentPage.value = 1
   fetchJobs()
 }
@@ -255,9 +341,24 @@ function credibilityTip(job) {
   const head = `${job.employerTypeLabel || '未识别'} · ${job.credibilityLevel || '-'}`
   if (!report) return head + '（信号加载中…）'
   const negatives = (report.signals || []).filter(s => s.delta < 0)
-  if (!negatives.length) return head + '：未命中任何负面信号'
-  const text = negatives.slice(0, 3).map(s => s.codeLabel).join('、')
-  return head + '：' + text + (negatives.length > 3 ? ` 等 ${negatives.length} 条` : '')
+  const body = negatives.length
+    ? negatives.slice(0, 3).map(s => s.codeLabel).join('、') +
+      (negatives.length > 3 ? ` 等 ${negatives.length} 条` : '')
+    : '未命中任何负面信号'
+
+  // T71 §F：顺带把**企业核验结论**也放进这条悬浮提示里。
+  // 用的是同一次懒加载拿到的报告（/job/{id}/credibility 的返回里本来就带
+  // companyVerification 段），**不新增任何请求**。
+  //
+  // ⚠️ 为什么不做成列表卡片上的常显徽标：一页 10 条岗位 ⇒ 常显就要 10 次
+  // /credibility 请求。而"页面级请求数"恰恰是本单 §A 刚以"服务器负担"为由
+  // 收掉游客放行的原因 —— 为了一个徽标每页多打 10 发，方向是反的。
+  // 所以列表侧走"悬停即见"（复用已有懒加载，边际成本 0），常显徽标放在详情页。
+  const cv = report.companyVerification
+  const verifyLine = cv?.status
+    ? `企业核验：${cv.statusLabel}${cv.matchedName ? '（' + cv.matchedName + '）' : ''}`
+    : ''
+  return [head + '：' + body, verifyLine].filter(Boolean).join('\n')
 }
 
 // 公司配色 - 基于公司名
@@ -301,7 +402,7 @@ onMounted(() => {
               class="search-input"
               clearable
               @keyup.enter="handleSearch"
-              @clear="handleSearch"
+              @clear="handleClear"
             >
               <template #prefix>
                 <el-icon><Search /></el-icon>
@@ -321,12 +422,21 @@ onMounted(() => {
             <div v-if="filterOptions.industry?.length" class="filter-group">
               <span class="filter-group__title">行业</span>
               <button
-                v-for="ind in filterOptions.industry"
+                v-for="ind in visibleOptions('industry')"
                 :key="ind"
                 class="filter-tag"
                 :class="{ 'filter-tag--active': activeFilters.industry === ind }"
                 @click="setFilter('industry', ind)"
               >{{ ind }}</button>
+              <!-- T68/§C：行业 77 个标签，收起态只铺前 12 个（选中的那个始终可见）。
+                   展开开关刻意不用 .filter-tag 的 class —— 验收判据量的是
+                   "每个 .filter-group 的末个 .filter-tag 右边界"，把开关混进去
+                   会让那条判据指向一个根本不是标签的元素。 -->
+              <button
+                v-if="filterOptions.industry.length > COLLAPSE_LIMIT"
+                class="filter-toggle"
+                @click="toggleGroup('industry')"
+              >{{ expandedGroups.industry ? '收起 ▴' : `更多 ${collapsedCount('industry')} ▾` }}</button>
               <input
                 v-model="filterInput.industry"
                 class="filter-input"
@@ -338,12 +448,18 @@ onMounted(() => {
             <div v-if="filterOptions.city?.length" class="filter-group">
               <span class="filter-group__title">城市</span>
               <button
-                v-for="loc in filterOptions.city"
+                v-for="loc in visibleOptions('city')"
                 :key="loc"
                 class="filter-tag"
                 :class="{ 'filter-tag--active': activeFilters.city === loc }"
                 @click="setFilter('city', loc)"
               >{{ loc }}</button>
+              <!-- T68/§C：城市 61 个标签，同上 -->
+              <button
+                v-if="filterOptions.city.length > COLLAPSE_LIMIT"
+                class="filter-toggle"
+                @click="toggleGroup('city')"
+              >{{ expandedGroups.city ? '收起 ▴' : `更多 ${collapsedCount('city')} ▾` }}</button>
               <input
                 v-model="filterInput.city"
                 class="filter-input"
@@ -952,6 +1068,11 @@ onMounted(() => {
   display: flex;
   align-items: center;
   gap: 6px;
+  /* T68/§C 溢出根因就在这里：改前没有 flex-wrap，内层这一组作为
+     .filter-tags 的单个 flex 子项无法收缩，行业 77 个标签把整组撑到 3880px
+     （卡片右边界只有 1356），末标签与"自定义"输入框一起被裁掉。
+     补上换行后，组内标签可以折行，组的最小宽度回落到"最宽的一个标签"。 */
+  flex-wrap: wrap;
 }
 
 .filter-group__title {
@@ -990,6 +1111,29 @@ onMounted(() => {
   background: #ea580c;
   border-color: #ea580c;
   color: #ffffff;
+}
+
+/* T68/§C：「更多 N ▾ / 收起 ▴」开关。
+   视觉上与标签同高便于对齐，但用虚线边框 + 灰字区分"这是个动作、不是筛选项"；
+   刻意不复用 .filter-tag（理由见模板里的注释：会污染"末个 .filter-tag"这条验收判据）。 */
+.filter-toggle {
+  padding: 5px 12px;
+  border-radius: 9999px;
+  border: 1px dashed #d6d3d1;
+  background: transparent;
+  font-size: 13px;
+  color: #a8a29e;
+  cursor: pointer;
+  transition: all 0.18s ease;
+  font-family: inherit;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.filter-toggle:hover {
+  border-color: #f97316;
+  color: #f97316;
+  background: #fff7ed;
 }
 
 .filter-input {

@@ -1,9 +1,11 @@
 <script setup>
 import { ref, onMounted, computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { ElMessage } from 'element-plus'
 import { Location, Money, ArrowLeft } from '@element-plus/icons-vue'
 import { getRecommendDetail, explainMatch } from '@/api/match'
 import { getJobCredibility } from '@/api/job'
+import { createApplication } from '@/api/application'
 import {
   parseScoreDetail,
   normalizeDimensions,
@@ -172,6 +174,35 @@ const credTip = computed(() => {
 
 function goBack() {
   router.back()
+}
+
+// ==================== T70 §A-2：「立即申请」====================
+/**
+ * 「立即申请」原来是一个**没有任何 @click 的死按钮** —— 用户点了毫无反应。
+ * 现在真的把当前岗位加进投递流水线（复用 /api/application）。
+ *
+ * <p>幂等由后端把关：同一岗位重复申请会被拒绝并回一句原因（"已有投递ID=…"），
+ * 这里原样显示，不自己编造成功。
+ */
+const applying = ref(false)
+const applied = ref(false)
+
+async function applyJob () {
+  if (applying.value || applied.value) return
+  applying.value = true
+  try {
+    const res = await createApplication({ jobId, source: 'MANUAL', note: null })
+    if (res?.code === 200) {
+      applied.value = true
+      ElMessage.success('已加入投递流水线')
+    } else {
+      ElMessage.warning(res?.message || '申请失败')
+    }
+  } catch (e) {
+    ElMessage.error(e?.response?.data?.message || '申请失败')
+  } finally {
+    applying.value = false
+  }
 }
 
 // ==================== AI 增强解读（T16 / P2） ====================
@@ -477,7 +508,9 @@ onMounted(loadDetail)
         </div>
 
         <div class="job-action">
-          <button class="apply-btn">立即申请</button>
+          <button class="apply-btn" :disabled="applying || applied" @click="applyJob">
+            {{ applied ? '已加入投递流水线' : (applying ? '提交中…' : '立即申请') }}
+          </button>
         </div>
       </main>
     </div>
@@ -494,7 +527,11 @@ onMounted(loadDetail)
 .top-bar {
   max-width: 1200px;
   margin: 0 auto;
-  padding: 24px 24px 0;
+  /* T71 §B：24px → 96px。本页根节点 .match-detail-page 自己没有上内边距，
+     留位全靠这里；原来 24px ⇒「返回」按钮 top=24，被固定导航栏（底边 64/65px）
+     压住 41px（实测，是本次全站排查里被盖得最狠的一页）。
+     与 JobList / Notifications 等页统一取 96px。 */
+  padding: 96px 24px 0;
   display: flex;
   align-items: center;
 }

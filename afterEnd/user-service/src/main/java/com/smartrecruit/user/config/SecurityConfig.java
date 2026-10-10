@@ -2,6 +2,7 @@ package com.smartrecruit.user.config;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.smartrecruit.common.security.AdminOnlyAuthFilter;
+import com.smartrecruit.common.security.LoginRequiredAuthFilter;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
@@ -48,5 +49,42 @@ public class SecurityConfig {
                 // 与 admin-service 的内部 Feign（透传管理员 token），求职端不用。
                 AdminOnlyAuthFilter.rule("GET", "/api/user/list")
         ));
+    }
+
+    /**
+     * 「必须登录」闸门（T68/§B）：{@code /api/user/**} 除白名单外一律要求有效身份。
+     *
+     * <p><b>为什么需要它（本服务的具体缺口）</b>：T54/A 只收掉了
+     * {@code PUT /api/user/{id}/blacklist}、{@code DELETE /api/user/{id}}、
+     * {@code GET /api/user/list} 三条"仅管理员"的。其余端点靠 Controller 里手写校验，
+     * 于是 {@code GET /api/user/info} 这类端点匿名调用会走到
+     * {@code getUserInfo(null)} ⇒ 实测返回 {@code code=500「用户不存在」} ——
+     * 既不是 401（口径错），也把"没登录"误报成了"这个用户不存在"。
+     * 本类把整个 {@code /api/user/**} 收成"先登录"，口径就统一了。
+     *
+     * <p><b>白名单为什么恰好是这六个</b>：它们是"登录前必须能进"的页所依赖的端点
+     * —— 登录、注册、第三方登录回调、忘记密码（发信/验票/重置）。
+     * 少放一个会直接弄断找回密码或 OAuth 链路；多放一个就是自己开口子。
+     * 逐个核对过前端 {@code api/user.js}：只有这六个被 Login / ForgotPassword /
+     * ResetPassword / OAuthCallback 四个页面使用，其余全部出现在已登录页面里。
+     *
+     * <p><b>内部 Feign 调用</b>：admin-service 的 {@code UserFeignClient} 调
+     * {@code /api/user/list} 与 {@code /api/user/{id}/blacklist}，由
+     * {@code FeignAuthPropagationInterceptor} 透传管理员自己的 token，链路照常。
+     */
+    @Bean
+    public LoginRequiredAuthFilter loginRequiredAuthFilter(ObjectMapper objectMapper) {
+        return new LoginRequiredAuthFilter(objectMapper,
+                // 保护面：网关对外暴露的整个业务前缀
+                List.of(LoginRequiredAuthFilter.rule("*", "/api/**")),
+                // 白名单：登录前必须能进的端点（见 javadoc）
+                List.of(
+                        LoginRequiredAuthFilter.rule("POST", "/api/user/login"),
+                        LoginRequiredAuthFilter.rule("POST", "/api/user/register"),
+                        LoginRequiredAuthFilter.rule("POST", "/api/user/oauth/gitee"),
+                        LoginRequiredAuthFilter.rule("POST", "/api/user/reset/send"),
+                        LoginRequiredAuthFilter.rule("GET", "/api/user/reset/verify"),
+                        LoginRequiredAuthFilter.rule("POST", "/api/user/reset/confirm")
+                ));
     }
 }

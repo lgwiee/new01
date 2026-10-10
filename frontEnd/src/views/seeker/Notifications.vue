@@ -215,7 +215,13 @@ onMounted(async () => {
 .notifications {
   max-width: 960px;
   margin: 0 auto;
-  padding: 32px 24px 64px;
+  /* T71 §B：顶部留白从 32px 提到 96px。
+     导航栏是 position:fixed、容器高 64px（滚动后 +1px 下边框 = 底边 65px），
+     而原先这里只有 32px 上内边距 ⇒ 标题「站内通知」的 top=32 < 65，
+     **被固定导航栏盖掉一半**（实测：标题 top=32，肉眼只看到下半截）。
+     96px 是与 JobList.vue 的 .page-header（padding: 96px 0 40px）一致的既有做法 ——
+     不新造数值，同站同类页面取同一个留位。 */
+  padding: 96px 24px 64px;
 }
 
 .page-head {

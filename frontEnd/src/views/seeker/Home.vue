@@ -1,6 +1,7 @@
 <script setup>
 import { ref, onMounted, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
+import { ElMessage } from 'element-plus'
 import {
   Search,
   Document,
@@ -8,6 +9,7 @@ import {
   TrendCharts,
   ArrowRight
 } from '@element-plus/icons-vue'
+import { getToken } from '@/utils/auth'
 
 const router = useRouter()
 const searchQuery = ref('')
@@ -78,9 +80,32 @@ const goToMatch = () => router.push('/seeker/match')
 const goToResume = () => router.push('/seeker/resume')
 
 const handleSearch = () => {
-  if (searchQuery.value.trim()) {
-    router.push({ path: '/seeker/jobs', query: { q: searchQuery.value } })
+  const kw = searchQuery.value.trim()
+  if (!kw) {
+    // T70 §A：空关键词点「搜索」原来什么都不做（`if` 不成立即静默返回）。
+    // 首页是 T69 之后游客可进的页，这条尤其要补 —— 否则游客会以为搜索坏了。
+    ElMessage.warning('请输入职位、公司或技能关键词')
+    return
   }
+  router.push({ path: '/seeker/jobs', query: { q: kw } })
+}
+
+/**
+ * 「近期好机会」卡片上的「投递」（T70 §A-2）。
+ *
+ * 这三张卡是首页写死的**演示样例**（字节跳动/美团/蚂蚁，并非库里真实岗位），
+ * 所以不能真投递。但按钮绝不能点了没反应：
+ *   - 未登录（游客可进首页）→ 明确提示「请先登录」，并把人送到登录页（带回到职位列表的回跳）；
+ *   - 已登录 → 说明这里是样例，把人引到真实的职位列表去投。
+ */
+const handleApplyDemo = () => {
+  if (!getToken()) {
+    ElMessage.warning('请先登录')
+    router.push({ path: '/login', query: { redirect: '/seeker/jobs' } })
+    return
+  }
+  ElMessage.info('首页展示的是样例岗位，请到职位列表投递真实岗位')
+  router.push('/seeker/jobs')
 }
 
 const toggleTheme = () => {
@@ -381,7 +406,7 @@ const toggleTheme = () => {
                 </span>
               </div>
             </div>
-            <button class="opportunity-card__action">投递</button>
+            <button class="opportunity-card__action" @click="handleApplyDemo">投递</button>
           </div>
         </div>
       </div>

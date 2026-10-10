@@ -48,7 +48,9 @@ const handleBlacklist = async (row) => {
     row.status = newStatus
     ElMessage.success(isBlacklisted ? '已取消拉黑' : '已拉黑')
   } catch (e) {
-    if (e !== 'cancel') ElMessage.error('操作失败')
+    // T70 §A-2：'close' 是用户点右上角 X 关掉确认框，属正常取消 —— 原先只排除了
+    // 'cancel'，点 X 会被误报成"操作失败"（有反应，但内容是错的）。
+    if (e !== 'cancel' && e !== 'close') ElMessage.error('操作失败')
   }
 }
 
@@ -60,7 +62,7 @@ const handleDelete = async (row) => {
     totalCount.value--
     ElMessage.success('已删除')
   } catch (e) {
-    if (e !== 'cancel') ElMessage.error('删除失败：该用户可能有关联数据')
+    if (e !== 'cancel' && e !== 'close') ElMessage.error('删除失败：该用户可能有关联数据')
   }
 }
 </script>

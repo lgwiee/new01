@@ -12,6 +12,7 @@
  * 夹带进来的经历第一次被追问就会露馅，所以这一步不能省。
  */
 import { ref, reactive, computed, onMounted } from 'vue'
+import { ElMessage } from 'element-plus'
 import {
   getStories,
   createStory,
@@ -189,9 +190,15 @@ function openEdit (story) {
 
 async function submitForm () {
   errorMsg.value = ''
-  if (!form.title.trim()) { errorMsg.value = '请填写标题'; return }
+  // T70 §A-2：这三个分支原来把提示写进页面顶部的 errorMsg，而「确认入库」按钮在 el-dialog 里，
+  // 弹窗遮罩会把顶部提示整个盖住 —— 点了确认却"什么都没发生"。
+  // 弹窗内的校验与保存结果一律改走 ElMessage（浮层在最上层，不会被遮罩挡）。
+  if (!form.title.trim()) {
+    ElMessage.warning('请填写标题')
+    return
+  }
   if (!form.action.trim()) {
-    errorMsg.value = '「具体做了什么」不能为空 —— 只写"参与了某项目"对回答没有价值'
+    ElMessage.warning('「具体做了什么」不能为空 —— 只写"参与了某项目"对回答没有价值')
     return
   }
   editSubmitting.value = true
@@ -207,10 +214,10 @@ async function submitForm () {
       flash(editingId.value ? '已保存' : '已入库')
       await loadStories()
     } else {
-      errorMsg.value = res?.message || '保存失败'
+      ElMessage.error(res?.message || '保存失败')
     }
   } catch (e) {
-    errorMsg.value = e?.response?.data?.message || '保存失败'
+    ElMessage.error(e?.response?.data?.message || '保存失败')
   } finally {
     editSubmitting.value = false
   }
@@ -393,7 +400,9 @@ onMounted(async () => {
 .story-library {
   max-width: 1080px;
   margin: 0 auto;
-  padding: 32px 24px 64px;
+  /* T71 §B：同 MyApplications / Notifications —— 32px 上内边距不够，
+     首个标题会被固定导航栏（底边 64/65px）压住。统一提到 96px。 */
+  padding: 96px 24px 64px;
 }
 
 .page-head {

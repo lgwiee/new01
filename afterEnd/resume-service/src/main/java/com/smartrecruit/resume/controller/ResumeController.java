@@ -26,9 +26,38 @@ public class ResumeController {
 
     private final ResumeService resumeService;
 
+    /**
+     * 上传简历（T68/§B-1）。
+     *
+     * <p><b>改前的状态（已实测复现）</b>：本方法<b>读了 Authorization 但从没判过它</b> ——
+     * {@code userId} 为 null 时照样往下走，最终在 {@code INSERT INTO resume} 被
+     * DB 的 NOT NULL 约束拦下，回给匿名调用方的是 {@code code=500} + <b>原始 SQL 文本</b>。
+     * 也就是说：拦下匿名上传的<b>不是鉴权，而是一次数据库报错</b>。
+     *
+     * <p><b>改法（两道防线）</b>：
+     * <ol>
+     *   <li>本层：{@code userId == null} 直接回 401（业务码，与项目既有口径一致），
+     *       <b>不给 service 任何拿 null userId 去 insert 的机会</b>；</li>
+     *   <li>service 层：{@code ResumeServiceImpl#uploadResume} 再断言一次 ——
+     *       将来若有别的调用方（新端点、内部调用、测试）绕过本层直接进 service，
+     *       那一层同样拒绝，不会静默写出 user_id 为空的脏行。</li>
+     * </ol>
+     * 另有第三道来自 {@code LoginRequiredAuthFilter}（本单新增）：匿名请求在
+     * <b>过滤器阶段</b>就被真 HTTP 401 拦下，根本到不了 Controller。
+     *
+     * <p><b>会不会打断已登录路径</b>：不会。前端 {@code ResumeUpload.vue} 走
+     * {@code request.js} 统一带 {@code Authorization}，正常上传的 userId 非空。
+     */
     @PostMapping("/upload")
     public Result<Map<String, Long>> uploadResume(@RequestParam("file") MultipartFile file, HttpServletRequest request) {
         Long userId = TokenAuth.userId(request.getHeader(JwtUtils.HEADER_NAME));
+        if (userId == null) {
+            // 刻意 return 而不 throw：抛 RuntimeException 会被 GlobalExceptionHandler
+            // 接成 code=500，而"没登录"必须是 401 —— 口径错了比没加校验更糟，
+            // 调用方会照着 500 去查服务端日志，方向从一开始就是错的。
+            log.warn("未登录用户尝试上传简历，已拒绝（未写库、未落盘）");
+            return unauthorized();
+        }
         Long resumeId = resumeService.uploadResume(userId, file);
 
         Map<String, Long> result = new HashMap<>();

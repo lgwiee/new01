@@ -1,7 +1,9 @@
 <script setup>
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
-import { ElDropdown, ElDropdownMenu, ElDropdownItem, ElAvatar, ElIcon } from 'element-plus'
+import {
+  ElDropdown, ElDropdownMenu, ElDropdownItem, ElAvatar, ElIcon, ElPopover, ElMessage
+} from 'element-plus'
 import {
   User,
   Document,
@@ -13,7 +15,12 @@ import {
 import { useUserStore } from '@/store/user'
 import { storeToRefs } from 'pinia'
 import { getToken } from '@/utils/auth'
-import { getUnreadCount } from '@/api/notification'
+import {
+  getUnreadCount,
+  getNotifications,
+  markNotificationRead,
+  markAllNotificationsRead
+} from '@/api/notification'
 
 const router = useRouter()
 const route = useRoute()
@@ -86,6 +93,151 @@ function onUnreadChanged (e) {
   const v = e?.detail?.unreadCount
   if (typeof v === 'number') unreadCount.value = v
   else loadUnread()
+}
+
+// ============================================================
+// 站内通知「页中页小卡片」（T70 §B）
+//
+// 铃铛从"整页跳走"（router.push('/seeker/notifications')）改成就地弹卡片：
+// 用户不必离开当前页就能读完最近的通知；整页通知页保留为「全部」视图。
+//
+// 为什么用 el-popover 而不是 el-dropdown：
+//   el-dropdown 的语义是"选一项菜单项"，它按 item 渲染、点击即收起，且不适合承载
+//   变长的列表 + 头部操作 + 底部入口这种"一块小页面"。el-popover 装的就是任意内容，
+//   还能手动控制开合（点某条通知跳转前需要主动关掉卡片）。
+// ============================================================
+
+/** 卡片最多显示几条未读（工单要求 8~10，这里取 8）。 */
+const NOTI_CARD_SIZE = 8
+
+/** 通知类型 → 对应业务页（T70 §B-4）。没有映射的类型只做"标记已读"，不跳空白页。 */
+const NOTIFICATION_TARGETS = {
+  APPLICATION_STALE: '/seeker/applications'
+}
+
+const popoverVisible = ref(false)
+const notiLoading = ref(false)
+const notiRecords = ref([])
+
+/** 某条通知要跳到哪个业务页；没有目标页返回 null。 */
+function targetOf (n) {
+  return NOTIFICATION_TARGETS[n?.type] || null
+}
+
+/**
+ * 相对时间：卡片里"3 分钟前"比完整时间戳更好读。
+ * 解析失败就退回截断后的原始串，不猜。
+ */
+function relativeTime (v) {
+  if (!v) return ''
+  const t = new Date(String(v).replace(' ', 'T')).getTime()
+  if (Number.isNaN(t)) return String(v).replace('T', ' ').slice(0, 16)
+  const min = Math.floor((Date.now() - t) / 60000)
+  if (min < 1) return '刚刚'
+  if (min < 60) return `${min} 分钟前`
+  const h = Math.floor(min / 60)
+  if (h < 24) return `${h} 小时前`
+  const d = Math.floor(h / 24)
+  if (d < 30) return `${d} 天前`
+  return String(v).replace('T', ' ').slice(0, 10)
+}
+
+/** 把未读数广播出去（与通知页共用同一个 CustomEvent，保证两处徽标一致）。 */
+function broadcastUnread () {
+  try {
+    window.dispatchEvent(new CustomEvent('notification:unread-changed', {
+      detail: { unreadCount: unreadCount.value }
+    }))
+  } catch (e) {
+    // 非浏览器环境忽略；徽标本身会随下次换页自愈
+  }
+}
+
+/** 打开卡片时拉一次最近通知。游客态不发请求（由 openBellGuest 提前拦下）。 */
+async function loadNotiCard () {
+  if (!getToken()) {
+    notiRecords.value = []
+    return
+  }
+  notiLoading.value = true
+  try {
+    const res = await getNotifications({ page: 1, size: NOTI_CARD_SIZE })
+    if (res?.code === 200 && res.data) {
+      notiRecords.value = res.data.records || []
+      // 列表响应里带的 unreadCount 是"全部未读数"，与徽标共用同一个数
+      unreadCount.value = res.data.unreadCount || 0
+    }
+  } catch (e) {
+    // 静默降级：卡片取不到就显示空态，不弹错、不踢登录
+    notiRecords.value = []
+  } finally {
+    notiLoading.value = false
+  }
+}
+
+/**
+ * 游客点铃铛（T70 §B-5）：不请求、不显示徽标，只给一句明确提示，而不是静默。
+ * 与 §A-2 的口径一致。
+ */
+function openBellGuest () {
+  ElMessage.warning('请先登录')
+}
+
+/** 卡片内「全部已读」（复用 /notification/read-all）。 */
+async function readAllInCard () {
+  if (!unreadCount.value) {
+    ElMessage.info('没有未读通知')
+    return
+  }
+  try {
+    const res = await markAllNotificationsRead()
+    if (res?.code === 200) {
+      notiRecords.value.forEach((r) => { r.isRead = 1 })
+      unreadCount.value = res.data?.unreadCount ?? 0
+      broadcastUnread()
+      ElMessage.success(`已把 ${res.data?.markedCount ?? 0} 条标为已读`)
+    } else {
+      ElMessage.error(res?.message || '全部已读失败')
+    }
+  } catch (e) {
+    ElMessage.error(e?.response?.data?.message || '全部已读失败')
+  }
+}
+
+/**
+ * 点某条通知（T70 §B-4）。
+ *
+ * 顺序很重要：**先就地标记已读**（无论有没有目标页，点了就算看过），再按类型跳转。
+ *  - 有目标页（如 APPLICATION_STALE → /seeker/applications）：关掉卡片后 router.push；
+ *    单次 push，不制造多余的历史记录，所以浏览器后退能干净地回到本页。
+ *  - 没有目标页：只标记已读并给一句提示，**不跳空白页**。
+ */
+async function openNotification (n) {
+  if (n.isRead === 0) {
+    try {
+      const res = await markNotificationRead(n.id)
+      if (res?.code === 200) {
+        n.isRead = 1
+        unreadCount.value = Math.max(0, unreadCount.value - 1)
+        broadcastUnread()
+      }
+    } catch (e) {
+      // 标记失败不阻断跳转：目标是"把用户送到该去的地方"，不该被这一步卡住
+    }
+  }
+  const target = targetOf(n)
+  if (!target) {
+    ElMessage.success('已标记为已读')
+    return
+  }
+  popoverVisible.value = false
+  router.push(target)
+}
+
+/** 卡片底部「查看全部」→ 整页通知视图。 */
+function goAllNotifications () {
+  popoverVisible.value = false
+  router.push('/seeker/notifications')
 }
 
 // 换页时刷新徽标：用户可能刚在通知页读完，也可能在别的页面待久了。
@@ -161,22 +313,67 @@ const getInitials = (name) => {
 
       <!-- User Menu -->
       <div class="navbar__user">
-        <!-- 已登录：铃铛（未读徽标）+ 头像下拉 -->
+        <!-- 已登录：铃铛（页中页通知卡片）+ 头像下拉 -->
         <template v-if="isLoggedIn">
-          <button
-            class="navbar__bell"
-            title="站内通知"
-            @click="router.push('/seeker/notifications')"
+          <el-popover
+            v-model:visible="popoverVisible"
+            placement="bottom-end"
+            :width="360"
+            trigger="click"
+            popper-class="noti-popper"
+            @show="loadNotiCard"
           >
-            <el-badge
-              :value="unreadCount"
-              :hidden="!unreadCount"
-              :max="99"
-              class="navbar__bellBadge"
-            >
-              <el-icon :size="18"><Bell /></el-icon>
-            </el-badge>
-          </button>
+            <template #reference>
+              <button class="navbar__bell" title="站内通知">
+                <el-badge
+                  :value="unreadCount"
+                  :hidden="!unreadCount"
+                  :max="99"
+                  class="navbar__bellBadge"
+                >
+                  <el-icon :size="18"><Bell /></el-icon>
+                </el-badge>
+              </button>
+            </template>
+
+            <!-- 卡片（T70 §B）：头部未读数 + 全部已读 / 未读列表 / 底部查看全部 -->
+            <div class="noti-card">
+              <header class="noti-card__head">
+                <span class="noti-card__title">
+                  站内通知
+                  <span v-if="unreadCount" class="noti-card__pill">{{ unreadCount }} 条未读</span>
+                </span>
+                <button
+                  class="noti-card__readall"
+                  :disabled="!unreadCount"
+                  @click="readAllInCard"
+                >全部已读</button>
+              </header>
+
+              <div class="noti-card__list">
+                <p v-if="notiLoading" class="noti-card__empty">加载中…</p>
+                <p v-else-if="!notiRecords.length" class="noti-card__empty">还没有通知</p>
+                <button
+                  v-for="n in notiRecords"
+                  :key="n.id"
+                  class="noti-item"
+                  :class="{ 'noti-item--unread': n.isRead === 0 }"
+                  @click="openNotification(n)"
+                >
+                  <span class="noti-item__dot" :class="{ on: n.isRead === 0 }"></span>
+                  <span class="noti-item__body">
+                    <span class="noti-item__title">{{ n.title }}</span>
+                    <span class="noti-item__content">{{ n.content }}</span>
+                  </span>
+                  <span class="noti-item__time">{{ relativeTime(n.createdAt) }}</span>
+                </button>
+              </div>
+
+              <footer class="noti-card__foot">
+                <button class="noti-card__more" @click="goAllNotifications">查看全部</button>
+              </footer>
+            </div>
+          </el-popover>
 
           <el-dropdown trigger="click" @command="handleCommand">
             <button class="navbar__userBtn">
@@ -209,8 +406,11 @@ const getInitials = (name) => {
           </el-dropdown>
         </template>
 
-        <!-- 未登录：显示登录/注册按钮 -->
+        <!-- 未登录：铃铛（点了给"请先登录"，不请求、无徽标）+ 登录/注册按钮 -->
         <template v-else>
+          <button class="navbar__bell" title="站内通知" @click="openBellGuest">
+            <el-icon :size="18"><Bell /></el-icon>
+          </button>
           <router-link to="/login" class="navbar__authBtn">登录 / 注册</router-link>
         </template>
       </div>
@@ -399,6 +599,171 @@ const getInitials = (name) => {
 
 :deep(.el-dropdown-menu__item--divided) {
   margin-top: 4px;
+}
+
+/* ===== T70 §B：通知「页中页小卡片」=====
+   el-popover 的内容会被 teleport 到 body，但卡片节点仍带本组件的 scope 属性
+   （它们是本组件模板编译出来的），所以 scoped 选择器照样命中。 */
+.noti-card {
+  display: flex;
+  flex-direction: column;
+}
+
+.noti-card__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid #f5f5f4;
+}
+
+.noti-card__title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 600;
+  color: #18181b;
+}
+
+.noti-card__pill {
+  font-size: 11px;
+  font-weight: 600;
+  color: #fff;
+  background: #ef4444;
+  border-radius: 9999px;
+  padding: 2px 8px;
+}
+
+.noti-card__readall {
+  border: none;
+  background: none;
+  padding: 0;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  color: #f97316;
+  cursor: pointer;
+}
+
+.noti-card__readall:disabled {
+  color: #d6d3d1;
+  cursor: not-allowed;
+}
+
+.noti-card__list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 340px;
+  overflow-y: auto;
+  margin: 6px 0;
+}
+
+.noti-card__empty {
+  margin: 0;
+  padding: 26px 0;
+  text-align: center;
+  font-size: 13px;
+  color: #a8a29e;
+}
+
+.noti-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+  text-align: left;
+  border: none;
+  background: none;
+  border-radius: 10px;
+  padding: 10px;
+  font-family: inherit;
+  cursor: pointer;
+  transition: background 0.15s;
+}
+
+.noti-item:hover {
+  background: #fafaf9;
+}
+
+.noti-item--unread {
+  background: #fffbf5;
+}
+
+.noti-item--unread:hover {
+  background: #fff7ed;
+}
+
+.noti-item__dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #e7e5e4;
+  margin-top: 6px;
+}
+
+.noti-item__dot.on {
+  background: #ef4444;
+}
+
+.noti-item__body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.noti-item__title {
+  font-size: 13px;
+  font-weight: 600;
+  color: #18181b;
+  line-height: 1.4;
+}
+
+.noti-item__content {
+  font-size: 12px;
+  color: #78716c;
+  line-height: 1.5;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.noti-item__time {
+  flex: none;
+  margin-top: 2px;
+  font-size: 11px;
+  color: #a8a29e;
+  white-space: nowrap;
+}
+
+.noti-card__foot {
+  border-top: 1px solid #f5f5f4;
+  padding-top: 8px;
+}
+
+.noti-card__more {
+  width: 100%;
+  padding: 6px 8px;
+  border: none;
+  background: none;
+  border-radius: 8px;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  color: #57534e;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+
+.noti-card__more:hover {
+  color: #f97316;
+  background: #fafaf9;
 }
 
 @media (max-width: 768px) {

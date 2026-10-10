@@ -12,6 +12,7 @@
  */
 import { ref, reactive, computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
+import { ElMessage } from 'element-plus'
 import {
   getApplications,
   createApplication,
@@ -125,10 +126,12 @@ async function loadHealth () {
 }
 
 async function submitAdd () {
-  errorMsg.value = ''
   const jobId = Number(addForm.jobId)
   if (!jobId) {
-    errorMsg.value = '请填写岗位 ID'
+    // T70 §A-2：这句原来写进页面顶部的 errorMsg，而提交按钮在 el-dialog 里、
+    // 遮罩一拉就把顶部提示盖住了 —— 点「加入」等于没有任何反馈。
+    // 弹窗内的校验/结果必须用不会被遮罩挡住的 ElMessage 提示。
+    ElMessage.warning('请填写岗位 ID')
     return
   }
   addSubmitting.value = true
@@ -145,11 +148,12 @@ async function submitAdd () {
       flash('已加入投递流水线')
       await loadList()
     } else {
-      // 去重就是在这里生效的：后端会回"该岗位已在投递流水线中（投递ID=…）"
-      errorMsg.value = res?.message || '添加失败'
+      // 去重就是在这里生效的：后端会回"该岗位已在投递流水线中（投递ID=…）"。
+      // 这条信息同样会被弹窗遮罩挡住，所以走 ElMessage 而不是顶部 errorMsg。
+      ElMessage.error(res?.message || '添加失败')
     }
   } catch (e) {
-    errorMsg.value = e?.response?.data?.message || '添加失败'
+    ElMessage.error(e?.response?.data?.message || '添加失败')
   } finally {
     addSubmitting.value = false
   }
@@ -443,7 +447,10 @@ onMounted(async () => {
 .my-applications {
   max-width: 1200px;
   margin: 0 auto;
-  padding: 32px 24px 64px;
+  /* T71 §B：32px → 96px。导航栏是 position:fixed（底边 64/65px），
+     原先这个上内边距只有 32px ⇒ 标题「我的投递」的 top=32 被盖住 33px（实测）。
+     96px 与 JobList.vue 的 .page-header 取同一个值，不新造数值。 */
+  padding: 96px 24px 64px;
 }
 
 .page-head {

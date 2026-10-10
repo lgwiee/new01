@@ -1,7 +1,7 @@
 <script setup>
 import { ref, onMounted, computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ArrowLeft, Money, Location, Briefcase, Loading } from '@element-plus/icons-vue'
+import { ArrowLeft, Money, Location, Briefcase, Loading, TopRight } from '@element-plus/icons-vue'
 import { getJobDetail, getJobCredibility } from '@/api/job'
 import CompanyVerifyPanel from '@/components/business/CompanyVerifyPanel.vue'
 
@@ -58,6 +58,82 @@ function sourceLabel(source) {
   return source === 'boss' ? 'BOSS' : source === 'zhilian' ? '智联' : source
 }
 
+/**
+ * 来源平台的**完整**名称，用于「该岗位来自 X」这类整句。
+ *
+ * <p>与紧凑的 {@link sourceLabel}（徽标里只放得下「BOSS」两个字）分开：
+ * 徽标要短，句子要说全 —— 一句「该岗位来自 BOSS」读着像截断的。
+ * 这两个名字是**数据来源的客观事实**（岗位确实是从这个平台采的），不是冒名，保留。
+ */
+function sourceFullLabel(source) {
+  if (!source) return '外部平台'
+  return source === 'boss' ? 'BOSS 直聘' : source === 'zhilian' ? '智联招聘' : source
+}
+
+// ==================== T71 §E：去官网投递 ====================
+// 数据早就有了：job 表有 source_url（后端 JobDetailResponse 已返回 sourceUrl），
+// 只是这个页面从来没把入口做出来（原注释写着"投递、收藏…不在本轮范围"）。
+// 用户的原话是：「都没有这个按钮，怎么跳转，要么就实现，要么就告诉别人要去官网投递」。
+// 本轮按**引导去官网**做：站内投递流程（写 application 表、状态机、去重）不在本轮范围，
+// 报告里要写明这一点，不能让人以为站内投递已经能用了。
+//
+// 为什么用 <a target="_blank" rel="noopener noreferrer"> 而不是 window.open：
+//   rel=noopener 让新页面拿不到本页的 window.opener（否则对方页面可以改写本页地址做钓鱼），
+//   noreferrer 顺带不带 Referer —— 我们只是把人送过去，不递送额外信息。
+
+// ==================== T71 §F：已核验 / 未核验 徽标 ====================
+// 数据来源：**已经加载的** verification（来自 /job/{id}/credibility 的 companyVerification 段）。
+// 那个接口只读 company_verify_cache，**一次天眼调用都不发** ⇒ 展示徽标零额度消耗。
+// 绝不为了"让徽标好看"去主动调一次核验。
+//
+// 口径红线（沿用 T29/T19 的不对称原则）：**只允许"信息不足"降档，绝不把"没证据"当成"有假"**。
+// 所以：
+//   - 拿到工商数据（VERIFIED / STAFFING / ABNORMAL）→ 「✅ 已核验」，异常单独提示；
+//   - NOT_FOUND（工商库里确实检索不到）→ 如实说「查无此企业」，**不写成"已核验"**；
+//   - UNKNOWN（我们没查成：无凭证/额度用尽/匿名公司名）→ 「无法核验」+ 原样转述原因；
+//   - UNCHECKED（还没查过）→ 「未核验」+ 「建议去官网确认后再投递」。
+// 后三种**都不是**"这家公司有问题"，文案上必须区分开。
+const VERIFY_HAS_BASIS = ['VERIFIED', 'STAFFING', 'ABNORMAL']
+
+const hasVerifyBasis = computed(() => VERIFY_HAS_BASIS.includes(verification.value?.status))
+
+const verifyState = computed(() => {
+  const v = verification.value
+  // 结论本身没取到（请求失败/服务未响应）时，**不能**断言"尚未做过核验"——
+  // 那是在替后端下结论。如实说"没取到"。
+  if (!v) {
+    return { cls: 'muted', text: '未核验', hint: '尚未取到该岗位的企业核验结论（可能服务未响应），建议去官网确认后再投递。' }
+  }
+  const st = v.status || 'UNCHECKED'
+  switch (st) {
+    case 'VERIFIED':
+      return { cls: 'ok', text: '✅ 已核验', hint: `已在工商登记库中核到主体：${v.matchedName || '—'}` }
+    case 'STAFFING':
+      return { cls: 'ok', text: '✅ 已核验', hint: `已在工商登记库中核到主体：${v.matchedName || '—'}（经营范围含劳务服务牌照）` }
+    case 'ABNORMAL':
+      return { cls: 'warn', text: '⚠ 已核验 · 登记状态异常', hint: `工商登记状态为「${v.regStatus || '异常'}」，投递前请先去官网确认。` }
+    case 'NOT_FOUND':
+      return { cls: 'warn', text: '查无此企业', hint: '在工商登记库中检索不到该名称 —— 这不等于企业虚假（平台可能对部分岗位隐藏真实公司名），但投递前建议先去官网核实。' }
+    case 'UNKNOWN':
+      return { cls: 'muted', text: '无法核验', hint: v.note || '本次未能完成核验（可能无凭证或额度用尽）。' }
+    default:
+      return { cls: 'muted', text: '未核验', hint: '该岗位尚未做过企业主体核验，建议去官网确认后再投递。' }
+  }
+})
+
+/** 徽标悬停时展示的依据摘要（展开看则是下面那块 .verify-basis）。 */
+const verifyBasisText = computed(() => {
+  const v = verification.value
+  if (!v) return '尚未读取核验结论'
+  const parts = [`核验结论：${v.statusLabel || '-'}`]
+  if (v.matchedName) parts.push(`工商全名：${v.matchedName}`)
+  if (v.creditCode) parts.push(`统一社会信用代码：${v.creditCode}`)
+  if (v.regStatus) parts.push(`登记状态：${v.regStatus}`)
+  if (v.checkedAt) parts.push(`核验时间：${formatDateTime(v.checkedAt)}`)
+  parts.push(v.fromCache ? '本次读的是本地缓存（0 次外部调用）' : '来源：本次核验结果')
+  return parts.join('\n')
+})
+
 async function load() {
   loading.value = true
   error.value = ''
@@ -104,7 +180,9 @@ onMounted(load)
 
       <div v-else-if="error" class="state-box">
         <p class="state-error">{{ error }}</p>
-        <button class="back-btn" @click="router.push('/jobs')">回到职位列表</button>
+        <!-- T70 §A-2：这里原来写的是 '/jobs' —— 该路由不存在，会命中 catch-all 被弹回首页
+             （游客点"回到职位列表"却回了首页）。改为真实的职位列表路径。 -->
+        <button class="back-btn" @click="router.push('/seeker/jobs')">回到职位列表</button>
       </div>
 
       <template v-else-if="job">
@@ -156,6 +234,76 @@ onMounted(load)
             </div>
           </dl>
         </header>
+
+        <!-- ==================== T71 §E + §F：投递入口 + 核验徽标 ====================
+             放在详情头部正下方（页面最显眼的位置），因为它俩回答的是同一个问题：
+             「这个岗位要不要投、去哪儿投」。
+             数据全部来自**已经加载的** job 与 verification —— 不新增任何请求；
+             核验结论尤其如此：只读 company_verify_cache，**一次天眼调用都不发**。 -->
+        <section class="apply-box">
+          <div class="apply-box__badges">
+            <span class="verify-badge" :class="'verify-badge--' + verifyState.cls"
+                  :title="verifyBasisText">{{ verifyState.text }}</span>
+            <span v-if="job.credibilityLevel" :class="credibilityClass(job.credibilityLevel)">
+              {{ job.credibilityLevel }} {{ job.credibilityLabel }}
+            </span>
+          </div>
+
+          <div class="apply-box__action">
+            <a v-if="job.sourceUrl" class="apply-btn"
+               :href="job.sourceUrl" target="_blank" rel="noopener noreferrer">
+              <el-icon><TopRight /></el-icon> 去官网投递
+            </a>
+            <span v-if="job.sourceUrl" class="apply-note">
+              该岗位来自 {{ sourceFullLabel(job.source) }}，投递在对方官网完成
+            </span>
+            <span v-else class="apply-note apply-note--muted">
+              该岗位未提供官网链接，无法一键跳转投递
+            </span>
+          </div>
+        </section>
+
+        <p class="verify-hint" :class="'verify-hint--' + verifyState.cls">{{ verifyState.hint }}</p>
+
+        <!-- 核验依据：把「凭什么这么说」摊开可核对，而不是只给一个徽标。
+             用原生 <details> —— 零依赖、默认收起不占版面、无键盘可达性问题。 -->
+        <details v-if="hasVerifyBasis" class="verify-basis">
+          <summary>查看核验依据</summary>
+          <dl>
+            <div v-if="verification.matchedName" class="verify-basis__row">
+              <dt>工商全名</dt><dd>{{ verification.matchedName }}</dd>
+            </div>
+            <div v-if="verification.creditCode" class="verify-basis__row">
+              <dt>统一社会信用代码</dt><dd class="verify-basis__mono">{{ verification.creditCode }}</dd>
+            </div>
+            <div v-if="verification.regStatus" class="verify-basis__row">
+              <dt>登记状态</dt><dd>{{ verification.regStatus }}</dd>
+            </div>
+            <div v-if="verification.legalPerson" class="verify-basis__row">
+              <dt>法定代表人</dt><dd>{{ verification.legalPerson }}</dd>
+            </div>
+            <div v-if="verification.establishedAt" class="verify-basis__row">
+              <dt>成立日期</dt><dd>{{ verification.establishedAt }}</dd>
+            </div>
+            <div v-if="verification.staffingTerms?.length" class="verify-basis__row">
+              <dt>用工服务牌照</dt><dd>{{ verification.staffingTerms.join('、') }}</dd>
+            </div>
+            <div class="verify-basis__row">
+              <dt>核验时间</dt>
+              <dd>
+                {{ formatDateTime(verification.checkedAt) }}
+                <span v-if="verification.fromCache" class="verify-basis__cache">· 来自本地缓存，0 次外部调用</span>
+              </dd>
+            </div>
+            <div v-if="verification.note" class="verify-basis__row">
+              <dt>备注</dt><dd>{{ verification.note }}</dd>
+            </div>
+          </dl>
+          <p class="verify-basis__disclaimer">
+            核验的是企业在<b>工商登记库</b>里的主体信息，<b>核验不了"岗位真假"</b>；
+            查不到只说明该名称在工商库中检索不到，不等于这家企业有问题。
+          </p>
+        </details>
 
         <section v-if="job.employerTypeLabel" class="detail-section">
           <h2 class="section-title">
@@ -328,6 +476,129 @@ onMounted(load)
   color: #78716c;
   background: #f5f5f4;
   border: 1px solid #e7e5e4;
+}
+
+/* ===== T71 §E + §F：投递入口 + 核验徽标 ===== */
+.apply-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  background: #fff;
+  border: 1px solid #e7e5e4;
+  border-radius: 16px;
+  padding: 16px 24px;
+  margin-bottom: 12px;
+}
+
+.apply-box__badges {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* 核验徽标：三种色只表达"核验到什么程度"，不表达"企业好坏"。
+   ok=拿到工商数据 warn=有结论但需留意 muted=没结论（未核验/无法核验） */
+.verify-badge {
+  display: inline-block;
+  padding: 3px 10px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 20px;
+  cursor: help;
+}
+
+.verify-badge--ok { color: #15803d; background: #dcfce7; border: 1px solid #86efac; }
+.verify-badge--warn { color: #b45309; background: #fef3c7; border: 1px solid #fcd34d; }
+.verify-badge--muted { color: #57534e; background: #f5f5f4; border: 1px solid #e7e5e4; }
+
+.apply-box__action {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.apply-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 9px 20px;
+  border-radius: 10px;
+  background: #f97316;
+  color: #fff;
+  font-size: 14px;
+  font-weight: 600;
+  text-decoration: none;
+  transition: all 0.18s ease;
+}
+
+.apply-btn:hover {
+  background: #ea580c;
+  box-shadow: 0 4px 14px rgba(249, 115, 22, 0.32);
+}
+
+.apply-note { font-size: 13px; color: #78716c; }
+.apply-note--muted { color: #a8a29e; }
+
+.verify-hint {
+  font-size: 12px;
+  line-height: 1.7;
+  margin: 0 0 16px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: #fafaf9;
+  border-left: 3px solid #d6d3d1;
+  color: #78716c;
+}
+
+.verify-hint--ok { border-left-color: #86efac; color: #15803d; background: #f0fdf4; }
+.verify-hint--warn { border-left-color: #fcd34d; color: #92400e; background: #fffbeb; }
+
+.verify-basis {
+  background: #fff;
+  border: 1px solid #e7e5e4;
+  border-radius: 16px;
+  padding: 12px 20px;
+  margin-bottom: 16px;
+  font-size: 13px;
+}
+
+.verify-basis summary {
+  cursor: pointer;
+  color: #4338ca;
+  font-weight: 500;
+  outline: none;
+}
+
+.verify-basis dl { margin: 10px 0 0; }
+
+.verify-basis__row {
+  display: flex;
+  gap: 12px;
+  line-height: 24px;
+}
+
+.verify-basis__row dt {
+  width: 130px;
+  flex: none;
+  color: #a8a29e;
+}
+
+.verify-basis__row dd { margin: 0; color: #292524; word-break: break-all; }
+.verify-basis__mono { font-family: ui-monospace, Consolas, monospace; }
+.verify-basis__cache { color: #a8a29e; }
+
+.verify-basis__disclaimer {
+  font-size: 12px;
+  color: #78716c;
+  line-height: 1.7;
+  margin: 10px 0 0;
+  padding-top: 8px;
+  border-top: 1px dashed #e7e5e4;
 }
 
 .detail-section {

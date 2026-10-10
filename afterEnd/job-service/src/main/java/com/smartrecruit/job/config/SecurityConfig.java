@@ -2,6 +2,7 @@ package com.smartrecruit.job.config;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.smartrecruit.common.security.AdminOnlyAuthFilter;
+import com.smartrecruit.common.security.LoginRequiredAuthFilter;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
@@ -71,5 +72,84 @@ public class SecurityConfig {
                 // 调用方共两处，详见本类 javadoc（后台采集线程那份已显式透传 token）。
                 AdminOnlyAuthFilter.rule("POST", "/api/job/ingest")
         ));
+    }
+
+    /**
+     * 「必须登录」闸门（T68/§B）：{@code /api/job/**} 全部要求有效身份，<b>白名单为空</b>。
+     *
+     * <p><b>本服务是本单"漏网"最集中的地方</b>。T54/B 只收掉了四个管理端统计接口 +
+     * 三条写操作，剩下的读接口<b>整片是匿名可访问的</b>（实测 {@code GET /api/job/list}
+     * 未登录返回 200 + 完整岗位数据）。挂上本闸门后一次收干净，清单如下：
+     * <table border="1">
+     *   <tr><th>端点</th><th>为什么该要求登录</th></tr>
+     *   <tr><td>{@code GET /job/list}、{@code GET /job/detail/{id}}</td>
+     *       <td>岗位列表/详情。工单 §B-5 明确：按"全收紧"口径应要求 token</td></tr>
+     *   <tr><td>{@code GET /job/filter-options}</td>
+     *       <td>筛选项字典；求职端 JobList 页在登录后才有意义</td></tr>
+     *   <tr><td>{@code GET /job/employer-stats}、{@code GET /job/credibility-stats}、
+     *       {@code GET /job/{id}/credibility}</td>
+     *       <td>T19 招聘方身份 / 可信度分析结果，属业务数据</td></tr>
+     *   <tr><td>{@code GET /job/refresh-candidates}、{@code POST /job/refresh}、
+     *       {@code POST /job/{id}/status/sync}</td>
+     *       <td>T23 重新采集计划；后两个是 POST（会写缓存/产生计划）</td></tr>
+     *   <tr><td><b>{@code POST /job/{id}/verify-company}、{@code POST /job/verify-companies}</b></td>
+     *       <td><b>最需要收的一对</b>：它们是<b>会消耗天眼AI 按次额度</b>的写操作
+     *           （单条单家一次调用；{@code force=true} 时无视缓存重查）。
+     *           匿名可调意味着<b>任何人刷新一下页面就能烧掉账号额度</b>，
+     *           且属"用户付费资源"，风险等级高于本单其余任何一条读接口。</td></tr>
+     *   <tr><td>{@code GET /job/verify-quota-note}</td>
+     *       <td>额度说明文案；虽无害，但与上面两个同属 T29 一组，一并纳入</td></tr>
+     * </table>
+     *
+     * <p><b>白名单为什么是空的（T71 §A 口径回撤）</b>：本白名单在 T69 曾放过 5 条 GET
+     * （{@code /job/list}、{@code /job/filter-options}、{@code /job/detail/&#42;}、
+     * {@code /job/&#42;/credibility}、{@code /job/verify-quota-note}），
+     * 对应「游客可看职位列表 + 职位详情」这两页。<b>2026-10-10 用户以服务器负担为由撤销了这次放行</b>：
+     *
+     * <blockquote>「职位页就不应该向游客展示，它如果在服务器上，会有很大的负担」</blockquote>
+     *
+     * 支撑这个判断的是实测而不是感觉：首页 {@code Home.vue} <b>没有任何 {@code @/api} 引用</b>，
+     * 真浏览器实测游客打开首页发出的 {@code /api} 请求数 = <b>0</b>
+     * ⇒ <b>首页公开 = 零服务器负担</b>；而职位列表/详情<b>每次都是完整后端链路</b>
+     * （网关 → JVM → SQL），匿名开放时可被脚本无限刷。
+     * 所以本轮<b>只保留首页公开，白名单回到空</b> —— 即恢复 T68 原设计的
+     * 「岗位服务没有『登录前必须能进的页』」。
+     *
+     * <p><b>撤回这 5 条 ≠ 降低保护面</b>：管理端统计、采集入库、工商核验
+     * （会消耗天眼 AI 按次额度）、上下线与删除等写操作本来就在保护面里，一条未减；
+     * 现在列表 / 详情 / 筛选项 / 可信度读接口也一并回到保护面内。
+     *
+     * <p><b>连带影响（前后端必须同批改）</b>：前端 {@code router/guards.js} 的
+     * {@code publicRoutes} 已同步去掉 {@code JobList} / {@code JobDetail}（只留 {@code SeekerHome}）。
+     * 只改前端不改这里 ⇒ 接口仍匿名可访问（门锁了窗还开着）；
+     * 只改这里不改前端 ⇒ 游客点进职位列表会整页 401。两侧是同一件事的两半。
+     *
+     * <p><b>白名单为空也不许写成 {@code /api/job/&#42;&#42;} 来"放行"</b>：那会把上面整片管理端与写操作
+     * 一起放出去。将来若要再放行某一页，必须逐条按「HTTP 方法 + 精确路径」声明。
+     *
+     * <p><b>内部 Feign 调用（逐个核对结论）</b>：
+     * <ul>
+     *   <li>match-service {@code JobFeignClient} → {@code GET /api/job/detail/{jobId}}、
+     *       {@code GET /api/job/list}。调用点是 {@code /api/match/recommend|calculate|
+     *       recommend/{id}/{jobId}}，全部在 Tomcat 请求线程里，且发起方在
+     *       T62/T67 之后一律要求登录 ⇒ 拦截器能拿到并透传<b>调用者本人</b>的 token；</li>
+     *   <li>admin-service {@code JobFeignClient} → 三个统计接口 + {@code /api/job/ingest}。
+     *       统计接口在请求线程里透传管理员 token；{@code ingest} 跑在
+     *       {@code crawl-task} 后台线程（拦截器拿不到请求上下文），已在 T56 由
+     *       {@code AdminController#startSpider} 在请求线程里把管理员 token 抓下来显式传参
+     *       （见 {@code CrawlTaskServiceImpl#ingest}）；</li>
+     *   <li>job-service 自身<b>没有</b> {@code @Scheduled} 任务，不存在"后台线程自己调自己"的情况。</li>
+     * </ul>
+     * 所以本闸门不需要为内部调用开任何豁免通道 —— <b>内部调用本来就是有身份的</b>。
+     */
+    @Bean
+    public LoginRequiredAuthFilter loginRequiredAuthFilter(ObjectMapper objectMapper) {
+        return new LoginRequiredAuthFilter(objectMapper,
+                List.of(LoginRequiredAuthFilter.rule("*", "/api/**")),
+                // T71 §A：白名单撤回为空 —— 用户以「服务器负担」为由撤销 T69 的游客放行，只留首页。
+                // 首页 Home.vue 零接口调用（实测 /api 请求数 = 0），所以它公开不占任何保护面；
+                // 而职位列表/详情每次都要走后端链路，匿名开放可被无限刷 ⇒ 一律要求登录。
+                // 将来若要再放行某页，必须按「HTTP 方法 + 精确路径」逐条声明，不能写 /api/job/**。
+                List.of());
     }
 }

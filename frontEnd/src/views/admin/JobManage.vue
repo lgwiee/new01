@@ -294,6 +294,10 @@ const handleStatusChange = async (row) => {
     if (res?.code === 200) {
       row.status = newStatus === 1 ? 'open' : 'draft'
       ElMessage.success(newStatus === 1 ? '已上线' : '已下线')
+    } else {
+      // T70 §A-2：原先只有 code===200 才有提示，非 200（业务拒绝）既不提示也不回滚，
+      // 按钮点了像没反应。补上失败提示。
+      ElMessage.error(res?.message || '状态更新失败')
     }
   } catch {
     ElMessage.error('状态更新失败')
@@ -301,19 +305,28 @@ const handleStatusChange = async (row) => {
 }
 
 const handleDelete = async (row) => {
+  // T70 §A-2：原先 user-cancel 与请求失败共用同一个空 catch —— 请求真的失败时
+  // 界面毫无反应。这里把"取消"与"失败"分开：取消静默，失败必须提示。
   try {
     await ElMessageBox.confirm('确定删除该岗位吗？删除后不可恢复。', '确认删除', {
       confirmButtonText: '删除',
       cancelButtonText: '取消',
       type: 'warning'
     })
+  } catch {
+    return // 用户点了取消/关闭，静默返回
+  }
+  try {
     const res = await deleteJob(row.id)
     if (res?.code === 200) {
       tableData.value = tableData.value.filter(j => j.id !== row.id)
       total.value--
       ElMessage.success('删除成功')
+    } else {
+      ElMessage.error(res?.message || '删除失败')
     }
-  } catch {
+  } catch (e) {
+    ElMessage.error(e?.response?.data?.message || '删除失败')
   }
 }
 
