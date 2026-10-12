@@ -263,35 +263,70 @@ function sourceFullLabel(source) {
   return source === 'boss' ? 'BOSS 直聘' : source === 'zhilian' ? '智联招聘' : source
 }
 
-// ==================== T72 §5：评分环里的分数不要被弧线切掉 ====================
+// ==================== T73 §A：评分环里的分数不要被弧线切掉（判据必须量 DOM） ====================
 /**
- * 问题（用户截图 + CDP 实测）：SVG 环 124×124、半径 54、线宽 10 ⇒ **内孔直径 98px**；
- * 而环里那行文字（分数 + 「分」）在 40px 字号下实测总宽约 115~140px
- * ⇒ 溢出 40px 上下，最左边那位数字被压在弧线下面（截图里那个残缺的「9」）。
+ * 问题（用户截图）：SVG 环 124×124、半径 54、线宽 10 ⇒ **内孔直径 98px**；
+ * 环里那行文字（分数 + 「分」）在基准字号下比内孔还宽，最左边那位数字被压在弧线下面。
  *
- * <p>修法：**按真实渲染宽度把分数缩到放得下**，而不是按字符数查一张估算表。
- * 估算表要先知道"数字占几个像素"（依赖字体、字距、是否等宽），猜错一档就还是溢出；
- * 直接量 `getBoundingClientRect().width` 拿到的是**这台机器上这个字体**的真实宽度，
- * 换字体、换字号、将来分数变成三位小数都不会失效。
+ * <h3>⚠️ 上一版（T72）为什么没修干净 —— 这条比代码本身更值得记</h3>
  *
- * <h3>为什么是"量一次 + 算一次"而不是循环收敛</h3>
- * 只有 `.big-score` 的字号会变，「分」固定 14px、间距固定 2px，所以
- * <pre>
- *   需要的数字宽度 = 可用宽度 − 「分」宽 − 间距
- *   新字号        = 基准字号 × 需要的数字宽度 ÷ 当前数字宽度
- * </pre>
- * 是线性关系，一次就到位（宽高比在这里是常数）。
+ * <p>T72 用 `canvas.measureText` 量出"文字总宽 88.08px ≤ 88.2px"，判定达标；
+ * 而 DSH 量 **DOM** 得到 101px，对内孔 98px **仍然溢出约 3px**。
+ *
+ * <p>差别不在"谁算错了"，而在**两种量法量的不是同一个东西**：
+ * `canvas.measureText` 只按字体度量算一段字符串的宽度，它<b>看不见</b>
+ * flex 容器里 `.ring-inner` 的 `gap`、`.big-score` 的 `letter-spacing: -0.04em`、
+ * 元素的盒模型、以及字体回退后实际用的那套字形度量。
+ * 也就是说 —— <b>凡"文字是否放得下"的判定，只有一个可信来源：元素自己的 `getBoundingClientRect()`。</b>
+ * 这条口径已写进 T73 交付报告，后续不要再回到 canvas 量法。
+ *
+ * <h3>修法：量 → 缩 → <b>再量</b>（把验收判据变成循环的退出条件）</h3>
+ *
+ * <p>"量一次 + 按比例算一次"没有复核环节：只要线性假设不成立（字体回退、亚像素取整、
+ * 根字号不是 16px 导致写死的基准 40 与实际不符），算出来的字号就是错的，而且没人会发现。
+ * 所以这里做成小循环（上限 5 轮），退出条件**就是验收判据本身**：
+ * `.ring-inner` 的 DOM 实测宽度 ≤ 内孔 × 90%。最终状态是<b>量出来的</b>，不是<b>算出来的</b>。
+ *
+ * <p>另外两处不再写死：
+ * <ul>
+ *   <li>内孔直径从 SVG 的 `r` / `stroke-width` 现算（改环尺寸不用再手工同步常量）；</li>
+ *   <li>基准字号与 gap 都取自 `getComputedStyle` —— 写死 `40` 时，只要根字号不是 16px，
+ *       `2.5rem` 就不是 40px，目标字号会被系统性算大。</li>
+ * </ul>
  */
 const ringInnerEl = ref(null)
 
-/** 内孔直径 98px（= 2 × (54 半径 − 5 半线宽)），取其 90% 作为文字可用宽度上限。 */
-const RING_HOLE = 98
-/** 与 .big-score 的 CSS 基准字号（2.5rem）保持一致；JS 只在这个基准上做缩放。 */
-const SCORE_BASE_FONT = 40
+/** 内孔直径兜底值（= 2 × (54 半径 − 5 半线宽)）。真实值由 holeDiameter() 从 SVG 现算。 */
+const RING_HOLE_FALLBACK = 98
+/** 文字可用宽度 = 内孔 × 90%（工单口径）。 */
+const RING_FIT_RATIO = 0.9
+/**
+ * 在「内孔 × 90%」之上再留的余量（像素）。
+ *
+ * <p>为什么需要它：T72 那一版在本机 DOM 实测落在 **88.08px**，而判据是 **88.2px** ——
+ * 只小 0.12px。这不是"达标"，是"贴着边界过关"：判据本身要容忍的误差
+ * （亚像素取整、字体回退换度量、根字号变化）远大于 0.12px，
+ * 所以同一份产物在另一台机器上量出溢出是完全可能的（DSH 的复验就是如此）。
+ * 留 2px 之后落点在 85.6px 上下，判据从"擦边"变成"有余量"。
+ *
+ * <p>注意这只会让结果**更严**（≤86.2px ⊂ ≤88.2px），不是放宽口径。
+ */
+const RING_FIT_SAFETY = 2
 /** 再挤也不小于 16px —— 分数是这一页最重要的数字，缩成一条线就失去意义了。 */
 const SCORE_MIN_FONT = 16
-/** 「分」与数字之间的 gap（见 .ring-inner 的 gap: 2px）。 */
-const SCORE_UNIT_GAP = 2
+/** 最多缩几轮。正常 1~2 轮收敛；上限只用于防"字体度量异常导致来回抖"时死循环。 */
+const FIT_MAX_PASSES = 5
+
+/** 内孔直径 = 2 × (半径 − 半线宽)，读的是页面上那个 SVG 的真实属性。 */
+function holeDiameter() {
+  const circle = ringInnerEl.value?.parentElement?.querySelector('.big-ring circle')
+  if (!circle) return RING_HOLE_FALLBACK
+  const r = parseFloat(circle.getAttribute('r'))
+  const strokeWidth = parseFloat(circle.getAttribute('stroke-width'))
+  return Number.isFinite(r) && Number.isFinite(strokeWidth)
+    ? 2 * (r - strokeWidth / 2)
+    : RING_HOLE_FALLBACK
+}
 
 async function fitScoreFont() {
   const inner = ringInnerEl.value
@@ -300,23 +335,31 @@ async function fitScoreFont() {
   const unitEl = inner.querySelector('.score-unit')
   if (!scoreEl) return
 
-  // 1) 先复位到 CSS 基准字号再量 —— 否则上一轮缩过的字号会污染这一轮的测量，
-  //    反复切换数据时字号只会越缩越小（单调收敛到最小值）。
+  // 判据 88.2px，实现上再留 2px 余量 ⇒ 86.2px（理由见 RING_FIT_SAFETY）
+  const budget = Math.max(0, holeDiameter() * RING_FIT_RATIO - RING_FIT_SAFETY)
+
+  // 先复位到 CSS 基准字号再量 —— 否则上一轮缩过的字号会污染这一轮的测量，
+  // 反复切换数据时字号只会越缩越小（单调收敛到最小值）。
   scoreEl.style.fontSize = ''
-  void inner.offsetWidth // 强制同步回流，保证下面量到的是复位后的真实宽度
+  void inner.offsetWidth // 强制同步回流，保证量到的是复位后的真实宽度
 
-  const unitW = unitEl ? unitEl.getBoundingClientRect().width : 0
-  const totalW = inner.getBoundingClientRect().width
-  const budget = RING_HOLE * 0.9 // 判据：文字总宽 ≤ 内孔宽度的 90%
+  for (let pass = 0; pass < FIT_MAX_PASSES; pass++) {
+    // ★ 退出条件 = 验收判据：容器**实测**宽度（含 gap）放得下就收工
+    if (inner.getBoundingClientRect().width <= budget) return
 
-  if (totalW <= budget) return // 本来就放得下（如 3 位整数分），保持原样，不做无谓缩放
+    const unitW = unitEl ? unitEl.getBoundingClientRect().width : 0
+    const gap = parseFloat(getComputedStyle(inner).columnGap) || 0
+    const scoreW = scoreEl.getBoundingClientRect().width
+    const scoreBudget = budget - unitW - gap
+    if (scoreW <= 0 || scoreBudget <= 0) return
 
-  const scoreW = scoreEl.getBoundingClientRect().width
-  const scoreBudget = budget - unitW - SCORE_UNIT_GAP
-  if (scoreW <= 0 || scoreBudget <= 0) return
-
-  const next = Math.max(SCORE_MIN_FONT, Math.floor(SCORE_BASE_FONT * scoreBudget / scoreW))
-  scoreEl.style.fontSize = next + 'px'
+    // 基准字号取**计算值**，不写死 40（`.big-score` 是 2.5rem，根字号一变 40 就错了）
+    const curFont = parseFloat(getComputedStyle(scoreEl).fontSize) || SCORE_MIN_FONT
+    const next = Math.max(SCORE_MIN_FONT, Math.floor(curFont * scoreBudget / scoreW))
+    if (next >= curFont) return // 已经缩不动了（再算还是同一个值），别空转
+    scoreEl.style.fontSize = next + 'px'
+    void inner.offsetWidth // 强制同步回流，下一轮量到的是新字号下的真实宽度
+  }
 }
 
 // 分数是异步取回的，且字体可能晚于 DOM 就绪 —— 两个条件都满足后再量。
@@ -361,25 +404,32 @@ onMounted(loadDetail)
       <!-- ========== 左侧：匹配分析 ========== -->
       <aside class="left-panel">
         <div class="match-header">
-          <svg class="big-ring" viewBox="0 0 124 124" width="124" height="124">
-            <circle cx="62" cy="62" r="54" fill="none" stroke="#f5f5f4" stroke-width="10" />
-            <circle
-              cx="62" cy="62" r="54"
-              fill="none"
-              :stroke="bandTheme.color"
-              stroke-width="10"
-              stroke-linecap="round"
-              :stroke-dasharray="2 * Math.PI * 54"
-              :stroke-dashoffset="ringOffset"
-              transform="rotate(-90 62 62)"
-            />
-          </svg>
-          <!-- T72 §5：这个容器是等分数渲染完后量宽度的对象（见 fitScoreFont） -->
-          <div class="ring-inner" ref="ringInnerEl">
-            <span class="big-score" :style="{ color: bandTheme.color }">
-              {{ detail.matchScore }}
-            </span>
-            <span class="score-unit">分</span>
+          <!-- T73 §A：环与环内文字必须共用一个 124×124 的定位容器。
+               改之前 .ring-inner 是相对 .match-header（比环高：环 + 评级标签 + 可能还有 gate 提示）
+               做 top:50% 居中的 —— 于是"居中"居到了**整个 header** 的中心，
+               文字比环心低了 30.5px（DOM 实测），下半部分直接压在弧线上。
+               这正是用户截图里"分数被弧线切掉"的主因，比拼宽度重要得多。 -->
+          <div class="ring-wrap">
+            <svg class="big-ring" viewBox="0 0 124 124" width="124" height="124">
+              <circle cx="62" cy="62" r="54" fill="none" stroke="#f5f5f4" stroke-width="10" />
+              <circle
+                cx="62" cy="62" r="54"
+                fill="none"
+                :stroke="bandTheme.color"
+                stroke-width="10"
+                stroke-linecap="round"
+                :stroke-dasharray="2 * Math.PI * 54"
+                :stroke-dashoffset="ringOffset"
+                transform="rotate(-90 62 62)"
+              />
+            </svg>
+            <!-- T73 §A：这个容器是等分数渲染完后量宽度的对象（见 fitScoreFont） -->
+            <div class="ring-inner" ref="ringInnerEl">
+              <span class="big-score" :style="{ color: bandTheme.color }">
+                {{ detail.matchScore }}
+              </span>
+              <span class="score-unit">分</span>
+            </div>
           </div>
 
           <div class="match-tag" :style="bandStyle">
@@ -724,6 +774,16 @@ onMounted(loadDetail)
   padding-bottom: 20px;
   border-bottom: 1px solid #f5f5f4;
   margin-bottom: 16px;
+}
+
+/* T73 §A：环 + 环内文字的公共定位容器，尺寸**必须等于环本身**（124×124）。
+   下面 .ring-inner 的 top/left:50% 是相对它算的 —— 换成 .match-header 就会偏下 30.5px。 */
+.ring-wrap {
+  position: relative;
+  width: 124px;
+  height: 124px;
+  flex: none;
+  align-self: center;
 }
 
 .big-ring {

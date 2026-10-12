@@ -72,6 +72,13 @@ public class JobServiceImpl implements JobService {
         String credibilityParam = blankToNull(request.getCredibilityLevel());
         boolean needComputedFilter = employerTypeParam != null || credibilityParam != null;
 
+        // T73 §B：二级地区先归一到"匹配键"再进 SQL。
+        // 前端回传的是**规范名**（广州番禺区），而库里同时存在 `广州番禺` 与 `广州番禺区`
+        // 两种原值 —— 直接拿规范名做前缀 `LIKE '广州番禺区%'` 会漏掉短名那一条。
+        // CityCatalog.districtPrefix 把规范名换回短名（广州番禺），一条 LIKE 覆盖两种写法。
+        // 未登记的地区原样返回，所以这条转换对非归并地区是**完全无行为变化**的。
+        String districtParam = CityCatalog.districtPrefix(request.getDistrict());
+
         // 关键分支：**不传 T19 新参数时，走的还是 T17 那条原封不动的分页 SQL**。
         // 这不是偷懒 —— 需求书铁律要求"不传 employerType 时行为与现在完全一致"，
         // 让旧路径完全不经过新代码，是满足这条要求最可靠的办法。
@@ -81,7 +88,7 @@ public class JobServiceImpl implements JobService {
                     page,
                     request.getKeyword(),
                     request.getCity(),
-                    request.getDistrict(),
+                    districtParam,
                     request.getExperience(),
                     request.getEducation(),
                     request.getIndustry(),
@@ -98,7 +105,7 @@ public class JobServiceImpl implements JobService {
         List<Job> all = jobMapper.selectAllMatching(
                 request.getKeyword(),
                 request.getCity(),
-                request.getDistrict(),
+                districtParam,
                 request.getExperience(),
                 request.getEducation(),
                 request.getIndustry(),
@@ -397,9 +404,15 @@ public class JobServiceImpl implements JobService {
             // （raw 就等于城市名时说明这条岗位只到城市粒度，例：库里就存着"东莞"，
             //   它不该在"东莞"的一级下面再列一个"东莞"当二级）。
             if (!raw.equals(split.city())) {
+                // T73 §B：同一个地区的两种写法合到一个键上 —— 键取**规范名**
+                // （广州番禺 / 广州番禺区 都记到「广州番禺区」名下，岗位数相加）。
+                // 未登记的地区 canonicalDistrict 原样返回，等于什么都不做。
+                // 与查询侧 CityCatalog.districtPrefix 是一对：这里决定"列表里出现几个标签"，
+                // 那里决定"点下去能筛到哪几种原值"。两边必须同时有，缺一个就是本单要修的两种病。
+                String canonical = CityCatalog.canonicalDistrict(raw);
                 districtJobCount
                         .computeIfAbsent(split.city(), key -> new LinkedHashMap<>())
-                        .merge(raw, count, Integer::sum);
+                        .merge(canonical, count, Integer::sum);
             }
         }
 

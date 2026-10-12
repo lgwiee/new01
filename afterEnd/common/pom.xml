@@ -58,4 +58,40 @@
             <artifactId>spring-boot-starter-web</artifactId>
         </dependency>
     </dependencies>
+
+    <!--
+      T75 §A：让本模块跳过 spring-boot:repackage。
+
+      为什么必须显式写这一段：
+        父 pom（afterEnd/pom.xml）把 spring-boot-maven-plugin 声明在 <build><plugins> 里，
+        **不是** <pluginManagement>。Maven 的语义是：<build><plugins> 里的插件会**无条件
+        下发给所有子模块**（子模块不声明也会生效）。而 spring-boot-starter-parent 已经给该
+        插件绑定了 repackage 执行（package 阶段），于是 repackage 会在**每个**子模块上跑。
+
+        common 是库模块（无 @SpringBootApplication、无 main 类），repackage 找不到主类会直接
+        失败：
+            [ERROR] ... spring-boot-maven-plugin:3.2.11:repackage (repackage) on project common:
+                    Unable to find main class
+            → BUILD FAILURE（整个 afterEnd 打不出包）
+
+      为什么用 <skip>true</skip> 而不是 -Dspring-boot.repackage.skip=true：
+        命令行全局跳过会把 gateway / user / resume / job / match / admin 六个服务的 fat jar
+        也一起跳掉（那六个才是要交付的可执行 jar），等于没解决问题。
+        在 common 里局部声明 skip，只影响本模块，其余模块行为完全不变（保持 fat jar）。
+
+      副作用：本模块仍然会由 maven-jar-plugin 产出普通的 thin jar
+             （common-0.0.1-SNAPSHOT.jar），这正是六个服务依赖的形态，不会生成 .original。
+      回滚：删掉下面整个 <build> 段即可回到原状（Git 可查）。
+    -->
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.springframework.boot</groupId>
+                <artifactId>spring-boot-maven-plugin</artifactId>
+                <configuration>
+                    <skip>true</skip>
+                </configuration>
+            </plugin>
+        </plugins>
+    </build>
 </project>
