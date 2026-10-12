@@ -48,6 +48,7 @@ const handleLogout = () => {
             <path d="M7 12h10M12 7v10" stroke="#fff" stroke-width="2" stroke-linecap="round"/>
           </svg>
         </div>
+        <!-- T72 §2：英文标识位，与前台 Navbar 的 logo 保持一致（中文自称统一为「智能招聘系统」） -->
         <span v-if="!isCollapsed" class="admin-sidebar__logoText">SmartRecruit</span>
       </div>
 
@@ -116,6 +117,20 @@ const handleLogout = () => {
 </template>
 
 <style scoped>
+/*
+ * T72 §1：本布局现在是**顶层路由**（/admin/**，见 router/index.js），
+ * 不再是 DefaultLayout 的子路由。
+ *
+ * 改之前：DefaultLayout 先渲染前台固定导航栏（height 64px + 1px 边框 = 底边 65px，
+ * z-index 1000），本布局紧接着渲染自己的顶栏（sticky, top:0, height 60px）与
+ * 固定侧栏（top:0, height:100vh, z-index 100）—— 两者都从视口 y=0 开始画，
+ * 于是后台顶栏、侧栏 Logo 与「管理员」标签**整条压在导航栏底下**，既看不见也点不到
+ * （CDP 实测：/admin/dashboard 与 /admin/jobs 的 .admin-header top=0/bottom=60）。
+ *
+ * 所以下面这些 top: 0 是**正确值**，不需要为了避开导航栏改成 65px：
+ * 后台已经不在前台布局里了，它的 0 就是视口顶部。
+ * 一旦有人再把 admin 挂回 DefaultLayout，这两个 0 会立刻重新被压住 —— 别这么做。
+ */
 .admin-layout {
   display: flex;
   min-height: 100vh;

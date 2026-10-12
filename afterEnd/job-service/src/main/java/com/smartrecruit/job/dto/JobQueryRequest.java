@@ -6,7 +6,28 @@ import lombok.Data;
 public class JobQueryRequest {
 
     private String keyword;
+
+    /**
+     * 一级城市（如 东莞 / 长沙 / 北京）。
+     *
+     * <p>T72 §3 起前端只回传 {@code CityCatalog} 白名单切出来的**纯城市名**，
+     * SQL 侧是前缀匹配 {@code city LIKE '东莞%'}（job.city 存的是「城市+下级地区」拼值）。
+     */
     private String city;
+
+    /**
+     * T72 §3：二级「下级地区」（如 东莞南城街道 / 长沙岳麓区 / 长沙县）。
+     *
+     * <p>只有用户在一级城市下又点了一个地区时才会被回传。SQL 侧是一条独立的前缀匹配
+     * {@code city LIKE '东莞南城街道%'} —— <b>不与 city 拼接</b>（早期拼过，
+     * 在「长沙县」这种值上会拼成 {@code 长沙长沙县} 而查不到，详见 JobMapper.xml）。
+     *
+     * <p>值域来自 {@code filter-options} 的 {@code districtsByCity}，就是 {@code job.city}
+     * 的**原值**（不是切分片段）。前端把它显示成「南城街道」是展示层去前缀的结果，
+     * 回传的仍是完整原值。
+     */
+    private String district;
+
     private String experience;
     private String education;
 

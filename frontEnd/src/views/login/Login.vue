@@ -236,7 +236,11 @@ const handleRegister = async (formEl) => {
             <path d="M13 14L18 9L21 12V16L18 19L13 14Z" fill="white" fill-opacity="0.5" />
           </svg>
         </div>
-        <span class="login-brandName">Nexus</span>
+        <!-- T72 §2：品牌名从模板残留的 "Nexus" 改成项目自己的中文自称。
+             全站中文自称只允许一个：与 index.html 的 <title>、config/index.js 的
+             appTitle 一致，都是「智能招聘系统」。（英文标识 SmartRecruit 保留在
+             导航栏 / 侧栏的 Logo 位，那是英文名，不是第二个中文品牌。） -->
+        <span class="login-brandName">智能招聘系统</span>
       </div>
 
       <!-- 角色动画区域 -->
@@ -267,11 +271,18 @@ const handleRegister = async (formEl) => {
               <path d="M13 14L18 9L21 12V16L18 19L13 14Z" fill="#3B82F6" fill-opacity="0.7" />
             </svg>
           </div>
-          <span>Nova Console</span>
+          <!-- T72 §2：同为模板残留的英文占位名，一并换成项目自称 -->
+          <span>智能招聘系统</span>
         </div>
 
         <div class="login-formHeader">
-          <h1 class="login-formTitle">{{ isRegistering ? '创建 AI 直聘账号' : '登录 AI 直聘' }}</h1>
+          <!-- T72 §2：中文自称统一为「智能招聘系统」。
+               上一轮 T71 这里写的是「AI 直聘」——那是为了盖掉冒名的「BOSS直聘」，
+               但全站中文自称只能留一个，否则又变成"两处口径不一样"。
+               用「登录智能招聘系统」而不是「登录智能招聘系统账号」：
+               后者多一个"账号"是冗余，且与注册态「创建智能招聘系统账号」
+               放在一起会读成两个不同的东西。 -->
+          <h1 class="login-formTitle">{{ isRegistering ? '创建智能招聘系统账号' : '登录智能招聘系统' }}</h1>
           <p class="login-formSubtitle">{{ isRegistering ? '智能解析简历，精准匹配心仪职位' : 'DeepSeek 智能解析 · 微服务架构 · 岗位精准匹配' }}</p>
         </div>
 
@@ -451,11 +462,12 @@ const handleRegister = async (formEl) => {
           <span class="login-agreementText">
             <!-- T71 §D：这里原来写的是「BOSS直聘」—— 那是在**冒用第三方平台的名义**
                  做本系统的协议告知，等于对用户谎称"你的账号由 BOSS 直聘管理"。
-                 改成项目自己的名称「AI 直聘」，与同一张卡片上的标题
-                 （「登录 AI 直聘」/「创建 AI 直聘账号」，本文件上方 h1）保持一致。
-                 注意：**只改这一处冒名**。SpiderControl 的「调度 BOSS 直聘岗位采集」、
-                 JobManage 的来源平台配色表里的「Boss直聘」是**数据来源的客观事实**，保留不动。 -->
-            已阅读并同意 AI 直聘 <a href="#" class="login-agreementLink">《用户协议》</a><a href="#" class="login-agreementLink">《隐私政策》</a>，允许 AI 直聘统一管理本人账号信息
+                 上一轮改成项目自己的名称「AI 直聘」；T72 §2 再把自称统一为
+                 「智能招聘系统」（与同一张卡片上的 h1、index.html 的 <title> 一致）。
+                 注意：**只改冒充本系统名义的地方**。SpiderControl 的
+                 「调度 BOSS 直聘岗位采集」、JobManage 的来源平台配色表里的「Boss直聘」
+                 是**数据来源的客观事实**，保留不动。 -->
+            已阅读并同意 智能招聘系统 <a href="#" class="login-agreementLink">《用户协议》</a><a href="#" class="login-agreementLink">《隐私政策》</a>，允许 智能招聘系统 统一管理本人账号信息
           </span>
         </label>
       </div>

@@ -68,41 +68,55 @@ const routes = [
         name: 'Notifications',
         component: () => import('@/views/seeker/Notifications.vue')
       },
+    ]
+  },
+  {
+    // T72 §1：后台**独立布局**，刻意**不**挂在 DefaultLayout 下。
+    //
+    // 原来 admin 是 `path: '/'` 的子路由（`path: 'admin'`），于是 DefaultLayout 会先
+    // 渲染一条 64px 固定导航栏，AdminLayout 自己还有一条 60px 顶栏 + 220px 侧栏
+    // —— 两套"顶栏"叠在一起，后台的 .admin-header(top=0,bottom=60) 与侧栏品牌区
+    // (top=0,bottom=65) 整条压在导航栏(z-index:1000 > 侧栏 100)底下（CDP 实测）。
+    //
+    // 根治办法不是给后台加 padding-top 顶开 —— 那只是把 65px 的空白永久焊在
+    // 后台页面上，滚动时导航栏依然悬在它上面。正确做法是**不做前台布局的子树**：
+    // 后台本来就不该有前台导航栏（它是一个自成一体的管理端）。
+    //
+    // 提为顶层路由后 AdminLayout 的 `top: 0` 就是视口顶部，压住的问题从根上消失。
+    // 侧栏底部的「返回前台」链接（→ /seeker/home）保留，出口没丢。
+    path: '/admin',
+    component: () => import('@/layouts/AdminLayout.vue'),
+    children: [
+      { path: '', redirect: '/admin/dashboard' },
       {
-        path: 'admin',
-        component: () => import('@/layouts/AdminLayout.vue'),
-        children: [
-          {
-            path: 'dashboard',
-            name: 'AdminDashboard',
-            component: () => import('@/views/admin/Dashboard.vue')
-          },
-          {
-            path: 'jobs',
-            name: 'AdminJobs',
-            component: () => import('@/views/admin/JobManage.vue')
-          },
-          {
-            path: 'seekers',
-            name: 'AdminSeekers',
-            component: () => import('@/views/admin/SeekerManage.vue')
-          },
-          {
-            path: 'spider',
-            name: 'AdminSpider',
-            component: () => import('@/views/admin/SpiderControl.vue')
-          },
-          {
-            path: 'tasks',
-            name: 'AdminTasks',
-            component: () => import('@/views/admin/TaskMonitor.vue')
-          },
-          {
-            path: 'users',
-            name: 'AdminUsers',
-            component: () => import('@/views/admin/UserManage.vue')
-          }
-        ]
+        path: 'dashboard',
+        name: 'AdminDashboard',
+        component: () => import('@/views/admin/Dashboard.vue')
+      },
+      {
+        path: 'jobs',
+        name: 'AdminJobs',
+        component: () => import('@/views/admin/JobManage.vue')
+      },
+      {
+        path: 'seekers',
+        name: 'AdminSeekers',
+        component: () => import('@/views/admin/SeekerManage.vue')
+      },
+      {
+        path: 'spider',
+        name: 'AdminSpider',
+        component: () => import('@/views/admin/SpiderControl.vue')
+      },
+      {
+        path: 'tasks',
+        name: 'AdminTasks',
+        component: () => import('@/views/admin/TaskMonitor.vue')
+      },
+      {
+        path: 'users',
+        name: 'AdminUsers',
+        component: () => import('@/views/admin/UserManage.vue')
       }
     ]
   },

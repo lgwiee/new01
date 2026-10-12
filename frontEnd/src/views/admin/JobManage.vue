@@ -341,10 +341,41 @@ const statusOptions = [
   { label: '已下线', value: '0' }
 ]
 
-const sourceTagColor = (source) => {
-  const map = { 'Boss直聘': '#10b981', '拉勾网': '#3b82f6', '猎聘网': '#f97316', '前程无忧': '#8b5cf6' }
-  return map[source] || '#a8a29e'
+/**
+ * 采集来源的**显示名 + 配色**。
+ *
+ * <p>⚠️ T72 §4（已实测确认并修复）：这里的键**必须是 {@code job.source} 的值域**
+ * （{@code boss} / {@code zhilian}），不能是显示名。
+ *
+ * <p>改前这张表的键是 {@code 'Boss直聘'} 这类**中文显示名**，而调用处传进来的是
+ * {@code row.source}，值域是 {@code boss} / {@code zhilian} ⇒ <b>永远匹配不上、
+ * 永远落到默认灰 {@code #a8a29e}</b>。CDP 实测（2026-10-10，/admin/jobs）：
+ * 页面上 8 个 .source-tag 的颜色**只有 1 种** {@code rgb(168,162,158)}，
+ * 即 8/8 全部走了兜底分支 —— 配色表等于没生效。
+ *
+ * <p>同一个 bug 还有第二副面孔：表格单元格渲染的是 {@code {{ row.source }}}，
+ * 所以用户看到的是小写英文 {@code boss} 而不是「BOSS 直聘」。
+ * 这一处一并修掉（{@link sourceLabel}），否则颜色对了、文字还是值域。
+ *
+ * <p>兜底策略：**不认识的来源**用"原样显示值域 + 灰色"。
+ * 不猜、不丢 —— 新接入一个平台时页面会多一个灰色标签提醒我们补这张表，
+ * 而不是静默显示成某个已知平台（那才是真的会误导人）。
+ */
+const SOURCE_META = {
+  boss: { label: 'BOSS 直聘', color: '#10b981' },
+  zhilian: { label: '智联招聘', color: '#3b82f6' },
+  // 以下三个目前库里没有，属于"预置"：采集端接入后无需再改代码
+  lagou: { label: '拉勾网', color: '#f97316' },
+  liepin: { label: '猎聘网', color: '#8b5cf6' },
+  '51job': { label: '前程无忧', color: '#0ea5e9' }
 }
+
+/** 标签文字：优先显示名，认不出来才回落成值域原样。 */
+const sourceLabel = (source) => SOURCE_META[source]?.label || source || '未知'
+
+/** 标签颜色：认不出来才回落成中性灰。 */
+const sourceTagColor = (source) => SOURCE_META[source]?.color || '#a8a29e'
+
 </script>
 
 <template>
@@ -471,8 +502,9 @@ const sourceTagColor = (source) => {
         </el-table-column>
         <el-table-column label="采集来源" width="100" align="center">
           <template #default="{ row }">
+            <!-- T72 §4：文字也从值域（boss）换成显示名（BOSS 直聘），与颜色同一张表驱动 -->
             <span class="source-tag" :style="{ color: sourceTagColor(row.source), background: sourceTagColor(row.source) + '18' }">
-              {{ row.source }}
+              {{ sourceLabel(row.source) }}
             </span>
           </template>
         </el-table-column>

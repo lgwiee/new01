@@ -295,6 +295,12 @@ const getInitials = (name) => {
           <path d="M8 16L14 10L20 16L14 22L8 16Z" fill="#f97316"/>
           <path d="M15 16L21 10L25 14V18L21 22L15 16Z" fill="#fb923c" fill-opacity="0.7"/>
         </svg>
+        <!-- T72 §2：LOGO 上的英文标识。
+             全站**中文**自称已统一为「智能招聘系统」（index.html 的 <title>、
+             config/index.js 的 appTitle、登录页品牌名与 h1、协议文案都一致）。
+             这里是**英文标识**位，按 T72 §2 的口径保留 SmartRecruit —— 它和
+             「智能招聘系统」是同一个项目的英文名/中文名，不是两个互相打架的品牌。
+             将来若要连 Logo 一起换成中文，改这一行 + AdminLayout 的同名 span 即可。 -->
         <span class="navbar__logoText">SmartRecruit</span>
       </router-link>
 

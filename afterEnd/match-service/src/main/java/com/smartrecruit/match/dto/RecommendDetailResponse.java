@@ -33,6 +33,19 @@ public class RecommendDetailResponse {
 
     private String source;
 
+    /**
+     * T72 §6：岗位在来源平台上的原始链接（{@code job.source_url}），供「去官网投递」按钮使用。
+     *
+     * <p>与 {@code JobDetail.vue} 的 T71 §E 是同一个数据、同一个用法：
+     * 前端做 {@code target="_blank" rel="noopener noreferrer"} 外链。
+     *
+     * <p>实测（T72）：库里 320 条在招岗位的 {@code source_url} <b>全部有值</b>
+     * （boss 274 / 智联 46，缺失 0 条），所以正常情况下这个字段不会是 null；
+     * 前端仍然必须做"空则不渲染按钮"的判空 —— 它是"当前数据恰好完整"，
+     * 不是"这一列有非空约束"。渲染一个 href 为空的按钮比不渲染更糟。
+     */
+    private String sourceUrl;
+
     private String title;
 
     private String companyName;

@@ -15,11 +15,25 @@
                  OR company_name LIKE CONCAT('%', #{keyword}, '%')
                  OR description LIKE CONCAT('%', #{keyword}, '%'))
         </if>
-        <!-- city 列存的是「城市+区县」拼接值（如 长沙岳麓区、长沙县），
-             而前端传的是纯城市名（如 长沙），用 = 精确匹配会一条都查不到，
+        <!-- city 列存的是「城市+下级地区」拼接值（如 长沙岳麓区、东莞南城街道、长沙县），
+             而前端一级筛选传的是纯城市名（如 长沙），用 = 精确匹配会一条都查不到，
              所以改成前缀匹配。 -->
         <if test="city != null and city != ''">
             AND city LIKE CONCAT(#{city}, '%')
+        </if>
+        <!-- T72 §3：二级「下级地区」。传的是 {@code job.city} 的**原值**
+             （例：东莞南城街道 / 长沙岳麓区 / 长沙县），所以这里直接对它做前缀匹配，
+             **不再和 city 拼**。
+
+             为什么不拼 city：早期版本拼过 city + 「切出来的片段」，
+             在「长沙县」（片段只有一个"县"字）上拼成 `长沙长沙县`，一条都查不到。
+             二级项既然是原值，它自己就是完整的查询前缀，多拼一次只会拼错。
+
+             与上面的 city 条件同时存在时是 AND 关系（city LIKE '东莞%' AND city LIKE '东莞南城街道%'），
+             后者更严格、结果等价于后者；两者都在只是为了"单传 city 时按城市筛、再选地区时收窄"。
+             单独传 district 而不传 city 也能正常收窄（用户意图明确：就要这个地区）。 -->
+        <if test="district != null and district != ''">
+            AND city LIKE CONCAT(#{district}, '%')
         </if>
         <if test="experience != null and experience != ''">
             AND experience_required = #{experience}
@@ -58,46 +72,32 @@
         ORDER BY published_at DESC, id DESC
     </select>
 
-    <!-- 城市级筛选项。
-         背景：job.city 存的是「城市+区县」拼值（广州增城区 / 长沙县 / 广州），
-         直接 DISTINCT 出来是 19 个值，其中 16 个是区县，筛选项看着很臃肿。
+    <!-- T72 §3：城市筛选的**原始数据源**（一级 + 二级都从它派生）。
 
-         抽取用两段式正则，每段都有存在理由：
+         ⚠️ 这里刻意**不做任何切分**。T17–T71 那版是用一条字符个数正则
+         （'^(.{2,4}?)[^区县市]{2,3}[区县市]$'）在 SQL 里"猜"城市边界，实测切坏了三条：
+           郑州管城回族区 → 郑州管 ／ 驻马店驿城区 → 驻马 ／ 黔东南丹寨县 → 黔东
+         并且把「青岛城阳」「上海长宁」这类无行政后缀的区名原样当成了城市。
 
-         第一段 '^(.{2,4}?)[^区县市]{2,3}[区县市]$' 取 $1
-           - ^ 必须锚定：不锚定的话正则引擎取**最左**匹配，
-             "广州增城区" 会匹配到从第 2 个字开始的 "州增城区"，结果只剩 "广"。
-             （第一版就是这么错的，9 个广州岗位全塌成"广"，实测记录在
-              E:\ds\p3\city-extract-test.sql）
-           - 城市部分用惰性 .{2,4}?：先按 2 字城市试（广州/武汉/长沙 都是 2 字），
-             不行再放宽到 3、4 字，避免把区名吃进城市名
-           - [^区县市] 而不是 [\u4e00-\u9fa5]：用"排除后缀字"表达"区名至少 2 个字"，
-             避免在 XML / JDBC 里写中文 Unicode 区间
+         根治办法是**白名单**（CityCatalog，40 条实测城市 + 20 条预置），
+         在**应用层**切分 —— 用字符个数猜边界没有任何依据，白名单可枚举、可复核。
+         所以这条 SQL 只做"把原值和它的岗位数取回来"这一件事，
+         切分与聚合都在 JobServiceImpl#filterOptions 里做。
 
-         第二段 '[区县市]$' 单独去掉结尾那一字
-           - 兜住第一段覆盖不到的短值："长沙县" 只有 3 个字，拆不出
-             「城市 + 2~3字区名 + 后缀」，第一段原样返回；这里去掉结尾的"县"就对了
-           - 同时兜住「北京市 -> 北京」这类城市级值自带"市"字后缀的情况
-
-         已知极限（如实记录，别当它万能）：4 字城市名且中间没有"市"字分隔时会截错，
-         例如 "呼和浩特新城区" -> "呼和浩"。当前库里只有 2 字城市（广州/武汉/长沙），
-         19 个原始值全部正确。根因是"城市+区县"被拼成一个字段，
-         根治办法是采集端入库时把搜索城市单独落一列，不是继续加正则。 -->
-    <select id="selectCityLevels" resultType="java.lang.String">
-        SELECT DISTINCT
-               REGEXP_REPLACE(
-                 REGEXP_REPLACE(city, '^(.{2,4}?)[^区县市]{2,3}[区县市]$', '$1'),
-                 '[区县市]$', ''
-               ) AS city_level
+         为什么不直接 SELECT DISTINCT：一级城市要按**岗位数倒序**排（岗位多的城市排前面，
+         和行业那一组的排序口径一致），所以顺带把 CNT 带回来。
+         当前 320 行 / 136 个 DISTINCT 值，一次 GROUP BY 的开销可以忽略。 -->
+    <select id="selectCityValueCounts" resultType="java.util.Map">
+        SELECT city AS city, COUNT(*) AS cnt
         FROM job
         WHERE status = 1
           AND city IS NOT NULL
           AND city &lt;&gt; ''
-        ORDER BY city_level
+        GROUP BY city
     </select>
 
     <!-- 行业筛选项：按岗位数倒序，让用户先看到岗位最多的行业。
-         口径与 selectCityLevels / 列表页一致：只统计 status=1 的在招岗位，
+         口径与 selectCityValueCounts / 列表页一致：只统计 status=1 的在招岗位，
          排除 NULL 与空串（存量 159 行 industry 全为 NULL，会被这里过滤掉，
          所以新采集覆盖之前这个查询返回空列表——是数据缺口，不是 SQL 错）。 -->
     <select id="selectIndustries" resultType="java.lang.String">

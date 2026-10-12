@@ -1,8 +1,8 @@
 <script setup>
-import { ref, onMounted, computed } from 'vue'
+import { ref, onMounted, computed, watch, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { Location, Money, ArrowLeft } from '@element-plus/icons-vue'
+import { Location, Money, ArrowLeft, TopRight } from '@element-plus/icons-vue'
 import { getRecommendDetail, explainMatch } from '@/api/match'
 import { getJobCredibility } from '@/api/job'
 import { createApplication } from '@/api/application'
@@ -248,6 +248,92 @@ function goProfile() {
   router.push('/seeker/profile')
 }
 
+// ==================== T72 §6：来源平台名 + 官网投递入口 ====================
+/**
+ * `job.source` 的**值域**是 `boss` / `zhilian`（不是显示名）。
+ *
+ * <p>本页原来直接把值域摊在左上角的标签里 ⇒ 用户看到的是一个英文小写单词 `boss`。
+ * 它与 {@code JobDetail.vue} 的 {@code sourceFullLabel} 是**同一张映射表**，
+ * 两页口径必须一致（这一页说"boss"、那一页说"BOSS 直聘"就是两套说法）。
+ *
+ * <p>注意映射的是**平台名**（客观事实），不是本系统的品牌 —— 见 T72 §2。
+ */
+function sourceFullLabel(source) {
+  if (!source) return '外部平台'
+  return source === 'boss' ? 'BOSS 直聘' : source === 'zhilian' ? '智联招聘' : source
+}
+
+// ==================== T72 §5：评分环里的分数不要被弧线切掉 ====================
+/**
+ * 问题（用户截图 + CDP 实测）：SVG 环 124×124、半径 54、线宽 10 ⇒ **内孔直径 98px**；
+ * 而环里那行文字（分数 + 「分」）在 40px 字号下实测总宽约 115~140px
+ * ⇒ 溢出 40px 上下，最左边那位数字被压在弧线下面（截图里那个残缺的「9」）。
+ *
+ * <p>修法：**按真实渲染宽度把分数缩到放得下**，而不是按字符数查一张估算表。
+ * 估算表要先知道"数字占几个像素"（依赖字体、字距、是否等宽），猜错一档就还是溢出；
+ * 直接量 `getBoundingClientRect().width` 拿到的是**这台机器上这个字体**的真实宽度，
+ * 换字体、换字号、将来分数变成三位小数都不会失效。
+ *
+ * <h3>为什么是"量一次 + 算一次"而不是循环收敛</h3>
+ * 只有 `.big-score` 的字号会变，「分」固定 14px、间距固定 2px，所以
+ * <pre>
+ *   需要的数字宽度 = 可用宽度 − 「分」宽 − 间距
+ *   新字号        = 基准字号 × 需要的数字宽度 ÷ 当前数字宽度
+ * </pre>
+ * 是线性关系，一次就到位（宽高比在这里是常数）。
+ */
+const ringInnerEl = ref(null)
+
+/** 内孔直径 98px（= 2 × (54 半径 − 5 半线宽)），取其 90% 作为文字可用宽度上限。 */
+const RING_HOLE = 98
+/** 与 .big-score 的 CSS 基准字号（2.5rem）保持一致；JS 只在这个基准上做缩放。 */
+const SCORE_BASE_FONT = 40
+/** 再挤也不小于 16px —— 分数是这一页最重要的数字，缩成一条线就失去意义了。 */
+const SCORE_MIN_FONT = 16
+/** 「分」与数字之间的 gap（见 .ring-inner 的 gap: 2px）。 */
+const SCORE_UNIT_GAP = 2
+
+async function fitScoreFont() {
+  const inner = ringInnerEl.value
+  if (!inner) return
+  const scoreEl = inner.querySelector('.big-score')
+  const unitEl = inner.querySelector('.score-unit')
+  if (!scoreEl) return
+
+  // 1) 先复位到 CSS 基准字号再量 —— 否则上一轮缩过的字号会污染这一轮的测量，
+  //    反复切换数据时字号只会越缩越小（单调收敛到最小值）。
+  scoreEl.style.fontSize = ''
+  void inner.offsetWidth // 强制同步回流，保证下面量到的是复位后的真实宽度
+
+  const unitW = unitEl ? unitEl.getBoundingClientRect().width : 0
+  const totalW = inner.getBoundingClientRect().width
+  const budget = RING_HOLE * 0.9 // 判据：文字总宽 ≤ 内孔宽度的 90%
+
+  if (totalW <= budget) return // 本来就放得下（如 3 位整数分），保持原样，不做无谓缩放
+
+  const scoreW = scoreEl.getBoundingClientRect().width
+  const scoreBudget = budget - unitW - SCORE_UNIT_GAP
+  if (scoreW <= 0 || scoreBudget <= 0) return
+
+  const next = Math.max(SCORE_MIN_FONT, Math.floor(SCORE_BASE_FONT * scoreBudget / scoreW))
+  scoreEl.style.fontSize = next + 'px'
+}
+
+// 分数是异步取回的，且字体可能晚于 DOM 就绪 —— 两个条件都满足后再量。
+watch(
+  () => detail.value?.matchScore,
+  async () => {
+    await nextTick()
+    try {
+      await document.fonts?.ready
+    } catch (e) {
+      /* 字体接口不可用就直接量，量到的也是当前真实宽度，不影响正确性 */
+    }
+    fitScoreFont()
+  },
+  { immediate: true }
+)
+
 onMounted(loadDetail)
 </script>
 
@@ -288,7 +374,8 @@ onMounted(loadDetail)
               transform="rotate(-90 62 62)"
             />
           </svg>
-          <div class="ring-inner">
+          <!-- T72 §5：这个容器是等分数渲染完后量宽度的对象（见 fitScoreFont） -->
+          <div class="ring-inner" ref="ringInnerEl">
             <span class="big-score" :style="{ color: bandTheme.color }">
               {{ detail.matchScore }}
             </span>
@@ -394,7 +481,8 @@ onMounted(loadDetail)
       <!-- ========== 右侧：职位信息 ========== -->
       <main class="right-panel">
         <div class="job-header">
-          <span class="source-tag" v-if="detail.source">{{ detail.source }}</span>
+          <!-- T72 §6：显示**平台名**而不是值域（原来渲染的是 "boss" 这个小写英文值） -->
+          <span class="source-tag" v-if="detail.source">{{ sourceFullLabel(detail.source) }}</span>
           <h1 class="job-title">{{ detail.title }}</h1>
 
           <div class="job-company">
@@ -507,11 +595,37 @@ onMounted(loadDetail)
           </template>
         </div>
 
+        <!--
+          T72 §6：岗位的**官网入口**与**站内详情**入口。
+          原来这里只有「立即申请」（进站内投递流水线），用户想直接去 BOSS/智联
+          的原帖看完整信息、或按对方平台的方式投递，在本页没有任何入口。
+
+          事实（T72 实测）：job.source_url 320 条在招岗位**全部有值**（boss 274 / 智联 46），
+          所以正常情况下这两个入口都会出现；但仍然做判空 —— 空 href 的死按钮比没有按钮更糟。
+          外链一律 target="_blank" + rel="noopener noreferrer"（同 T71 §E 的岗位详情页口径）。
+        -->
         <div class="job-action">
           <button class="apply-btn" :disabled="applying || applied" @click="applyJob">
             {{ applied ? '已加入投递流水线' : (applying ? '提交中…' : '立即申请') }}
           </button>
+
+          <a v-if="detail.sourceUrl" class="official-btn"
+             :href="detail.sourceUrl" target="_blank" rel="noopener noreferrer">
+            <el-icon><TopRight /></el-icon> 去官网投递
+          </a>
+
+          <router-link class="detail-link" :to="`/seeker/jobs/${detail.jobId}`">
+            查看岗位详情
+          </router-link>
         </div>
+
+        <p v-if="detail.sourceUrl" class="job-action__note">
+          该岗位来自 {{ sourceFullLabel(detail.source) }}，投递在对方官网完成；
+          「立即申请」只是把它记进你本地的投递流水线。
+        </p>
+        <p v-else class="job-action__note job-action__note--muted">
+          该岗位未提供官网链接，无法一键跳转投递。
+        </p>
       </main>
     </div>
   </div>
@@ -618,6 +732,12 @@ onMounted(loadDetail)
   display: block;
 }
 
+/*
+ * T72 §5：这一组文字的可用宽度只有环的**内孔**那么大（98px，见 fitScoreFont 的推算），
+ * 而 40px 字号下一个 5 字符的分数（90.64）本身就接近 100px ⇒ 不处理就会被弧线压住。
+ * 处理方式是把字号交给 JS 按实测宽度缩放（script 里的 fitScoreFont），
+ * 所以下面的 font-size 是**基准值**，JS 会按需在内联样式上覆盖它。
+ */
 .ring-inner {
   position: absolute;
   top: 50%;
@@ -628,9 +748,12 @@ onMounted(loadDetail)
   line-height: 1;
   gap: 2px;
   z-index: 2;
+  /* 必须是单行：换行会让"分数一行、分一行"，反而更宽、更不像设计稿 */
+  white-space: nowrap;
 }
 
 .big-score {
+  /* 基准字号（JS 未生效时的兜底）。缩小后由 fitScoreFont 写内联 style 覆盖。 */
   font-size: 2.5rem;
   font-weight: 700;
   letter-spacing: -0.04em;
@@ -1065,14 +1188,23 @@ onMounted(loadDetail)
   border-radius: 6px;
 }
 
+/*
+ * T72 §6：这一行从「只有一个满宽按钮」变成「站内申请 + 去官网 + 看详情」三个入口。
+ * 用 flex-wrap：窄屏下自动折行而不是把按钮挤扁。
+ */
 .job-action {
   margin-top: 32px;
   padding-top: 24px;
   border-top: 1px solid #f5f5f4;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
 }
 
 .apply-btn {
-  width: 100%;
+  /* 原来 width:100%，现在是同行多按钮，改为按剩余空间伸展 */
+  flex: 1 1 160px;
   padding: 14px;
   background: #f97316;
   color: #fff;
@@ -1087,6 +1219,61 @@ onMounted(loadDetail)
 
 .apply-btn:hover {
   background: #ea580c;
+}
+
+.apply-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+/* 「去官网投递」：与岗位详情页 T71 §E 同一个动作，所以用同一套橙色描边风格
+   （那边是实心，这边因为要和「立即申请」并排、且不是本页主行动，改成描边以示次要）。 */
+.official-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 13px 20px;
+  border-radius: 10px;
+  border: 1px solid #f97316;
+  background: #ffffff;
+  color: #ea580c;
+  font-size: 15px;
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: all 0.18s ease;
+}
+
+.official-btn:hover {
+  background: #fff7ed;
+  box-shadow: 0 4px 14px rgba(249, 115, 22, 0.18);
+}
+
+/* 「查看岗位详情」：次级入口，用文字链接而不是第三个按钮 —— 三个同级按钮
+   会让"哪个才是我该点的"变得不清楚。 */
+.detail-link {
+  font-size: 14px;
+  color: #57534e;
+  text-decoration: none;
+  border-bottom: 1px dashed #d6d3d1;
+  padding-bottom: 1px;
+  white-space: nowrap;
+}
+
+.detail-link:hover {
+  color: #ea580c;
+  border-bottom-color: #ea580c;
+}
+
+.job-action__note {
+  margin: 12px 0 0;
+  font-size: 12px;
+  line-height: 1.7;
+  color: #78716c;
+}
+
+.job-action__note--muted {
+  color: #a8a29e;
 }
 
 /* ---- AI 匹配解读（T16 / P2） ---- */

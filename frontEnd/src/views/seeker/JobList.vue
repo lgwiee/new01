@@ -31,6 +31,9 @@ const detailLoading = ref(false)
 const activeFilters = ref({
   industry: '',
   city: '',
+  // T72 §3：二级「下级地区」。存的是 **job.city 原值**（东莞南城街道 / 长沙县），
+  // 原样回传给后端做前缀匹配。只有选中了某个城市之后再点地区才会被赋值。
+  district: '',
   experience: '',
   education: '',
   companyScale: '',
@@ -53,6 +56,9 @@ const filterInput = ref({
 const filterOptions = ref({
   industry: [],
   city: [],
+  // T72 §3：二级下级地区，key = 一级城市，value = 该城市的下级地区原值数组（按岗位数倒序）。
+  // 一次拿全，点开城市时本地取用，不再打请求。
+  districtsByCity: {},
   experience: [],
   education: [],
   companyScale: [],
@@ -66,8 +72,8 @@ async function fetchFilterOptions() {
   try {
     const res = await getFilterOptions()
     filterOptions.value = res.data || {
-      industry: [], city: [], experience: [], education: [], companyScale: [],
-      employerType: [], credibilityLevel: [], source: []
+      industry: [], city: [], districtsByCity: {}, experience: [], education: [],
+      companyScale: [], employerType: [], credibilityLevel: [], source: []
     }
   } catch (e) {
     console.error('获取筛选选项失败', e)
@@ -124,6 +130,65 @@ function toggleGroup(key) {
   expandedGroups.value[key] = !expandedGroups.value[key]
 }
 
+// ==================== T72 §3：城市两级筛选 ====================
+// 形态：一级城市平铺（可折叠），**选中某个城市后才在它下面展开**该城市的二级区/镇。
+// 默认收起 —— 40 个城市 × 平均 2~3 个地区全平铺会铺成几十行，正是用户点名不要的。
+//
+// 二级行的显隐**完全由 activeFilters.city 决定**（选了城市才有二级），不另设开关：
+// 多一个"展开状态"就多出一种"选了城市、二级却被收起"的中间态，用户得猜它在哪。
+//
+// 为什么不给二级也做"更多▾"折叠：二级列表天然很短（多数城市 ≤ 5 个），
+// 再套一层折叠只会让"点开城市→还要点更多→才看到区"变成三次点击。
+
+/**
+ * 点一级城市。
+ *
+ * <p>再点已选中的城市 = 取消（二级随之消失）。这是标签栏既有交互
+ * （{@code setFilter} 也是"再点一次取消"），城市这一组不能例外，
+ * 否则同一根筛选栏里会出现两种取消方式。
+ */
+function pickCity(city) {
+  if (activeFilters.value.city === city) {
+    activeFilters.value.city = ''
+    // 取消城市必须连二级一起清 —— 留着"地区"却没有"城市"，会拼出一个无主的前缀条件
+    activeFilters.value.district = ''
+  } else {
+    activeFilters.value.city = city
+    // 换城市同样清二级，否则会拼出"城市 A + 城市 B 的地区"这种跨城市条件
+    activeFilters.value.district = ''
+  }
+  currentPage.value = 1
+  fetchJobs()
+}
+
+/** 点二级地区。再点同一个 = 取消地区、退回"整个城市"。 */
+function pickDistrict(district) {
+  activeFilters.value.district = activeFilters.value.district === district ? '' : district
+  currentPage.value = 1
+  fetchJobs()
+}
+
+/** 某城市的下级地区原值数组（接口没给或该城市没有下级地区时返回空数组）。 */
+function districtOptions(city) {
+  return filterOptions.value.districtsByCity?.[city] || []
+}
+
+/**
+ * 二级项的**显示名**：去掉城市前缀。
+ *
+ * <p>接口给的是原值（{@code 东莞南城街道}），直接摆出来会把城市名重复一遍
+ * （一级已经写了"东莞"，二级又写"东莞南城街道"）。
+ *
+ * <p>但去前缀后剩余不足 2 个字时，保留原值 —— 例：{@code 长沙县} 去掉「长沙」只剩
+ * 一个「县」字，孤零零一个"县"读不懂，显示成「长沙县」反而清楚。
+ * 这只是展示，回传给后端的始终是原值（见 activeFilters.district）。
+ */
+function districtLabel(city, district) {
+  if (!district || !city || !district.startsWith(city)) return district
+  const rest = district.slice(city.length)
+  return rest.length >= 2 ? rest : district
+}
+
 // 自定义筛选输入
 // T70 §A：空值回车原先什么都不做（`if (val)` 不成立就静默返回）——用户观感就是"回车没反应"。
 // 现在显式提示，且文案按分组给出语境（"请输入城市关键词"），不是全站一句"操作失败"。
@@ -142,6 +207,11 @@ function applyCustomFilter(key) {
     return
   }
   activeFilters.value[key] = val
+  // T72 §3：自定义城市名是自由输入，不属于任何一个已知城市 ⇒ 必须把二级清干净，
+  // 否则会留下"自定义城市 A + 上一个白名单城市 B 的地区"这种自相矛盾的条件。
+  if (key === 'city') {
+    activeFilters.value.district = ''
+  }
   filterInput.value[key] = ''
   currentPage.value = 1
   fetchJobs()
@@ -157,6 +227,8 @@ async function fetchJobs() {
       keyword: searchKeyword.value || undefined,
       industry: activeFilters.value.industry || undefined,
       city: activeFilters.value.city || undefined,
+      // T72 §3：二级地区，原值（东莞南城街道）。后端对它做前缀匹配，不与 city 拼接。
+      district: activeFilters.value.district || undefined,
       experience: activeFilters.value.experience || undefined,
       education: activeFilters.value.education || undefined,
       companyScale: activeFilters.value.companyScale || undefined,
@@ -175,8 +247,12 @@ async function fetchJobs() {
 }
 
 // 激活的筛选器数量
+// T72 §3：district（下级地区）**不单独计数** —— 它依附于 city，是"同一个城市维度"的
+// 更细一档。选了「东莞 + 南城街道」却显示"2 个筛选"，用户会以为多选了一个不相干的维度。
 const activeFilterCount = computed(() => {
-  return Object.values(activeFilters.value).filter(Boolean).length
+  return Object.entries(activeFilters.value)
+    .filter(([key, value]) => Boolean(value) && key !== 'district')
+    .length
 })
 
 function setFilter(key, value) {
@@ -187,10 +263,11 @@ function setFilter(key, value) {
 
 function clearAll() {
   activeFilters.value = {
-    industry: '', city: '', experience: '', education: '', companyScale: '',
+    industry: '', city: '', district: '', experience: '', education: '', companyScale: '',
     employerType: '', credibilityLevel: '', source: ''
   }
   searchKeyword.value = ''
+  // T72 §3：district 也在上面一并清空 —— 二级行由 city 驱动，city 清了二级自然收起
   currentPage.value = 1
   fetchJobs()
 }
@@ -445,6 +522,9 @@ onMounted(() => {
               />
             </div>
 
+            <!-- T72 §3：城市改**两级**。
+                 一级 = 纯城市（后端 CityCatalog 白名单切出来，40 个，按岗位数倒序）；
+                 选中某个城市后，在它下面展开该城市的二级区/镇（默认不展开）。 -->
             <div v-if="filterOptions.city?.length" class="filter-group">
               <span class="filter-group__title">城市</span>
               <button
@@ -452,9 +532,9 @@ onMounted(() => {
                 :key="loc"
                 class="filter-tag"
                 :class="{ 'filter-tag--active': activeFilters.city === loc }"
-                @click="setFilter('city', loc)"
+                @click="pickCity(loc)"
               >{{ loc }}</button>
-              <!-- T68/§C：城市 61 个标签，同上 -->
+              <!-- T68/§C：城市一组收起态只铺前 12 个（选中的那个始终可见）。 -->
               <button
                 v-if="filterOptions.city.length > COLLAPSE_LIMIT"
                 class="filter-toggle"
@@ -466,6 +546,25 @@ onMounted(() => {
                 placeholder="自定义..."
                 @keyup.enter="applyCustomFilter('city')"
               />
+
+              <!-- T72 §3：二级下级地区。只有选中了城市才出现（见 pickCity）。
+                   标签显示名去掉了城市前缀（东莞南城街道 → 南城街道），
+                   但点下去回传的是**原值**，后端据此做前缀匹配。 -->
+              <div
+                v-if="activeFilters.city && districtOptions(activeFilters.city).length"
+                class="filter-subgroup"
+              >
+                <span class="filter-subgroup__title">
+                  {{ activeFilters.city }} · 下级地区
+                </span>
+                <button
+                  v-for="d in districtOptions(activeFilters.city)"
+                  :key="d"
+                  class="filter-tag filter-tag--sub"
+                  :class="{ 'filter-tag--active': activeFilters.district === d }"
+                  @click="pickDistrict(d)"
+                >{{ districtLabel(activeFilters.city, d) }}</button>
+              </div>
             </div>
 
             <div class="filter-group">
@@ -1134,6 +1233,36 @@ onMounted(() => {
   border-color: #f97316;
   color: #f97316;
   background: #fff7ed;
+}
+
+/* T72 §3：城市二级「下级地区」行。
+   嵌在一级城市标签之后，必须 width:100% 独占一行 —— .filter-group 是 flex-wrap:wrap，
+   不给 100% 它会和一级标签挤在同一行，"两级"就失去了视觉层次。
+   左侧一道浅橙竖线 + 缩进，表示"这些是一级那个城市的下一层"。 */
+.filter-subgroup {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 2px;
+  padding-left: 10px;
+  border-left: 2px solid #fed7aa;
+}
+
+.filter-subgroup__title {
+  font-size: 12px;
+  color: #a8a29e;
+  white-space: nowrap;
+  padding-right: 2px;
+}
+
+/* T72 §3：二级标签。只调字号与内边距（比一级略小），
+   刻意**不设** color / border-color —— 那两项由 .filter-tag 与 .filter-tag--active 管；
+   在这里重设会因选择器顺序把激活态的"橙底白字"压回灰字（同优先级、后写的胜）。 */
+.filter-tag--sub {
+  font-size: 12px;
+  padding: 3px 10px;
 }
 
 .filter-input {

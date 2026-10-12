@@ -228,6 +228,12 @@ public class MatchServiceImpl implements MatchService {
 
         response.setJobId(job.getId());
         response.setSource(job.getSource());
+        // T72 §6：把官网原始链接带到匹配详情页，供「去官网投递」使用。
+        // 数据链路：job_service.source_url → job-service /api/job/detail/{id} →
+        //          JobDetailDTO.sourceUrl → 这里 → 前端 MatchDetail.vue。
+        // 中间任何一环少声明这个字段，Jackson 都会静默丢弃（不报错），
+        // 表现就是"接口通了、按钮没了" —— 所以两端 DTO 的字段名必须逐字对齐。
+        response.setSourceUrl(job.getSourceUrl());
         response.setTitle(job.getTitle());
         response.setCompanyName(job.getCompanyName());
         response.setCity(job.getCity());

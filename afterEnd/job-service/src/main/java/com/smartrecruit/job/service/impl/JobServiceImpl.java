@@ -32,6 +32,7 @@ import com.smartrecruit.job.mapper.JobSkillMapper;
 import com.smartrecruit.job.mapper.SkillTagMapper;
 import com.smartrecruit.job.mapper.SpiderLogMapper;
 import com.smartrecruit.job.service.JobService;
+import com.smartrecruit.job.util.CityCatalog;
 import com.smartrecruit.job.util.FreshnessUtils;
 import com.smartrecruit.job.util.JobDescriptionParser;
 import com.smartrecruit.job.util.RefreshConstants;
@@ -44,6 +45,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -79,6 +81,7 @@ public class JobServiceImpl implements JobService {
                     page,
                     request.getKeyword(),
                     request.getCity(),
+                    request.getDistrict(),
                     request.getExperience(),
                     request.getEducation(),
                     request.getIndustry(),
@@ -95,6 +98,7 @@ public class JobServiceImpl implements JobService {
         List<Job> all = jobMapper.selectAllMatching(
                 request.getKeyword(),
                 request.getCity(),
+                request.getDistrict(),
                 request.getExperience(),
                 request.getEducation(),
                 request.getIndustry(),
@@ -299,12 +303,16 @@ public class JobServiceImpl implements JobService {
     @Override
     public FilterOptionsResponse filterOptions() {
         FilterOptionsResponse options = new FilterOptionsResponse();
-        // city 不能走 distinctColumnValues：job.city 是「城市+区县」拼值，
-        // 直接 DISTINCT 会返回 19 个值，其中 16 个是区县（广州天河区/广州番禺区…），
-        // 筛选项看着就臃肿。走专门的城市级抽取，见 JobMapper.selectCityLevels。
         // 标签顺序（前端 JobList.vue 一致）：行业 → 城市 → 经验 → 学历 → 公司规模
         options.setIndustry(jobMapper.selectIndustries());
-        options.setCity(jobMapper.selectCityLevels());
+
+        // T72 §3：城市改成**两级**。
+        // 一级 = 纯城市（按岗位数倒序，岗位多的城市排前面，口径同行业那一组）；
+        // 二级 = 选中某个城市后才在前端展开的下级地区（districtsByCity）。
+        // 切分用白名单 CityCatalog，不再用字符个数正则猜边界（老正则实测切坏过
+        // 「郑州管城回族区→郑州管」「驻马店驿城区→驻马」「黔东南丹寨县→黔东」）。
+        fillCityOptions(options);
+
         options.setExperience(distinctColumnValues("experience_required"));
         options.setEducation(distinctColumnValues("education_required"));
         // industry 与 companyScale 这两项目前**必然返回空数组**：
@@ -328,6 +336,123 @@ public class JobServiceImpl implements JobService {
         // 不做"只有一个值就隐藏"的特殊处理，否则等智联数据进来会突然多一行。
         options.setSource(distinctColumnValues("source"));
         return options;
+    }
+
+    /**
+     * T72 §3：把「城市原值 + 岗位数」聚合两级筛选项。
+     *
+     * <p>输入是 {@code job.city} 的原值与其岗位数（{@code selectCityValueCounts}），
+     * 输出是：
+     * <ul>
+     *   <li>{@code city} —— 一级纯城市，按**岗位数倒序**（岗位多的排前面，口径同行业那一组）；
+     *   <li>{@code districtsByCity} —— 二级下级地区，同样按岗位数倒序。
+     * </ul>
+     *
+     * <p>城市归属判定<b>不在本方法里</b>，交给 {@code CityCatalog.split}（白名单）。
+     * 本方法只做聚合与排序 —— 把"什么算城市"和"怎么排序"分开，
+     * 将来换排序策略不用碰城市判定逻辑。
+     *
+     * <h3>二级项存的是 {@code job.city} 的<b>原值</b>，不是切出来的"片段"</h3>
+     *
+     * <p>例：{@code districtsByCity} 里 {@code "东莞"} 对应的是
+     * {@code ["东莞南城街道","东莞大朗镇",…]}、{@code "长沙"} 对应 {@code ["长沙岳麓区","长沙县",…]}。
+     *
+     * <p>为什么是原值：二级的筛选条件就是"用这一个原值做前缀匹配"
+     * （{@code city LIKE '东莞南城街道%'}），直接把原值给前端，前端原样回传即可，
+     * 中间不做任何拼接。曾经试过"拼 city + 片段"，在 {@code 长沙县} 上直接翻车
+     * （拼成 {@code 长沙长沙县}，一条都查不到）—— 少一个中间量就少一处可能不一致的地方。
+     * 前端要把 {@code 东莞南城街道} 显示成 {@code 南城街道} 是**展示**的事，在那里去前缀即可。
+     *
+     * <p>未命中白名单的原值：仍然按"整串当城市"进一级列表（{@code CityCatalog} 的兜底），
+     * 并在这里打一条 warn 提醒补表。<b>绝不丢弃</b>——丢一条就等于那部分岗位从筛选体系里消失。
+     */
+    private void fillCityOptions(FilterOptionsResponse options) {
+        List<Map<String, Object>> rows = jobMapper.selectCityValueCounts();
+
+        // LinkedHashMap 只为让"同岗位数"时的相对顺序稳定可复现（再按名称排一次兜底）
+        Map<String, Integer> cityJobCount = new LinkedHashMap<>();
+        Map<String, Map<String, Integer>> districtJobCount = new LinkedHashMap<>();
+        List<String> unmapped = new ArrayList<>();
+
+        for (Map<String, Object> row : rows) {
+            if (row == null) {
+                continue;
+            }
+            String raw = asString(row.get("city"));
+            if (raw == null) {
+                continue;
+            }
+            int count = asInt(row.get("cnt"));
+
+            CityCatalog.Split split = CityCatalog.split(raw);
+            if (split == null) {
+                continue;
+            }
+            if (!split.matched()) {
+                unmapped.add(raw);
+            }
+            cityJobCount.merge(split.city(), count, Integer::sum);
+
+            // 二级项 = 原值本身，但**只有细到了下级地区的才收**
+            // （raw 就等于城市名时说明这条岗位只到城市粒度，例：库里就存着"东莞"，
+            //   它不该在"东莞"的一级下面再列一个"东莞"当二级）。
+            if (!raw.equals(split.city())) {
+                districtJobCount
+                        .computeIfAbsent(split.city(), key -> new LinkedHashMap<>())
+                        .merge(raw, count, Integer::sum);
+            }
+        }
+
+        List<String> cities = new ArrayList<>(cityJobCount.keySet());
+        // 岗位数倒序，同数按名称升序（保证两次请求顺序一致，便于比对与复现）
+        cities.sort(Comparator
+                .comparingInt((String c) -> cityJobCount.get(c)).reversed()
+                .thenComparing(Comparator.naturalOrder()));
+        options.setCity(cities);
+
+        Map<String, List<String>> districts = new LinkedHashMap<>();
+        for (String city : cities) {
+            Map<String, Integer> counts = districtJobCount.get(city);
+            if (counts == null || counts.isEmpty()) {
+                // 该城市在库里只有裸城市名（如只有"东莞"没有"东莞XX镇"）⇒ 不放空列表，
+                // 前端据此不渲染二级行，而不是渲染一行空气泡
+                continue;
+            }
+            List<String> list = new ArrayList<>(counts.keySet());
+            list.sort(Comparator
+                    .comparingInt((String d) -> counts.get(d)).reversed()
+                    .thenComparing(Comparator.naturalOrder()));
+            districts.put(city, list);
+        }
+        options.setDistrictsByCity(districts);
+
+        if (!unmapped.isEmpty()) {
+            log.warn("CityCatalog 白名单未命中 {} 个 city 原值，已按「整串当城市」兜底展示"
+                    + "（岗位不会丢，但粒度没归并）：{} —— 建议补进 CityCatalog.CITIES",
+                    unmapped.size(), unmapped);
+        }
+    }
+
+    private static String asString(Object value) {
+        if (value == null) {
+            return null;
+        }
+        String text = String.valueOf(value).trim();
+        return text.isEmpty() ? null : text;
+    }
+
+    private static int asInt(Object value) {
+        if (value instanceof Number number) {
+            return number.intValue();
+        }
+        if (value == null) {
+            return 0;
+        }
+        try {
+            return Integer.parseInt(String.valueOf(value).trim());
+        } catch (NumberFormatException ignored) {
+            return 0;
+        }
     }
 
     /**
@@ -612,7 +737,7 @@ public class JobServiceImpl implements JobService {
         String normalized = normalizeReason(reason);
         int max = limit <= 0 ? RefreshConstants.DEFAULT_BATCH : Math.min(limit, RefreshConstants.MAX_BATCH);
 
-        List<Job> all = jobMapper.selectAllMatching(null, null, null, null, null, null, null);
+        List<Job> all = jobMapper.selectAllMatching(null, null, null, null, null, null, null, null);
         LocalDateTime now = LocalDateTime.now();
 
         List<Map<String, Object>> result = new ArrayList<>();
@@ -764,7 +889,7 @@ public class JobServiceImpl implements JobService {
 
     @Override
     public FreshnessStatsResponse freshnessStats() {
-        List<Job> all = jobMapper.selectAllMatching(null, null, null, null, null, null, null);
+        List<Job> all = jobMapper.selectAllMatching(null, null, null, null, null, null, null, null);
         LocalDateTime now = LocalDateTime.now();
 
         FreshnessStatsResponse response = new FreshnessStatsResponse();
@@ -837,7 +962,7 @@ public class JobServiceImpl implements JobService {
 
     /** 取回全部在招岗位并补上计算字段（统计接口的公共前置步骤）。 */
     private List<Job> activeJobsWithComputedFields() {
-        List<Job> all = jobMapper.selectAllMatching(null, null, null, null, null, null, null);
+        List<Job> all = jobMapper.selectAllMatching(null, null, null, null, null, null, null, null);
         decorate(all, buildContext());
         return all;
     }

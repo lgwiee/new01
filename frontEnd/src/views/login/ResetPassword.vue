@@ -97,7 +97,8 @@ const handleReset = async (formEl) => {
             <path d="M13 14L18 9L21 12V16L18 19L13 14Z" fill="white" fill-opacity="0.5" />
           </svg>
         </div>
-        <span class="login-brandName">Nexus</span>
+        <!-- T72 §2：模板残留 "Nexus" → 项目自称（全站中文自称统一为「智能招聘系统」） -->
+        <span class="login-brandName">智能招聘系统</span>
       </div>
 
       <div class="login-charactersArea">
@@ -125,7 +126,8 @@ const handleReset = async (formEl) => {
               <path d="M13 14L18 9L21 12V16L18 19L13 14Z" fill="#3B82F6" fill-opacity="0.7" />
             </svg>
           </div>
-          <span>Nova Console</span>
+          <!-- T72 §2：同为模板残留的英文占位名（移动端 Logo 旁）→ 项目自称 -->
+          <span>智能招聘系统</span>
         </div>
 
         <div class="login-formHeader">

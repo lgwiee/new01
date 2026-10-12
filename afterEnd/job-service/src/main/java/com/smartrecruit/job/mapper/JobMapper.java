@@ -17,6 +17,7 @@ public interface JobMapper extends BaseMapper<Job> {
     IPage<Job> searchJobs(Page<Job> page,
                           @Param("keyword") String keyword,
                           @Param("city") String city,
+                          @Param("district") String district,
                           @Param("experience") String experience,
                           @Param("education") String education,
                           @Param("industry") String industry,
@@ -24,17 +25,21 @@ public interface JobMapper extends BaseMapper<Job> {
                           @Param("source") String source);
 
     /**
-     * 城市级筛选项：把 job.city 的「城市+区县」拼值（如 广州增城区）抽成纯城市（广州），去重后返回。
+     * T72 §3：城市筛选的**原始数据源** —— {@code job.city} 的全部原值 + 各自岗位数。
      *
-     * <p>为什么不在 Java 里 split：这是「把一列的值映射到另一组值」的集合运算，
-     * 交给数据库一次 DISTINCT 就完了；拉 43 行（以后可能几万行）到内存再在应用层
-     * 去重排序，纯属浪费。
+     * <p>返回 {@code [{city: "广州天河区", cnt: 9}, …]}（属性名与 SQL 的列别名一致）。
      *
-     * <p>抽取规则见 {@code JobMapper.xml} 里这条 select 的注释（两段式正则的原因）。
+     * <p><b>为什么不让 SQL 直接把城市抽出来：</b>见 {@code JobMapper.xml} 里这条 select
+     * 的注释 —— 老那版用字符个数正则猜城市边界，实测把「郑州管城回族区」切成「郑州管」。
+     * 现在切分交给 {@code CityCatalog} 白名单，在 {@code JobServiceImpl#filterOptions}
+     * 里做，这条 SQL 只负责取数。
      *
-     * @return 已去重、已按字典序排好的纯城市名，例如 [广州, 武汉, 长沙]
+     * <p>按 {@code city} 分组而不是 {@code DISTINCT}：一级城市要按岗位数倒序排，
+     * 顺带把 CNT 一起带回来，省一趟查询。
+     *
+     * @return 每项形如 {city: "广州天河区", cnt: 9}；当前 320 行数据下是 136 项
      */
-    List<String> selectCityLevels();
+    List<Map<String, Object>> selectCityValueCounts();
 
     /**
      * 行业筛选项：在招岗位里去重后的行业，按岗位数倒序（岗位多的行业排前面）。
@@ -74,6 +79,7 @@ public interface JobMapper extends BaseMapper<Job> {
      */
     List<Job> selectAllMatching(@Param("keyword") String keyword,
                                 @Param("city") String city,
+                                @Param("district") String district,
                                 @Param("experience") String experience,
                                 @Param("education") String education,
                                 @Param("industry") String industry,

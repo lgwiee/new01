@@ -3,6 +3,7 @@ package com.smartrecruit.job.dto;
 import lombok.Data;
 
 import java.util.List;
+import java.util.Map;
 
 /**
  * 求职端筛选下拉的选项字典。
@@ -33,8 +34,38 @@ public class FilterOptionsResponse {
     /** 行业（job.industry），按岗位数倒序 */
     private List<String> industry;
 
-    /** 城市级筛选项。**不是** job.city 的原值——原值是「城市+区县」拼值，见 JobMapper.selectCityLevels。 */
+    /**
+     * 城市级筛选项（**一级**）。
+     *
+     * <p>T72 §3 起语义收紧为「**纯城市名**」：{@code [长沙, 广州, 东莞, 北京, …]}。
+     * 切分由 {@code CityCatalog} 的白名单完成（不再用字符个数正则猜边界），
+     * 所以「郑州管」「驻马」「黔东」这三个被切坏的残值不会出现在这里，
+     * 「上海长宁」「青岛城阳」「无锡新吴」这类无行政后缀的区名也不会再冒充城市。
+     *
+     * <p>仍<b>不是</b> {@code job.city} 的原值 —— 原值是「城市+下级地区」无分隔符拼值，
+     * 直接 DISTINCT 出来是 136 个值、其中绝大部分是区/镇。
+     */
     private List<String> city;
+
+    /**
+     * T72 §3：**二级**「下级地区」，按一级城市分组。
+     *
+     * <p>形如 {@code {"东莞": ["东莞南城街道","东莞大朗镇"], "长沙": ["长沙岳麓区","长沙县"]}}。
+     * 值是 {@code job.city} 的<b>原值</b>（不是"去掉城市前缀"的片段）：前端原样回传成
+     * {@code district} 参数即可，SQL 对它做前缀匹配。这么做是为了少一个中间量 ——
+     * 早期把「长沙县」切成「长沙」+「县」，前端拿"县"去查必然落空。
+     * 前端要显示成「南城街道」，是展示层去前缀的事（剩余不足 2 字时显示原值，
+     * 于是「长沙县」还是「长沙县」）。
+     *
+     * <p><b>为什么一次性全返回，而不是做成 {@code /districts?city=X} 的懒加载接口：</b>
+     * 全部数据的规模 = 136 个原值 → 40 个城市 + 约 90 个地区，序列化后不到 3 KB；
+     * 而前端选一次城市就多打一次请求，正是 T71 §A 用户点名要避免的"服务器负担"。
+     * 一次返回，二级在本地点开，零额外请求。
+     *
+     * <p>值为空列表的城市（例：数据里只有裸「东莞」这一种写法的城市）不放进本 Map
+     * —— 前端据此不渲染二级行，而不是渲染一行空标签。
+     */
+    private Map<String, List<String>> districtsByCity;
 
     /** 经验要求（experience_required） */
     private List<String> experience;
