@@ -47,3 +47,23 @@ mybatis-plus:
 app:
   jwt:
     secret: ${APP_JWT_SECRET:}     # 留空即启动失败，绝不回退到任何内置值
+
+# ══════════════════════════════════════════════════════════════════
+#  T76 ③ 链接危险调查（零 key / 零额度 / 可离线）
+#  数据源：URLhaus 批量 feed + StevenBlack hosts（都是公开数据，无需注册）
+#  ★ 检查动作全程不出网：用户 URL 不会被发送给任何第三方。
+# ══════════════════════════════════════════════════════════════════
+smart-recruit:
+  link-check:
+    enabled: true
+    cache-dir: ${SMARTRECRUIT_BLOCKLIST_DIR:${user.home}/.smart-recruit/blocklist}
+    urlhaus-url: https://urlhaus.abuse.ch/downloads/csv_recent/
+    hosts-url: https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts
+    refresh-timeout-seconds: 90
+    refresh-interval-hours: 24     # 0 = 关闭定时刷新
+    stale-after-hours: 48
+    refresh-on-startup-if-missing: true
+    # ★ 可选路径，默认关闭。开启 = 把待检查的 URL 发给 Google，请先读报告 §B3 的合规限制。
+    safe-browsing:
+      enabled: false
+      api-key: ""                  # 留空 = 绝不调用

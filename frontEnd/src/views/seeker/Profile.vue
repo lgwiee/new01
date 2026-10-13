@@ -5,9 +5,11 @@ import {
   User,
   Lock,
   Edit,
-  MagicStick
+  MagicStick,
+  Link
 } from '@element-plus/icons-vue'
 import { useUserStore } from '@/store/user'
+import LinkCheckPanel from '@/components/business/LinkCheckPanel.vue'
 import {
   checkOauthStatus,
   updateEmail,
@@ -31,7 +33,9 @@ const tabs = computed(() => {
   const allTabs = [
     { id: 'profile', label: '基本信息', icon: User },
     { id: 'security', label: '账号安全', icon: Lock },
-    { id: 'ai', label: 'AI 设置', icon: MagicStick }
+    { id: 'ai', label: 'AI 设置', icon: MagicStick },
+    // T76 ③：独立入口 —— 粘贴任意链接做危险调查（零额度、本地比对、不外发）
+    { id: 'linkcheck', label: '链接安全检查', icon: Link }
   ]
   return isOauthUser.value ? allTabs.filter(t => t.id !== 'security') : allTabs
 })
@@ -501,6 +505,12 @@ const clearAiKey = async () => {
                 <span v-if="aiTestResult.latencyMs != null"> · {{ aiTestResult.latencyMs }}ms</span>
               </p>
             </div>
+          </div>
+
+          <!-- T76 ③：链接安全检查（独立入口）。复用岗位详情页同一个组件，
+               只是这里不预填 URL —— 用户自己粘贴任意链接。 -->
+          <div v-else-if="activeTab === 'linkcheck'" class="tab-content" key="linkcheck">
+            <LinkCheckPanel />
           </div>
         </transition>
       </main>

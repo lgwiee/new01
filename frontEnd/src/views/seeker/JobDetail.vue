@@ -1,9 +1,10 @@
 <script setup>
 import { ref, onMounted, computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ArrowLeft, Money, Location, Briefcase, Loading, TopRight } from '@element-plus/icons-vue'
+import { ArrowLeft, Money, Location, Briefcase, Loading, TopRight, Search } from '@element-plus/icons-vue'
 import { getJobDetail, getJobCredibility } from '@/api/job'
 import CompanyVerifyPanel from '@/components/business/CompanyVerifyPanel.vue'
+import LinkCheckPanel from '@/components/business/LinkCheckPanel.vue'
 
 /**
  * 岗位详情页。
@@ -163,6 +164,19 @@ async function loadVerification() {
 
 const skills = computed(() => job.value?.skills || [])
 
+// ==================== T76 ③：先检查这个链接 ====================
+// 就放在「去官网投递」旁边，回答的是同一个问题的另一半：
+// 「去官网投递」说"去哪儿投"，这个按钮说"那个地址安不安全"。
+//
+// 为什么默认收起而不是一进页面就自动查：这是一次真实的服务端比对，
+// 用户没打算点之前不该替他发起请求；而且结论区块挺长，默认铺开会把详情页顶下去。
+// 点开后才懒挂载组件（v-if），并且只在点开的那一刻查一次（auto-check）。
+const linkCheckVisible = ref(false)
+
+function openLinkCheck() {
+  linkCheckVisible.value = true
+}
+
 onMounted(load)
 </script>
 
@@ -254,6 +268,10 @@ onMounted(load)
                :href="job.sourceUrl" target="_blank" rel="noopener noreferrer">
               <el-icon><TopRight /></el-icon> 去官网投递
             </a>
+            <!-- T76 ③：投递前先看一眼这个链接安不安全（零额度、本地比对、不外发） -->
+            <button v-if="job.sourceUrl" class="linkcheck-btn" @click="openLinkCheck">
+              <el-icon><Search /></el-icon> 先检查这个链接
+            </button>
             <span v-if="job.sourceUrl" class="apply-note">
               该岗位来自 {{ sourceFullLabel(job.source) }}，投递在对方官网完成
             </span>
@@ -262,6 +280,13 @@ onMounted(load)
             </span>
           </div>
         </section>
+
+        <!-- T76 ③：点「先检查这个链接」后就地展开结论（结论 + 命中来源 + 数据更新时间） -->
+        <LinkCheckPanel
+          v-if="linkCheckVisible && job.sourceUrl"
+          :url="job.sourceUrl"
+          auto-check
+        />
 
         <p class="verify-hint" :class="'verify-hint--' + verifyState.cls">{{ verifyState.hint }}</p>
 
@@ -543,6 +568,29 @@ onMounted(load)
 
 .apply-note { font-size: 13px; color: #78716c; }
 .apply-note--muted { color: #a8a29e; }
+
+/* T76 ③：与「去官网投递」并排，但用**冷色描边**而不是实心橙色 ——
+   橙色实心是"点它就走了"的主行动，这个按钮只是"先看一眼"，
+   视觉权重要低于投递按钮，否则会抢走主次。 */
+.linkcheck-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 9px 18px;
+  border-radius: 10px;
+  background: #eef2ff;
+  color: #3730a3;
+  border: 1px solid #c7d2fe;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.18s ease;
+}
+
+.linkcheck-btn:hover {
+  background: #e0e7ff;
+  border-color: #a5b4fc;
+}
 
 .verify-hint {
   font-size: 12px;

@@ -70,7 +70,15 @@ public class SecurityConfig {
                 AdminOnlyAuthFilter.rule("PUT", "/api/job/*/status"),
                 // 采集/导入入库：既能向库里灌数据，也能触发一次真实采集。
                 // 调用方共两处，详见本类 javadoc（后台采集线程那份已显式透传 token）。
-                AdminOnlyAuthFilter.rule("POST", "/api/job/ingest")
+                AdminOnlyAuthFilter.rule("POST", "/api/job/ingest"),
+
+                // ===== T76：黑名单刷新 =====
+                // 它是本服务里为数不多"会出网"的端点（下载两份公开 feed 并覆盖本地缓存）。
+                // 单次本身不花钱、不消耗任何账号额度，但**没有理由让普通求职者触发它**：
+                // 一是无谓占带宽，二是缓存文件是全站共用的判定依据，
+                // "谁能改这份数据"就该跟"谁能改库"同级 —— 所以按管理员收口。
+                // 注意：检查本身（GET /api/job/link-check）不出网，只需登录，不在此列。
+                AdminOnlyAuthFilter.rule("POST", "/api/job/link-check/refresh")
         ));
     }
 
