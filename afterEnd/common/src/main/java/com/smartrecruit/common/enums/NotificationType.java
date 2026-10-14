@@ -25,7 +25,46 @@ public enum NotificationType {
      * <p>判据与"投递流水线体检"第 3 段完全一致（共用同一个阈值常量与同一套终态判定），
      * 保证"体检里看到的"和"通知里提醒的"永远是同一批数据。
      */
-    APPLICATION_STALE("投递超期无进展", "APPLICATION", "投递流水线");
+    APPLICATION_STALE("投递超期无进展", "APPLICATION", "投递流水线"),
+
+    // ==================== T78 ④：用户投稿岗位（收件人 = 投稿人） ====================
+    // 三条同属 biz_type=JOB_SUBMIT、biz_id=job.id 的"同一件事"，
+    // 靠 type 区分"提交 / 通过 / 驳回"三个阶段 —— 唯一键是
+    // (user_id, type, biz_type, biz_id)，type 不同即三行并存，正合"三个阶段各留一条"。
+
+    /**
+     * 投稿已受理（**T78 起这一行同时承担"谁投了哪个岗位"的关联存储**）。
+     *
+     * <p><b>为什么需要一个"已提交"通知</b>：{@code job} 表<b>没有投稿人列</b>
+     * （T78 工单 §D 禁止改表），审核通过时要通知投稿人就无从得知收件人。
+     * 本行把 {@code user_id} 写成"投稿人"，{@code biz_id} 写成 {@code job.id} ——
+     * 审核时按 (biz_type=JOB_SUBMIT, biz_id=jobId) 反查出收件人。
+     * 这是**用 user_id 的本来语义**（收件人）承载关联，不是语义借用；
+     * 但它使这一行成为功能依赖 ⇒ 投稿入库与它同事务（见 JobSubmitServiceImpl）。
+     */
+    JOB_SUBMIT_RECEIVED("岗位投稿已提交", "JOB_SUBMIT", "岗位投稿"),
+
+    /** 投稿审核通过（岗位已上线）。与 JOB_SUBMIT_RECEIVED 同一人、同一 jobId。 */
+    JOB_SUBMIT_APPROVED("岗位投稿已通过", "JOB_SUBMIT", "岗位投稿"),
+
+    /** 投稿未通过（管理员驳回 / 审核后下架）。 */
+    JOB_SUBMIT_REJECTED("岗位投稿未通过", "JOB_SUBMIT", "岗位投稿"),
+
+    // ==================== T78 ②：问题反馈（收件人 = 管理员） ====================
+    /**
+     * 收到用户反馈。
+     *
+     * <p><b>方向与其它类型相反</b>：其它通知是"系统 → 用户"，这一条是"用户 → 管理员"
+     * （收件人是 {@code role=1} 的账号）。因此 {@code user_id} 存的是<b>管理员 id</b>，
+     * 而 {@code content} 里带的是"谁提的、提了什么"。
+     *
+     * <p>{@code biz_id} 用**提交毫秒时间戳**（工单 §0-1 拍板）：
+     * 反馈本身没有业务主键（不落新表），而唯一键
+     * (user_id, type, biz_type, biz_id) 要求一个"去重值"。
+     * ⚠️ <b>语义借用（答辩必须能解释）</b>：这里的 biz_id <b>不是</b>业务主键，
+     * 而是一个单调递增的去重戳 —— 它唯一保证的是"同一个管理员不会因同一次提交收到两行"。
+     */
+    FEEDBACK_SUBMITTED("用户反馈", "FEEDBACK", "问题反馈");
 
     private final String code;
     private final String label;

@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.smartrecruit.common.enums.NotificationType;
 import com.smartrecruit.common.result.ResultCode;
 import com.smartrecruit.job.company.CompanyVerification;
 import com.smartrecruit.job.company.CompanyVerifyService;
@@ -29,6 +30,7 @@ import com.smartrecruit.job.entity.Job;
 import com.smartrecruit.job.entity.JobSkill;
 import com.smartrecruit.job.mapper.JobMapper;
 import com.smartrecruit.job.mapper.JobSkillMapper;
+import com.smartrecruit.job.mapper.NotificationMapper;
 import com.smartrecruit.job.mapper.SkillTagMapper;
 import com.smartrecruit.job.mapper.SpiderLogMapper;
 import com.smartrecruit.job.service.JobService;
@@ -62,6 +64,13 @@ public class JobServiceImpl implements JobService {
     private final SpiderLogMapper spiderLogMapper;
     /** T29：工商主体核验。注意它<b>只在用户主动触发时</b>才会调外部工具。 */
     private final CompanyVerifyService companyVerifyService;
+    /**
+     * T78 ④-5：投稿审核结果的通知写入。
+     *
+     * <p>它直连的是 {@code notification} 表（业务上归 match-service）——
+     * 为什么在"不引依赖 / 不改表"下只能这么走，见 {@link NotificationMapper} 的类注释。
+     */
+    private final NotificationMapper notificationMapper;
 
     @Override
     public IPage<Job> searchJobs(JobQueryRequest request) {
@@ -240,9 +249,24 @@ public class JobServiceImpl implements JobService {
     }
 
     @Override
-    public JobDetailResponse getJobDetail(Long jobId) {
+    public JobDetailResponse getJobDetail(Long jobId, boolean adminPreview) {
         Job job = jobMapper.selectById(jobId);
         if (job == null) {
+            throw new RuntimeException(ResultCode.JOB_NOT_FOUND.getMessage());
+        }
+
+        // T78 §0-2（R4-1）：未上线（status≠1）的岗位只对管理员开放。
+        //
+        // 抛的是**与"岗位不存在"完全相同**的那个异常：前端与任何登录用户看到的都是
+        // 同一句「职位不存在」。这不是偷懒，而是刻意的 —— 一旦非管理员拿到"存在但未审"
+        // 的差别（无论靠返回码、文案还是耗时），job.id 自增可枚举就意味着
+        // **可以一条条探出所有待审投稿**。
+        //
+        // status 为 null 也一并挡掉：job.status 是 NOT NULL DEFAULT 1，
+        // 出现 null 只可能来自"DDL 变更 / 手工插入"这类异常数据，
+        // 那种数据同样不该走公开读路径。
+        if (!adminPreview && !Integer.valueOf(1).equals(job.getStatus())) {
+            log.warn("拒绝非管理员读取未上线岗位：jobId={}, status={}", jobId, job.getStatus());
             throw new RuntimeException(ResultCode.JOB_NOT_FOUND.getMessage());
         }
 
@@ -514,6 +538,18 @@ public class JobServiceImpl implements JobService {
         if (request.getStatus() != null) {
             wrapper.eq(Job::getStatus, request.getStatus());
         }
+        // T78 ④-3（R4-4）：补上 source 筛选。
+        //
+        // 为什么必须补：JobQueryRequest.source 这个字段自称"精确匹配 job.source"（T23/P3 加的），
+        // 求职端 searchJobs 走 JobMapper.xml 的 <if test="source != null">，是生效的；
+        // 而 adminList 是手拼 LambdaQueryWrapper，**从来没有读它** ——
+        // 于是管理端传 source=user_submit 会静默返回全部岗位，"只看待审投稿"这个动作
+        // 根本不成立（这正是 R4-4 记录的那条）。
+        //
+        // 口径与 compare 字段保持一致：精确相等、不传时不拼任何条件（既有行为逐字不变）。
+        if (request.getSource() != null && !request.getSource().isBlank()) {
+            wrapper.eq(Job::getSource, request.getSource().trim());
+        }
         wrapper.orderByDesc(Job::getCreatedAt).orderByDesc(Job::getId);
 
         IPage<Job> result = jobMapper.selectPage(page, wrapper);
@@ -545,7 +581,8 @@ public class JobServiceImpl implements JobService {
         if (status == null || (status != 0 && status != 1)) {
             throw new IllegalArgumentException("职位状态只能是 0（下线）或 1（上线）");
         }
-        if (jobMapper.selectById(jobId) == null) {
+        Job job = jobMapper.selectById(jobId);
+        if (job == null) {
             throw new RuntimeException(ResultCode.JOB_NOT_FOUND.getMessage());
         }
 
@@ -554,6 +591,80 @@ public class JobServiceImpl implements JobService {
         update.setStatus(status);
         update.setUpdatedAt(LocalDateTime.now());
         jobMapper.updateById(update);
+
+        // T78 ④-5：状态改完之后才通知投稿人（顺序不能反 —— 先通知"已通过"、
+        // 结果状态没改成功，就是一条撒谎的通知）。
+        notifySubmitter(job, status);
+    }
+
+    /**
+     * 投稿审核结果通知（T78 ④-5）。
+     *
+     * <p><b>只对用户投稿生效</b>（{@code source=user_submit}）：采集入库的岗位没有投稿人，
+     * 而且管理员的日常"下架"动作不该给谁发通知。
+     *
+     * <p><b>收件人怎么来</b>：{@code job} 表没有投稿人列（工单 §D 禁止改表），
+     * 投稿时写的那条 {@code JOB_SUBMIT_RECEIVED} 通知（{@code user_id}=投稿人、
+     * {@code biz_id}=jobId）是唯一关联存储，这里按 (type,biz_type,biz_id) 反查回来。
+     *
+     * <p><b>失败为什么只记日志、不回滚状态</b>（与投稿那边的强事务刻意不同）：
+     * 上下线是运维动作 —— "把一条不该公开的岗位下线"这件事<b>不能被通知表的问题挡住</b>。
+     * 投稿那边则相反：通知行就是"谁投的"这条事实本身，丢掉它这条投稿永远等不到结果，
+     * 所以那边是 {@code @Transactional} 一荣俱荣、一损俱损。
+     * 这个不对称是有意的，报告里单独写了。
+     *
+     * <p>幂等：同一状态重复点，{@code uk_notify_idem} 唯一键挡掉（影响 0 行）；
+     * 但"通过 → 驳回"会留下两条不同类型的通知 —— 那两次动作确实都发生过，
+     * 不该被去重抹掉。
+     */
+    private void notifySubmitter(Job job, Integer status) {
+        if (!JobSubmitServiceImpl.SOURCE_USER_SUBMIT.equals(job.getSource())) {
+            return;
+        }
+        Long submitterId;
+        try {
+            submitterId = notificationMapper.selectUserId(
+                    NotificationType.JOB_SUBMIT_RECEIVED.getCode(),
+                    NotificationType.JOB_SUBMIT_RECEIVED.getBizType(),
+                    job.getId());
+        } catch (Exception e) {
+            log.error("审核通知失败：反查投稿人异常 jobId={}", job.getId(), e);
+            return;
+        }
+        if (submitterId == null) {
+            // 查不到不等于要编一个：可能是投稿时的通知行被清掉了，或这条 source 是手工改的。
+            log.warn("审核通知跳过：jobId={} 的投稿人反查不到（无 JOB_SUBMIT_RECEIVED 行）", job.getId());
+            return;
+        }
+
+        NotificationType type = Integer.valueOf(1).equals(status)
+                ? NotificationType.JOB_SUBMIT_APPROVED
+                : NotificationType.JOB_SUBMIT_REJECTED;
+        String title = truncateNotify("投稿" + (Integer.valueOf(1).equals(status) ? "已通过" : "未通过")
+                + "：" + job.getTitle(), 120);
+        String content = truncateNotify(Integer.valueOf(1).equals(status)
+                ? "你投稿的《" + job.getTitle() + "》（" + job.getCompanyName() + " · " + job.getCity()
+                  + "）已通过审核并上线，其他求职者现在能在职位列表里看到它。"
+                : "你投稿的《" + job.getTitle() + "》（" + job.getCompanyName() + " · " + job.getCity()
+                  + "）未通过审核，不会出现在公开职位列表里。"
+                  + "如果是信息不全或出处存疑，可以补充后重新投稿；也可以走「问题反馈」告诉我们原因。", 500);
+        try {
+            int created = notificationMapper.insertIfAbsent(
+                    submitterId, type.getCode(), title, content, type.getBizType(), job.getId());
+            log.info("投稿审核通知：jobId={}, submitterId={}, status={}, created={}",
+                    job.getId(), submitterId, status, created);
+        } catch (Exception e) {
+            log.error("审核通知写入失败（状态已生效，通知丢失）：jobId={}, submitterId={}",
+                    job.getId(), submitterId, e);
+        }
+    }
+
+    /** 通知文案按列宽截断（title 120 / content 500，见 e3_notification.sql）。 */
+    private static String truncateNotify(String text, int max) {
+        if (text == null || text.length() <= max) {
+            return text;
+        }
+        return text.substring(0, max - 1) + "…";
     }
 
     @Override

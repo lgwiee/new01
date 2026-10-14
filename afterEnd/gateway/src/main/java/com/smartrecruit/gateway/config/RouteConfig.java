@@ -50,6 +50,15 @@ public class RouteConfig {
                 .route("match-notification", r -> r
                         .path("/api/notification/**")
                         .uri("lb://match-service"))
+                // T78 ②：问题反馈。落点是 match-service（反馈写进 notification 表，
+                // 与站内通知同源），但**不复用 /api/notification/ 前缀** ——
+                // 那是"读我的通知"的域，这是"提交一件事"，混在一起以后
+                // "为什么反馈要去通知接口提"会答不上来。
+                // 注意：新增路由**不会**改变既有 8 条的匹配结果（Spring Cloud Gateway
+                // 按声明顺序短路匹配，前缀互不重叠）。
+                .route("match-feedback", r -> r
+                        .path("/api/feedback/**")
+                        .uri("lb://match-service"))
                 .build();
     }
 }

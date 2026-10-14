@@ -41,11 +41,64 @@ public class UserController {
     }
 
     @PostMapping("/register")
-    public Result<Map<String, String>> register(@RequestBody RegisterRequest request) {
-        String token = userService.register(request);
-        Map<String, String> result = new HashMap<>();
-        result.put("token", token);
-        return Result.success(result);
+    public Result<Map<String, String>> register(@RequestBody RegisterRequest request,
+                                                HttpServletRequest httpRequest) {
+        try {
+            String token = userService.register(request, clientIp(httpRequest));
+            Map<String, String> result = new HashMap<>();
+            result.put("token", token);
+            return Result.success(result);
+        } catch (com.smartrecruit.user.exception.RegisterRateLimitedException e) {
+            // 只接这一种异常，理由与 T78 投稿一致：429 是"我们主动拒绝受理"，
+            // 不是"参数写错了"(400) 也不是"服务器坏了"(500)。
+            // ⚠️ 回的是 HTTP 200 + body.code=429，**不是**真实 HTTP 429：
+            // 前端 axios 拦截器只对 HTTP ≥400 走 reject，走主口径才能把
+            // "注册太频繁，请 X 分钟后再试"这句话原样显示到页面上。
+            log.warn("注册被频控拦下：ip={}, reason={}", clientIp(httpRequest), e.getMessage());
+            return Result.error(ResultCode.TOO_MANY_REQUESTS.getCode(), e.getMessage());
+        }
+    }
+
+    /**
+     * 从请求里取出客户端 IP（T79/F6 注册频控的计数键）。
+     *
+     * <p><b>为什么不能直接用 {@code request.getRemoteAddr()}</b>：
+     * 走 nginx（8088）部署时，网关看到的 remoteAddr 永远是 nginx 自己的 127.0.0.1 ——
+     * 那样全站用户会挤在同一个"127.0.0.1"桶里，第一个人注册 3 次之后，
+     * 所有人都注册不了。这是本类改动里最容易踩的坑。
+     *
+     * <p><b>取值顺序</b>：
+     * <ol>
+     *   <li>{@code X-Real-IP} —— nginx 里配的是 {@code proxy_set_header X-Real-IP $remote_addr}，
+     *       它是<b>无条件覆盖</b>客户端传来的同名头，所以经过 nginx 时这个值是<b>可信的</b>；</li>
+     *   <li>{@code X-Forwarded-For} 的第一段 —— 兜底给"没有配 X-Real-IP 的代理"；</li>
+     *   <li>{@code getRemoteAddr()} —— 开发态直连 8080 时走这条路。</li>
+     * </ol>
+     *
+     * <p>⚠️ <b>已知局限（必须写进报告）</b>：如果请求能<b>绕过 nginx 直连 8080</b>，
+     * 那么 X-Real-IP / X-Forwarded-For 都是客户端自己写的、可以随便伪造，
+     * 频控就会形同虚设。本防线成立的前提是「8080 只对回环开放、
+     * 公网唯一入口是 nginx」（T51/T56 的既有加固）。
+     * 这也是为什么 gateway 的 {@code server.address: 127.0.0.1} 不能被改回去。
+     */
+    private String clientIp(HttpServletRequest request) {
+        String xRealIp = request.getHeader("X-Real-IP");
+        if (xRealIp != null && !xRealIp.isBlank() && !"unknown".equalsIgnoreCase(xRealIp)) {
+            return xRealIp.trim();
+        }
+
+        String xForwardedFor = request.getHeader("X-Forwarded-For");
+        if (xForwardedFor != null && !xForwardedFor.isBlank() && !"unknown".equalsIgnoreCase(xForwardedFor)) {
+            // XFF 形如 "client, proxy1, proxy2"，最左是原始客户端
+            int comma = xForwardedFor.indexOf(',');
+            String first = comma > 0 ? xForwardedFor.substring(0, comma) : xForwardedFor;
+            if (!first.isBlank()) {
+                return first.trim();
+            }
+        }
+
+        String remote = request.getRemoteAddr();
+        return remote == null ? "unknown" : remote;
     }
 
     @GetMapping("/info")

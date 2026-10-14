@@ -9,6 +9,7 @@ import com.smartrecruit.user.dto.OauthStatusResponse;
 import com.smartrecruit.user.dto.RegisterRequest;
 import com.smartrecruit.user.dto.UserInfoResponse;
 import com.smartrecruit.user.entity.User;
+import com.smartrecruit.user.exception.RegisterRateLimitedException;
 import com.smartrecruit.user.mapper.UserMapper;
 import com.smartrecruit.user.mapper.UserRelationMapper;
 import com.smartrecruit.user.service.UserService;
@@ -18,8 +19,12 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
+import java.util.ArrayDeque;
+import java.util.Deque;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
 
 @Slf4j
@@ -39,6 +44,34 @@ public class UserServiceImpl implements UserService {
     private final UserMapper userMapper;
     private final UserRelationMapper userRelationMapper;
 
+    // ==================== 注册频控（T79/F6） ====================
+
+    /**
+     * 频控窗口：10 分钟。与 T78 投稿频控取同一个量级，答辩时口径好对照。
+     */
+    private static final long REGISTER_WINDOW_MS = 10 * 60 * 1000L;
+
+    /**
+     * 单个 IP 在一个窗口内允许的注册次数。
+     *
+     * <p>为什么是 3：正常情况下一个 IP（家里 / 宿舍 / 公司共用的出口地址）
+     * <b>不会</b>在 10 分钟里注册 3 个以上账号。
+     * 而 T78 那套"每用户 10 分钟 3 条投稿"的频控，它的绕法恰恰就是
+     * <b>注册一批小号轮流投稿</b> —— 把注册这一步卡住，那个绕法当场失效。
+     * 本单也因此比"AJAX 随便加个防抖"重要：防抖防的是误触，这里防的是<b>刻意的多账号</b>。
+     */
+    private static final int REGISTER_MAX_IN_WINDOW = 3;
+
+    /**
+     * IP -&gt; 该 IP 最近若干次注册的时间戳。
+     *
+     * <p><b>内存计数，与 T78 投稿频控同一套思路</b>：本项目是单机演示部署，
+     * 为了它引入 Redis 做分布式计数会多一个中间件（违反 T79"不引依赖"）。
+     * 代价写在这里（也要写进报告）：① 服务重启计数清零；② 多实例部署时按实例各自计数。
+     * 这两条都不影响"挡住脚本批量注册"这个目的 —— 攻击者拿不到更多实例。
+     */
+    private final Map<String, Deque<Long>> recentRegisters = new ConcurrentHashMap<>();
+
     @Override
     public String login(LoginRequest request) {
         User user = findByEmail(request.getEmail());
@@ -54,11 +87,16 @@ public class UserServiceImpl implements UserService {
     }
 
     @Override
-    public String register(RegisterRequest request) {
+    public String register(RegisterRequest request, String clientIp) {
         User existingUser = findByEmail(request.getEmail());
         if (existingUser != null) {
             throw new RuntimeException(ResultCode.EMAIL_ALREADY_EXISTS.getMessage());
         }
+
+        // 频控刻意放在"邮箱是否已被注册"**之后** —— 与 T78 投稿同源取舍：
+        // 用户手抖重复提交同一个邮箱，不该消耗他自己的注册配额。
+        // 这个顺序不会削弱防护：绕频控必须"每次换一个新邮箱"，那种请求照样计数。
+        checkRegisterRateLimit(clientIp);
 
         User user = new User();
         user.setUsername(generateUsername());
@@ -72,6 +110,42 @@ public class UserServiceImpl implements UserService {
         userMapper.insert(user);
 
         return JwtUtils.generateToken(user.getId(), user.getUsername(), user.getRole().toString());
+    }
+
+    /**
+     * 检查并记录一次注册；超限抛 {@link RegisterRateLimitedException}。
+     *
+     * <p>检查与记录在同一把锁里完成，避免"两个并发请求同时挤过检查"。
+     * 与 T78 投稿频控一样，计的是<b>发起次数</b>而不是成功次数。
+     *
+     * <p><b>为什么按 IP 而不是按账号</b>：注册的目的就是"造新账号"，
+     * 按账号计数等于没加（每个账号天然只注册一次）。只有按 IP 才能挡住
+     * 「同一个出口地址批量开小号」这件事。
+     */
+    private void checkRegisterRateLimit(String clientIp) {
+        String key = (clientIp == null || clientIp.isBlank()) ? "unknown" : clientIp.trim();
+        Deque<Long> stamps = recentRegisters.computeIfAbsent(key, k -> new ArrayDeque<>());
+        long now = System.currentTimeMillis();
+        synchronized (stamps) {
+            while (!stamps.isEmpty() && now - stamps.peekFirst() > REGISTER_WINDOW_MS) {
+                stamps.pollFirst();
+            }
+            if (stamps.size() >= REGISTER_MAX_IN_WINDOW) {
+                long waitMs = REGISTER_WINDOW_MS - (now - stamps.peekFirst());
+                long waitMin = Math.max(1, (waitMs + 59_999) / 60_000);
+                throw new RegisterRateLimitedException("注册过于频繁：同一 IP 每 "
+                        + (REGISTER_WINDOW_MS / 60_000) + " 分钟最多注册 "
+                        + REGISTER_MAX_IN_WINDOW + " 个账号，请 " + waitMin + " 分钟后再试");
+            }
+            stamps.addLast(now);
+        }
+        // 顺手清理"整条队列都已过期"的条目，避免长期运行后 map 堆着不再注册的 IP。
+        recentRegisters.entrySet().removeIf(e -> {
+            Deque<Long> d = e.getValue();
+            synchronized (d) {
+                return d.isEmpty() || now - d.peekLast() > REGISTER_WINDOW_MS;
+            }
+        });
     }
 
     @Override

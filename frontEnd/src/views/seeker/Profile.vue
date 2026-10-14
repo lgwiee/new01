@@ -6,10 +6,16 @@ import {
   Lock,
   Edit,
   MagicStick,
-  Link
+  Link,
+  Promotion,
+  ChatLineSquare
 } from '@element-plus/icons-vue'
 import { useUserStore } from '@/store/user'
 import LinkCheckPanel from '@/components/business/LinkCheckPanel.vue'
+// T78：两个用户自助面板 —— 投稿岗位（④）与问题反馈（②）。
+// 与 T76 ③ 的 LinkCheckPanel 同一种落法（Profile tab），理由见各自组件顶部注释。
+import JobSubmitPanel from '@/components/business/JobSubmitPanel.vue'
+import FeedbackPanel from '@/components/business/FeedbackPanel.vue'
 import {
   checkOauthStatus,
   updateEmail,
@@ -35,7 +41,11 @@ const tabs = computed(() => {
     { id: 'security', label: '账号安全', icon: Lock },
     { id: 'ai', label: 'AI 设置', icon: MagicStick },
     // T76 ③：独立入口 —— 粘贴任意链接做危险调查（零额度、本地比对、不外发）
-    { id: 'linkcheck', label: '链接安全检查', icon: Link }
+    { id: 'linkcheck', label: '链接安全检查', icon: Link },
+    // T78 ④：投稿岗位（登录即可，落 source=user_submit / status=0，审核后再上线）
+    { id: 'jobsubmit', label: '投稿岗位', icon: Promotion },
+    // T78 ②：问题反馈（写进管理员的站内通知）
+    { id: 'feedback', label: '问题反馈', icon: ChatLineSquare }
   ]
   return isOauthUser.value ? allTabs.filter(t => t.id !== 'security') : allTabs
 })
@@ -511,6 +521,16 @@ const clearAiKey = async () => {
                只是这里不预填 URL —— 用户自己粘贴任意链接。 -->
           <div v-else-if="activeTab === 'linkcheck'" class="tab-content" key="linkcheck">
             <LinkCheckPanel />
+          </div>
+
+          <!-- T78 ④：投稿岗位。审核通过前不会出现在公开列表里。 -->
+          <div v-else-if="activeTab === 'jobsubmit'" class="tab-content" key="jobsubmit">
+            <JobSubmitPanel />
+          </div>
+
+          <!-- T78 ②：问题反馈。提交后进的是管理员的站内通知。 -->
+          <div v-else-if="activeTab === 'feedback'" class="tab-content" key="feedback">
+            <FeedbackPanel />
           </div>
         </transition>
       </main>

@@ -9,6 +9,13 @@ import CompanyVerifyPanel from '@/components/business/CompanyVerifyPanel.vue'
 const loading = ref(false)
 const search = ref('')
 const statusFilter = ref('')
+/**
+ * T78 ④-3：来源筛选。
+ *
+ * <p>后端 {@code adminList} 在 T78 之前**忽略**了这个参数（R4-4），传了也不生效；
+ * 本单补上之后，"只看用户投稿（待审队列）"才真的成立。
+ */
+const sourceFilter = ref('')
 const currentPage = ref(1)
 const pageSize = ref(10)
 const total = ref(0)
@@ -143,7 +150,9 @@ const loadData = async () => {
       page: currentPage.value,
       size: pageSize.value,
       keyword: search.value || undefined,
-      status: statusFilter.value !== '' ? parseInt(statusFilter.value) : undefined
+      status: statusFilter.value !== '' ? parseInt(statusFilter.value) : undefined,
+      // T78 ④-3：来源精确匹配（空值不传 ⇒ 后端不拼条件，行为与改前一致）
+      source: sourceFilter.value || undefined
     })
     if (res?.code === 200 && res.data) {
       tableData.value = res.data.records.map(job => ({
@@ -289,11 +298,21 @@ const handleSearch = () => {
 
 const handleStatusChange = async (row) => {
   const newStatus = row.status === 'open' ? 0 : 1
+  // T78 ④-5：用户投稿的状态切换就是"审核"。同一套按钮、同一个接口
+  // （PUT /api/job/{id}/status），只是把提示话说准 —— 后端在状态改完之后
+  // 会给投稿人写一条站内通知，管理端这边说"会收到通知"是有依据的。
+  const isSubmit = row.source === 'user_submit'
   try {
     const res = await updateJobStatus(row.id, newStatus)
     if (res?.code === 200) {
       row.status = newStatus === 1 ? 'open' : 'draft'
-      ElMessage.success(newStatus === 1 ? '已上线' : '已下线')
+      if (isSubmit) {
+        ElMessage.success(newStatus === 1
+          ? '投稿已通过并上线，投稿人会收到站内通知'
+          : '投稿未通过（或已下架），投稿人会收到站内通知')
+      } else {
+        ElMessage.success(newStatus === 1 ? '已上线' : '已下线')
+      }
     } else {
       // T70 §A-2：原先只有 code===200 才有提示，非 200（业务拒绝）既不提示也不回滚，
       // 按钮点了像没反应。补上失败提示。
@@ -342,6 +361,21 @@ const statusOptions = [
 ]
 
 /**
+ * 来源筛选项（T78 ④-3）。
+ *
+ * <p>只列<b>当前真的会出现的来源</b>：{@code SOURCE_META} 里为了"将来接入不用改代码"
+ * 预置了 lagou / liepin / 51job，但那三个库里一条都没有 —— 把它们摆进下拉框，
+ * 用户点进去只会得到空表格，还以为筛选坏了。
+ */
+const sourceOptions = [
+  { label: '全部来源', value: '' },
+  { label: 'BOSS 直聘', value: 'boss' },
+  { label: '智联招聘', value: 'zhilian' },
+  // ↓ 待审队列就在这一项：source=user_submit AND status=0
+  { label: '用户投稿', value: 'user_submit' }
+]
+
+/**
  * 采集来源的**显示名 + 配色**。
  *
  * <p>⚠️ T72 §4（已实测确认并修复）：这里的键**必须是 {@code job.source} 的值域**
@@ -364,6 +398,9 @@ const statusOptions = [
 const SOURCE_META = {
   boss: { label: 'BOSS 直聘', color: '#10b981' },
   zhilian: { label: '智联招聘', color: '#3b82f6' },
+  // T78 ④：用户投稿（审核前 status=0）。用琥珀色 —— 它和"采集来源"不是一回事，
+  // 不应该长得像某个平台渠道。
+  user_submit: { label: '用户投稿', color: '#f59e0b' },
   // 以下三个目前库里没有，属于"预置"：采集端接入后无需再改代码
   lagou: { label: '拉勾网', color: '#f97316' },
   liepin: { label: '猎聘网', color: '#8b5cf6' },
@@ -375,6 +412,22 @@ const sourceLabel = (source) => SOURCE_META[source]?.label || source || '未知'
 
 /** 标签颜色：认不出来才回落成中性灰。 */
 const sourceTagColor = (source) => SOURCE_META[source]?.color || '#a8a29e'
+
+/**
+ * 这条是不是"用户投稿且还没审"（T78 §A：待审 = source='user_submit' AND status=0）。
+ *
+ * <p>为什么要单独判：{@code job.status=0} 在 T78 之前只有一个含义"已下架"，
+ * 现在它<b>同时</b>表示"待审"—— 同一个值两种语义是 0 改表付出的代价（见报告）。
+ * 两列一起看才能区分，所以这里把它显式写成一个判定，避免页面上"待审核的投稿"
+ * 被显示成"已下线"从而被当成下架岗位忽略掉。
+ */
+const isPendingSubmit = (row) => row?.source === 'user_submit' && row?.status === 'draft'
+
+/** 状态列的按钮文案：投稿待审时不显示"已下线"，否则管理员会把它当成已处理过的岗位。 */
+const statusText = (row) => {
+  if (row.status === 'open') return '已上线'
+  return isPendingSubmit(row) ? '待审核' : '已下线'
+}
 
 </script>
 
@@ -400,6 +453,15 @@ const sourceTagColor = (source) => SOURCE_META[source]?.color || '#a8a29e'
       <el-select v-model="statusFilter" placeholder="状态筛选" clearable class="job-manage__filter" @change="handleSearch">
         <el-option
           v-for="opt in statusOptions"
+          :key="opt.value"
+          :label="opt.label"
+          :value="opt.value"
+        />
+      </el-select>
+      <!-- T78 ④-3：来源筛选。选「用户投稿」即进入待审队列（配合状态=已下线/待审核）。 -->
+      <el-select v-model="sourceFilter" placeholder="来源筛选" clearable class="job-manage__filter" @change="handleSearch">
+        <el-option
+          v-for="opt in sourceOptions"
           :key="opt.value"
           :label="opt.label"
           :value="opt.value"
@@ -540,13 +602,16 @@ const sourceTagColor = (source) => SOURCE_META[source]?.color || '#a8a29e'
         </el-table-column>
         <el-table-column label="状态" width="100" align="center">
           <template #default="{ row }">
+            <!-- T78：投稿待审时按钮文案是「待审核」而不是「已下线」——
+                 同一个 status=0 现在有两种含义（待审 / 已下架），
+                 照旧显示"已下线"会让待审投稿被当成已处理过的岗位跳过。 -->
             <el-button
-              :type="row.status === 'open' ? 'success' : 'info'"
+              :type="row.status === 'open' ? 'success' : (isPendingSubmit(row) ? 'warning' : 'info')"
               size="small"
               plain
               @click="handleStatusChange(row)"
             >
-              {{ row.status === 'open' ? '已上线' : '已下线' }}
+              {{ statusText(row) }}
             </el-button>
           </template>
         </el-table-column>

@@ -893,7 +893,18 @@ onMounted(() => {
 
                 <section v-if="selectedJob.description" class="detail-section">
                   <h4 class="detail-section__title">职位描述</h4>
-                  <div class="detail-desc" v-html="selectedJob.description.replace(/\n/g, '<br>')"></div>
+                  <!-- T78 §0-3（R4-2）：这里原本是
+                       v-html="selectedJob.description.replace(/\n/g, '<br>')"
+                       —— 直接把 description 当 HTML 解析。用户投稿一旦审核通过进入列表，
+                       描述里的 <script>/<img onerror> 就会在**每个打开列表页的人**浏览器里执行，
+                       是标准的存储型 XSS。
+
+                       改成插值（{{ }}）后 Vue 会把内容转义成文本，换行交给 CSS 的
+                       white-space: pre-line 处理（见 .detail-desc），
+                       所以"原来的换行观感"没丢，丢掉的只有"能执行标签"这件事。
+                       这是双保险的第二层；第一层在后端入库前净化
+                       （job-service PlainTextSanitizer）。 -->
+                  <div class="detail-desc">{{ selectedJob.description }}</div>
                 </section>
 
                 <section v-if="selectedJob.welfare" class="detail-section">
@@ -1803,6 +1814,11 @@ onMounted(() => {
   font-size: 14px;
   color: #44403c;
   line-height: 1.7;
+  /* T78 §0-3：改插值渲染之后，原来靠 replace(/\n/g,'<br>') 换的行要由 CSS 兜住。
+     pre-line = 保留换行、合并多余空格 —— 与 <br> 的观感一致，
+     同时**不会**把内容当标记解析（HTML 标记在文本节点里天生无效）。 */
+  white-space: pre-line;
+  word-break: break-word;
 }
 
 .detail-welfare {

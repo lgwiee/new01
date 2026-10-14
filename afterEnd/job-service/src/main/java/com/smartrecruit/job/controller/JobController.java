@@ -2,6 +2,9 @@ package com.smartrecruit.job.controller;
 
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.smartrecruit.common.result.Result;
+import com.smartrecruit.common.result.ResultCode;
+import com.smartrecruit.common.security.TokenAuth;
+import com.smartrecruit.common.utils.JwtUtils;
 import com.smartrecruit.job.company.CompanyVerification;
 import com.smartrecruit.job.dto.CredibilityReportResponse;
 import com.smartrecruit.job.dto.CredibilityStatsResponse;
@@ -16,11 +19,15 @@ import com.smartrecruit.job.dto.JobDetailResponse;
 import com.smartrecruit.job.dto.FreshnessStatsResponse;
 import com.smartrecruit.job.dto.JobQueryRequest;
 import com.smartrecruit.job.dto.JobStatusRequest;
+import com.smartrecruit.job.dto.JobSubmitRequest;
+import com.smartrecruit.job.dto.JobSubmitResponse;
 import com.smartrecruit.job.dto.RefreshRequest;
 import com.smartrecruit.job.entity.Job;
+import com.smartrecruit.job.exception.SubmitRateLimitedException;
 import com.smartrecruit.job.util.RefreshConstants;
 import com.smartrecruit.job.service.JobIngestService;
 import com.smartrecruit.job.service.JobService;
+import com.smartrecruit.job.service.JobSubmitService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.web.bind.annotation.*;
@@ -37,6 +44,8 @@ public class JobController {
 
     private final JobService jobService;
     private final JobIngestService jobIngestService;
+    /** T78 ④：用户投稿（与采集入库是两件事，见 JobSubmitService 的类注释）。 */
+    private final JobSubmitService jobSubmitService;
 
     @GetMapping("/list")
     public Result<IPage<Job>> searchJobs(JobQueryRequest request) {
@@ -44,10 +53,56 @@ public class JobController {
         return Result.success(jobs);
     }
 
+    /**
+     * 岗位详情。
+     *
+     * <p><b>T78 §0-2（R4-1）收紧</b>：本接口原先是 {@code selectById} 直取，
+     * <b>不看 status</b>，而 {@code /api/job/**} 只要求登录 —— 于是
+     * <b>任何登录用户知道 id（自增、可枚举）就能读到未审核的投稿全文</b>。
+     * 现在改为：仅当 {@code status=1} <b>或</b>调用者是管理员时才返回。
+     *
+     * <p><b>非管理员读 status≠1 的岗位时，返回的错误与"这条岗位根本不存在"逐字相同</b>
+     * （都是 {@code JOB_NOT_FOUND} 那一句）—— 不泄露"存在但未审"这个事实，
+     * 否则拿返回码的差别一探就能枚举出待审岗位。
+     *
+     * <p><b>管理员预览路径不破</b>：管理端 {@code JobManage.vue} 点「查看」时要能看
+     * status=0 的（已下架 / 待审）岗位，所以这里显式把 role=1 作为预览通道。
+     */
     @GetMapping("/detail/{jobId}")
-    public Result<JobDetailResponse> getJobDetail(@PathVariable Long jobId) {
-        JobDetailResponse detail = jobService.getJobDetail(jobId);
+    public Result<JobDetailResponse> getJobDetail(
+            @PathVariable Long jobId,
+            @RequestHeader(value = JwtUtils.HEADER_NAME, required = false) String authorization) {
+        JobDetailResponse detail = jobService.getJobDetail(jobId, TokenAuth.isAdmin(authorization));
         return Result.success(detail);
+    }
+
+    /**
+     * T78 ④-1：用户投稿岗位。<b>登录即可（非 admin）</b>。
+     *
+     * <p>为什么不能复用 {@code POST /api/job/ingest}：那条是 admin-only
+     * （见 SecurityConfig 的规则清单）且语义是"采集端批量入库 + 直接上线"。
+     * 让登录用户走它，等于把"往公开职位列表灌数据"的能力发给了所有人。
+     *
+     * <p>身份一律从 token 取：请求体里<b>没有</b> userId 字段（有了就等于
+     * "谁投的"由调用方说了算）。匿名请求会被 {@code LoginRequiredAuthFilter}
+     * 在过滤器层挡掉（真 HTTP 401），这里的 null 判断是第二道。
+     */
+    @PostMapping("/submit")
+    public Result<JobSubmitResponse> submit(
+            @RequestBody JobSubmitRequest request,
+            @RequestHeader(value = JwtUtils.HEADER_NAME, required = false) String authorization) {
+        Long userId = TokenAuth.userId(authorization);
+        if (userId == null) {
+            return TokenAuth.unauthorized();
+        }
+        try {
+            return Result.success(jobSubmitService.submit(request, userId));
+        } catch (SubmitRateLimitedException e) {
+            // 只接自己那一个异常类型：429 是"我们主动拒绝受理"，不是"参数写错了"（400），
+            // 也不是"服务器坏了"（500）—— 前端要按它显示"稍后再试"。
+            log.warn("投稿被频控拦下：userId={}, reason={}", userId, e.getMessage());
+            return Result.error(ResultCode.TOO_MANY_REQUESTS.getCode(), e.getMessage());
+        }
     }
 
     /**

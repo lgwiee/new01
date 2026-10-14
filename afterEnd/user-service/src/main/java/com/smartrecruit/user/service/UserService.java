@@ -12,7 +12,15 @@ public interface UserService {
 
     String login(LoginRequest request);
 
-    String register(RegisterRequest request);
+    /**
+     * 注册新账号。
+     *
+     * @param clientIp 客户端 IP（由 Controller 层解析后传入，见 {@code UserController#clientIp}）。
+     *                 本方法按它做 T79/F6 的注册频控 —— 注册本身就是在造新账号，
+     *                 所以频控键只能是 IP，不能是账号。
+     * @throws RegisterRateLimitedException 同一 IP 触发频控（Controller 翻成 HTTP 200 + code 429）
+     */
+    String register(RegisterRequest request, String clientIp);
 
     UserInfoResponse getUserInfo(Long userId);
 

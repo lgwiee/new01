@@ -4,6 +4,24 @@ export const getJobList = (params) => request.get('/job/list', { params })
 export const getJobDetail = (id) => request.get(`/job/detail/${id}`)
 export const getFilterOptions = () => request.get('/job/filter-options')
 
+/**
+ * T78 ④：用户投稿岗位（登录即可，**不是** admin-only）。
+ *
+ * 为什么不复用 ingestJobs（admin.js 里那个 /job/ingest）：
+ * 那条是采集端批量入库 + 直接上线，前端用的是**管理端** token；
+ * 投稿是"任何登录用户提交一条待审岗位"，后端落 source=user_submit、status=0。
+ *
+ * 后端可能的返回：
+ * - 200 + {jobId, status:0, source, notice}  受理成功（**受理≠上线**，要等审核）；
+ * - 400 + "岗位名称不能为空 / 最多 N 个字 / 链接必须以 http(s):// 开头"；
+ * - 429 + "投稿过于频繁：每 10 分钟最多 3 条…"（后端最小频控）；
+ * - 401 未登录（网关前的过滤器就会挡）。
+ *
+ * @param {{title:string, companyName:string, city:string, salaryRange?:string,
+ *          description:string, sourceUrl:string}} data
+ */
+export const submitJob = (data) => request.post('/job/submit', data)
+
 // T19：招聘方身份与岗位可信度
 export const getEmployerStats = () => request.get('/job/employer-stats')
 export const getJobCredibility = (id) => request.get(`/job/${id}/credibility`)

@@ -21,7 +21,18 @@ public interface JobService {
 
     IPage<Job> searchJobs(JobQueryRequest request);
 
-    JobDetailResponse getJobDetail(Long jobId);
+    /**
+     * 岗位详情。
+     *
+     * <p><b>T78 §0-2（R4-1）起带状态收紧</b>：仅当该岗位 {@code status=1}
+     * <b>或</b> {@code adminPreview=true} 时才返回；否则与"岗位不存在"返回同一个错误
+     * （不泄露"存在但未审"）。
+     *
+     * @param adminPreview 调用者是不是管理员（由 Controller 从 token 的 role 解析后传入）。
+     *                     管理端要能预览待审 / 已下架的岗位，所以管理员走同一条检查的"放行"分支，
+     *                     而不是绕过方法 —— 检查只有一处，就不会出现"预览路径漏判"。
+     */
+    JobDetailResponse getJobDetail(Long jobId, boolean adminPreview);
 
     /**
      * 筛选下拉选项：在招岗位里 city / experience / education 等字段的去重取值。

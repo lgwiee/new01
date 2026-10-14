@@ -13,6 +13,9 @@ import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 
 import jakarta.servlet.http.HttpServletRequest;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Paths;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -78,6 +81,17 @@ public class ResumeController {
      *
      * <p>必须校验归属：不校验的话，任何人拿一个自增的 resumeId 就能触发
      * 别人的简历解析，白白消耗平台的 AI 额度。
+     *
+     * <p><b>T79/F3' 之后这里多了两道检查</b>（频控 + 文件体积）：
+     * 一次解析 = 一次<b>真实付费</b>的 DeepSeek 调用，所以"能不能反复点"这件事
+     * 不能只靠前端按钮 disable —— curl 一圈就把额度烧掉了。
+     *
+     * <p>这里的检查是为了<b>立刻告诉用户原因</b>；真正扣配额、真正拦下万一分之一的
+     * 竞态，靠的是 {@code ResumeServiceImpl.parseResumeAsync} 里的那道闸门
+     * （它还被"上传后自动解析"复用，所以这条URL绕不开）。
+     *
+     * <p>⚠️ <b>口径</b>：被频控拦下回的是 <b>HTTP 200 + body.code=429</b>，
+     * 与 T78 投稿、T79/F6 注册保持一致，<b>不是</b>真实 HTTP 429。
      */
     @PostMapping("/{resumeId}/parse")
     public Result<Void> parseResume(@PathVariable Long resumeId, HttpServletRequest request) {
@@ -91,9 +105,55 @@ public class ResumeController {
             throw new RuntimeException(ResultCode.FORBIDDEN.getMessage());
         }
 
-        resumeService.parseResumeAsync(resumeId);
+        // ── 闸门一 · 频控（只在两者都为辅）──────────────────────────────
+        if (!resumeService.hasParseQuota(userId)) {
+            log.warn("解析被频控拦下：resumeId={}, userId={}", resumeId, userId);
+            return Result.error(ResultCode.TOO_MANY_REQUESTS.getCode(),
+                    "解析过于频繁：每 10 分钟最多 " + ResumeService.PARSE_MAX_IN_WINDOW
+                            + " 次，请稍后再试");
+        }
+
+        // ── 闸门二 · 文件体积（>20MB 拒解析，但上传记录保留）────────────
+        // 量的是磁盘上**已存的**文件，不是上传那一刻的 multipart size ——
+        // 这样那些"过去传进来的超大文件"重解析时也会一并被拦下。
+        String tooLarge = tooLargeReason(resume);
+        if (tooLarge != null) {
+            return Result.error(ResultCode.BAD_REQUEST.getCode(), tooLarge);
+        }
+
+        if (!resumeService.parseResumeAsync(resumeId, userId)) {
+            // 竞态兜底：理论上过不了预检查，真过不了说明刚才被别的请求用掉了配额。
+            // 文案里写"稍后"而不是"禁止"，因为这不是业务拒绝。
+            return Result.error(ResultCode.TOO_MANY_REQUESTS.getCode(),
+                    "解析过于频繁：刚刚已提交了解析任务，请稍后再试");
+        }
+
         log.info("已提交简历解析任务：resumeId={}, userId={}", resumeId, userId);
         return Result.success();
+    }
+
+    /**
+     * 文件是否超过单次解析上限（对磁盘上已存的文件判断）。
+     *
+     * <p>和 Service 层那道是同一个阈值 {@link ResumeService#MAX_PARSE_BYTES}，
+     * 这里只是提前问一次，好让用户立刻看到原因而不是等异步轮询。
+     */
+    private String tooLargeReason(Resume resume) {
+        if (resume.getFileUrl() == null || resume.getFileUrl().isBlank()) {
+            return null;
+        }
+        try {
+            long bytes = Files.size(Paths.get(resume.getFileUrl()));
+            if (bytes > ResumeService.MAX_PARSE_BYTES) {
+                return String.format(
+                        "文件过大（%.1f MB），超过单次解析上限 %d MB，已跳过解析。请压缩后重新上传。",
+                        bytes / 1024.0 / 1024.0, ResumeService.MAX_PARSE_BYTES / 1024 / 1024);
+            }
+        } catch (IOException e) {
+            log.warn("读取简历文件大小失败：resumeId={}, err={}", resume.getId(), e.getMessage());
+            return "无法读取简历文件，已跳过解析";
+        }
+        return null;
     }
 
     /** 从 Authorization 头解析当前登录用户 ID，取不到就抛 401。 */

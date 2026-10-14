@@ -1,6 +1,7 @@
 package com.smartrecruit.resume.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.smartrecruit.common.result.ResultCode;
 import com.smartrecruit.resume.dto.ParseStatusResponse;
 import com.smartrecruit.resume.entity.Resume;
@@ -17,9 +18,14 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.time.LocalDateTime;
+import java.util.ArrayDeque;
+import java.util.Deque;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 @Slf4j
 @Service
@@ -30,6 +36,34 @@ public class ResumeServiceImpl implements ResumeService {
     private final ResumeParseService resumeParseService;
 
     private static final String UPLOAD_DIR = "./uploads/resumes/";
+
+    // ==================== T79/F3' 上传与解析加固 ====================
+
+    /**
+     * 允许的简历扩展名（白名单，全部小写；比对时会统一转小写所以大小写不敏感）。
+     *
+     * <p><b>为什么必须是白名单</b>：改前这段逻辑完全不判扩展名，
+     * 实测把 {@code shell.jsp} 传上去也被照收（文件落在 nginx 站点的 uploads 下、
+     * 且 Nginx 没有配执行 PHP/JSP 的能力，所以它不是直接 RCE —— 但"能存成什么类型的文件"
+     * 这件事本就应该由我们先说清楚，不该指望下游恰好配对了）。
+     * 黑名单（"禁掉 jsp/jspx/php"）永远在追赶昨天的新后缀，白名单一次堵死。
+     *
+     * <p><b>为什么只有这四个</b>：{@code ResumeTextExtractor} 实际能解析的就 pdf/doc/docx/txt。
+     * 多放行一种（比如 png）只会得到一个必然解析失败、却照样占着磁盘的记录。
+     */
+    private static final Set<String> ALLOWED_EXTENSIONS = Set.of("pdf", "doc", "docx", "txt");
+
+    /**
+     * 解析频控窗口与次数上限定义在 {@link ResumeService} 接口上
+     * （{@code PARSE_WINDOW_MS} / {@code PARSE_MAX_IN_WINDOW}）—— 与 Controller 共用，
+     * 这里不要另起一个 private 副本：同名私有字段会<b>隐藏</b>接口常量，
+     * 两边各改一边时不会报任何错，只是数字悄悄对不上。
+     */
+
+    /**
+     * userId -&gt; 该用户最近若干次解析的时间戳。内存计数（同 T78/T79/F6 的取舍）。
+     */
+    private final Map<Long, Deque<Long>> recentParses = new ConcurrentHashMap<>();
 
     @Override
     public Long uploadResume(Long userId, MultipartFile file) {
@@ -58,6 +92,13 @@ public class ResumeServiceImpl implements ResumeService {
                 extension = originalFileName.substring(originalFileName.lastIndexOf("."));
             }
 
+            // ── T79/F3'-1 扩展名白名单 ───────────────────────────────────
+            // 位置刻意放在 Files.copy 之前：不合规的文件连磁盘都不碰，
+            // 而不是"先落盘再说"（那会让 uploads 目录变成任意类型的堆场）。
+            // 取"最后一个点"之后的部分：像 "a.tar.jsp" 这种双层后缀，
+            // 只会拿到 ".jsp"，于是被白名单挡下 —— 反过来用 indexOf 就会误判成 tar。
+            checkExtension(extension);
+
             String newFileName = UUID.randomUUID().toString() + extension;
             Path filePath = uploadPath.resolve(newFileName);
             Files.copy(file.getInputStream(), filePath);
@@ -72,7 +113,11 @@ public class ResumeServiceImpl implements ResumeService {
 
             resumeMapper.insert(resume);
 
-            parseResumeAsync(resume.getId());
+            // T79/F3'：走统一的解析闸门（含频控与体积检查）。
+            // 被拦下时不会回滚这条简历记录 —— 文件已经上传成功了，
+            // 只是不自动触发解析，状态会被标成"失败"并在 error_message 里写清原因，
+            // 用户稍后在页面上手动点"重新解析"即可。
+            parseResumeAsync(resume.getId(), userId);
 
             return resume.getId();
         } catch (IOException e) {
@@ -139,10 +184,137 @@ public class ResumeServiceImpl implements ResumeService {
      * <p>不能直接在本类里 @Async：uploadResume() 里 this.parseResumeAsync(...)
      * 是自调用，绕不过 AOP 代理，@Async 不生效，解析会同步阻塞上传接口。
      * （接了 DeepSeek 后一次解析十几秒，同步跑前端直接超时。）
+     *
+     * <p><b>T79/F3' 之后它多了一层职责</b>：这里是<b>所有解析请求的唯一入口</b>
+     * （显式 parse + 上传后自动解析两条路都汇聚过来），所以两道闸门放在这里最省事，
+     * 也最不容易被将来新增的入口绕过。被拦下时<b>不会</b>静默返回：
+     * 简历会被标成 status=2 并把原因写进 error_message，前端轮询
+     * {@code /status/{resumeId}} 能看到。
      */
     @Override
-    public void parseResumeAsync(Long resumeId) {
+    public boolean parseResumeAsync(Long resumeId, Long userId) {
+        // 闸门一：频控（先扣额度再干活 —— 反过来先干活的话，被拒的那几次也烧过钱了）
+        if (!consumeParseQuota(userId)) {
+            markParseFailed(resumeId, "解析过于频繁：每 " + (PARSE_WINDOW_MS / 60_000)
+                    + " 分钟最多 " + PARSE_MAX_IN_WINDOW + " 次，请稍后再试");
+            return false;
+        }
+
+        // 闸门二：体积 —— 必须在"提取正文"之前。
+        // ResumeTextExtractor 里的 MAX_CHARS 截断发生在提取之后，挡不住资源消耗，
+        // 所以这里是真正有效的那道闸。
+        Resume resume = resumeMapper.selectById(resumeId);
+        String tooLarge = tooLargeReason(resume);
+        if (tooLarge != null) {
+            markParseFailed(resumeId, tooLarge);
+            return false;
+        }
+
         resumeParseService.parseAsync(resumeId);
+        return true;
+    }
+
+    /** {@inheritDoc}（只看不记，给 Controller 的即时反馈用） */
+    @Override
+    public boolean hasParseQuota(Long userId) {
+        if (userId == null) {
+            return false;
+        }
+        Deque<Long> stamps = recentParses.get(userId);
+        if (stamps == null) {
+            return true;
+        }
+        long now = System.currentTimeMillis();
+        synchronized (stamps) {
+            long alive = stamps.stream().filter(t -> now - t <= PARSE_WINDOW_MS).count();
+            return alive < PARSE_MAX_IN_WINDOW;
+        }
+    }
+
+    /**
+     * 扩展名白名单校验（T79/F3'-1）。
+     *
+     * @param extension 含点的后缀，如 ".pdf"；无扩展名时是 ""，同样会被拒
+     */
+    private void checkExtension(String extension) {
+        String bare = extension.startsWith(".") ? extension.substring(1) : extension;
+        // Locale.ROOT：避免土耳其语环境下 "I".toLowerCase() 变成无点 i 这类踩坑
+        if (bare.isEmpty() || !ALLOWED_EXTENSIONS.contains(bare.toLowerCase(Locale.ROOT))) {
+            String shown = bare.isEmpty() ? "（无扩展名）" : "." + bare;
+            throw new IllegalArgumentException(
+                    "不支持的文件类型" + shown + "，仅支持 pdf / doc / docx / txt");
+        }
+    }
+
+    /**
+     * 扣一次解析配额，通过返回 true。
+     *
+     * <p>检查与记录在同一把锁里完成（同 T78/T79/F6 的写法），避免并发请求同时挤过检查。
+     * 计的是<b>发起次数</b>而非成功次数：点了就扣，解析失败也照样扣一次 ——
+     * 不这样的话，"故意让它失败"就成了一个免费的无限循环。
+     */
+    private boolean consumeParseQuota(Long userId) {
+        if (userId == null) {
+            return false;
+        }
+        Deque<Long> stamps = recentParses.computeIfAbsent(userId, k -> new ArrayDeque<>());
+        long now = System.currentTimeMillis();
+        synchronized (stamps) {
+            while (!stamps.isEmpty() && now - stamps.peekFirst() > PARSE_WINDOW_MS) {
+                stamps.pollFirst();
+            }
+            if (stamps.size() >= PARSE_MAX_IN_WINDOW) {
+                return false;
+            }
+            stamps.addLast(now);
+        }
+        recentParses.entrySet().removeIf(e -> {
+            Deque<Long> d = e.getValue();
+            synchronized (d) {
+                return d.isEmpty() || now - d.peekLast() > PARSE_WINDOW_MS;
+            }
+        });
+        return true;
+    }
+
+    /**
+     * 文件是否超过单次解析上限 —— 注意是对<b>磁盘上已存的文件</b>量的，
+     * 而不是对 MultipartFile.getSize()：后者在上传那一刻才知道，
+     * 而这里要覆盖的也包括"以前上传的老文件"。
+     */
+    private String tooLargeReason(Resume resume) {
+        if (resume == null || resume.getFileUrl() == null || resume.getFileUrl().isBlank()) {
+            return null;   // 没有文件路径时交给下游 extractText 报"缺少文件路径"，别抢它的措辞
+        }
+        try {
+            long bytes = Files.size(Paths.get(resume.getFileUrl()));
+            if (bytes > MAX_PARSE_BYTES) {
+                return String.format("文件过大（%.1f MB），超过单次解析上限 %d MB，已跳过解析。"
+                                + "请压缩后重新上传。",
+                        bytes / 1024.0 / 1024.0, MAX_PARSE_BYTES / 1024 / 1024);
+            }
+        } catch (IOException e) {
+            // 量不出大小不该变成"放行"：宁可让它失败并写明原因，
+            // 也不要让一个读不到的文件悄悄走进 AI 调用。
+            return "无法读取简历文件（" + e.getClass().getSimpleName() + "），已跳过解析";
+        }
+        return null;
+    }
+
+    /**
+     * 把被闸门拦下的结果写回简历，让前端能看见原因。
+     *
+     * <p>必须显式 .set()：MyBatis-Plus 默认字段策略是 NOT_NULL，
+     * 用 updateById 时 null 字段不进 SET 子句（ResumeParseServiceImpl 里同款处理）。
+     */
+    private void markParseFailed(Long resumeId, String message) {
+        log.warn("简历解析被闸门拦下：resumeId={}, reason={}", resumeId, message);
+        LocalDateTime now = LocalDateTime.now();
+        resumeMapper.update(null, new LambdaUpdateWrapper<Resume>()
+                .eq(Resume::getId, resumeId)
+                .set(Resume::getParseStatus, 2)
+                .set(Resume::getErrorMessage, message)
+                .set(Resume::getUpdatedAt, now));
     }
 
     @Override
