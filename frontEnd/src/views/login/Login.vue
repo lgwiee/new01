@@ -205,10 +205,29 @@ const handleRegister = async (formEl) => {
   loading.value = true
   error.value = ''
   try {
-    const { data } = await register({
+    const res = await register({
       email: regFormState.email,
       password: regFormState.password
     })
+
+    // ── T81/§B：邮箱已被注册（后端回 605）必须在这里显式判 ──────────────
+    // 后端口径是 **HTTP 200 + body.code=605**（不是 HTTP 605 —— 605 根本不是合法状态码，
+    // 与 T79/F6 的 429 同一套取舍）。而 api/request.js 的响应拦截器只对 HTTP ≥400 走 reject，
+    // 200 一律原样 resolve ⇒ 这里**不会**进 catch，反而一路走到下面的 setToken(data.token)，
+    // 而 data 是 null ⇒ TypeError ⇒ 被 catch 兜成一句毫不相干的"注册失败，请稍后重试"。
+    //
+    // 也就是说：后端明明说了"邮箱已被注册"，用户看到的却是"注册失败"。
+    // 拦截器只认 401/403 两个 body code，帮不上忙 —— 本页只能自己判。
+    if (res?.code === 605) {
+      error.value = res.message || '邮箱已被注册'
+      return
+    }
+
+    // ⚠️ 已知同类问题（本单未修，等确认）：频控的 429 也是 HTTP 200 + body.code=429，
+    // 同样会被上面的流程吞掉，显示成"注册失败，请稍后重试"而不是
+    // "注册过于频繁：同一 IP 每 10 分钟最多注册 3 个账号，请 X 分钟后再试"。
+    // 修法和 605 一样（再加一个分支），但那不在 T81 §B 的范围里，我没有顺手加。
+    const { data } = res
     setToken(data.token)
     userStore.fetchUserInfo()
     ElMessage.success('注册成功，已自动登录')

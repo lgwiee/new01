@@ -52,3 +52,19 @@ mybatis-plus:
 app:
   jwt:
     secret: ${APP_JWT_SECRET:}     # 留空即启动失败，绝不回退到任何内置值
+
+# ④ 简历 AI 解析（T81/§D-1）
+#    与 JWT 相反：**留空不会启动失败**，只会打一条 WARN 并让解析入口 fail-closed。
+#    理由：JWT 没配则全站鉴权失效（必须硬失败）；而 AI key 没配只影响"简历解析"这一个
+#    增强功能，岗位浏览 / 匹配 / 投递这些主链路必须照常可用 —— 为一个可降级的能力
+#    拉垮整个服务，是把可用性当成了安全性的代价。
+#
+#    ⚠️ 默认值**必须**是空的。改前这里写的是真 key 字面量，
+#       而 example 文件是**要进版本库**的（它是给人抄的模板），
+#       等于把额度直接挂在仓库上 —— 任何人拿到就能烧。
+ai:
+  api:
+    base-url: https://api.deepseek.com
+    model: deepseek-chat
+    api-key: ${DEEPSEEK_API_KEY:}  # 留空 ⇒ 启动 WARN；解析入口抛"未配置"，不启动失败
+    timeout-seconds: 120
