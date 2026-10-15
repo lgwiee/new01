@@ -14,6 +14,15 @@ server:
   #    只改这一项不改注册地址的话，Nacos 里广播的仍是非回环网卡地址，
   #    网关与 Feign 会按那个 IP 去连 → 全站 503（实测踩过）。
   # address: 127.0.0.1
+  # ── T80 / P0-2：错误响应体不回显内部信息 ──────────────────────────────
+  # 必须显式写死，不能依赖"默认值"：父 pom 带 spring-boot-devtools，
+  # 只要是从 target\classes 用 `java -cp` 启动，它就会把
+  # include-message / include-stacktrace 强制为 always ⇒ 任何 500 都吐完整堆栈。
+  # 也就是说这个默认值会随启动方式漂移，写死才是一个稳定边界。
+  error:
+    include-stacktrace: never
+    include-message: never
+    include-exception: false
 
 app:
   cors:

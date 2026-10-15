@@ -9,6 +9,7 @@ import com.smartrecruit.user.dto.OauthStatusResponse;
 import com.smartrecruit.user.dto.RegisterRequest;
 import com.smartrecruit.user.dto.UserInfoResponse;
 import com.smartrecruit.user.entity.User;
+import com.smartrecruit.user.exception.EmailAlreadyExistsException;
 import com.smartrecruit.user.exception.RegisterRateLimitedException;
 import com.smartrecruit.user.mapper.UserMapper;
 import com.smartrecruit.user.mapper.UserRelationMapper;
@@ -90,7 +91,10 @@ public class UserServiceImpl implements UserService {
     public String register(RegisterRequest request, String clientIp) {
         User existingUser = findByEmail(request.getEmail());
         if (existingUser != null) {
-            throw new RuntimeException(ResultCode.EMAIL_ALREADY_EXISTS.getMessage());
+            // T80/P1-a：改前这里是裸 RuntimeException，被 common 的全局处理器兜成
+            // Result.error(message) → code 固定 500，等于把"邮箱已被注册"谎报成服务器错误。
+            // 换成专用类型后由 Controller 精确翻成 605。⚠️ 不要改回 RuntimeException。
+            throw new EmailAlreadyExistsException(ResultCode.EMAIL_ALREADY_EXISTS.getMessage());
         }
 
         // 频控刻意放在"邮箱是否已被注册"**之后** —— 与 T78 投稿同源取舍：

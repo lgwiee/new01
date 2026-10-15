@@ -12,6 +12,7 @@ import com.smartrecruit.user.dto.UpdateUsernameRequest;
 import com.smartrecruit.user.dto.UserInfoResponse;
 import com.smartrecruit.user.dto.UserStatusRequest;
 import com.smartrecruit.user.dto.VerifyPasswordRequest;
+import com.smartrecruit.user.exception.EmailAlreadyExistsException;
 import com.smartrecruit.user.service.GiteeOAuthService;
 import com.smartrecruit.user.service.UserService;
 import lombok.RequiredArgsConstructor;
@@ -56,6 +57,16 @@ public class UserController {
             // "注册太频繁，请 X 分钟后再试"这句话原样显示到页面上。
             log.warn("注册被频控拦下：ip={}, reason={}", clientIp(httpRequest), e.getMessage());
             return Result.error(ResultCode.TOO_MANY_REQUESTS.getCode(), e.getMessage());
+        } catch (EmailAlreadyExistsException e) {
+            // ── T80/P1-a：邮箱已存在 → 605，不再谎报 500 ──────────────────
+            // 改前这里没有 catch，异常被 common 的 GlobalExceptionHandler 兜成
+            // Result.error(message) → code=500。现在精确回 605。
+            //
+            // ⚠️ 刻意**不打印邮箱原文**：注册接口是匿名的，任何人都能拿任意邮箱来探活，
+            // 日志里落明文等于帮攻击者攒一份"已注册邮箱清单"（撞库/钓鱼的现成素材）。
+            // 只记 IP 就足够排查"同一个出口地址在扫号"。
+            log.info("注册命中已占用邮箱：ip={}, code={}", clientIp(httpRequest), e.getResultCode().getCode());
+            return Result.error(e.getResultCode().getCode(), e.getMessage());
         }
     }
 
@@ -75,11 +86,29 @@ public class UserController {
      *   <li>{@code getRemoteAddr()} —— 开发态直连 8080 时走这条路。</li>
      * </ol>
      *
-     * <p>⚠️ <b>已知局限（必须写进报告）</b>：如果请求能<b>绕过 nginx 直连 8080</b>，
-     * 那么 X-Real-IP / X-Forwarded-For 都是客户端自己写的、可以随便伪造，
-     * 频控就会形同虚设。本防线成立的前提是「8080 只对回环开放、
-     * 公网唯一入口是 nginx」（T51/T56 的既有加固）。
-     * 这也是为什么 gateway 的 {@code server.address: 127.0.0.1} 不能被改回去。
+     * <p>⚠️ <b>本函数的返回值"可不可信"，完全取决于下面三条信任前提（T80/P3）</b>。
+     * 这三条里任何一条被破坏，{@code X-Real-IP} / {@code X-Forwarded-For}
+     * 就退化成"客户端自己写的字符串"—— 注册频控（T79/F6）也就随之形同虚设：
+     * 攻击者只要每次换一个头，就能无限注册。
+     *
+     * <ol>
+     *   <li><b>nginx（8088）是公网唯一入口</b>：所有外部请求都经过它，
+     *       由它用 {@code proxy_set_header X-Real-IP $remote_addr} <b>无条件覆盖</b>
+     *       客户端传来的同名头。少了这一层，客户端想写什么就写什么；</li>
+     *   <li><b>gateway 的 {@code server.address: 127.0.0.1}（T51/T56）不许改回 {@code 0.0.0.0}</b>：
+     *       一旦业务端口绑到全网卡，第 1 条就被绕开了 —— 请求可以<b>不打 nginx</b>
+     *       直连 8080，此时没有任何代理替我们重写这个头；
+     *       （T80/P0-1 实测：8080-8085 六个业务端口<b>仍然全部</b>是 {@code 127.0.0.1}）；</li>
+     *   <li><b>没有其他进程另外开端口对外（T80/P0-1）</b>：此前 devtools 的 LiveReload
+     *       在 {@code 0.0.0.0:35729} 上另开了一个口子，它不在 T51 的收敛范围内。
+     *       换成 jar 启动 + 两个 {@code -Dspring.devtools.*=false} 之后这个口子已消失；
+     *       如果哪天又把 {@code spring-boot-devtools} 用 {@code spring-boot:run} 跑起来，
+     *       请重新确认 35729 没有回到监听状态。</li>
+     * </ol>
+     *
+     * <p><b>怎么自查</b>：{@code netstat -ano | findstr LISTENING}，应当看到
+     * 8080-8085 全是 {@code 127.0.0.1}、没有 {@code 0.0.0.0:35729}；
+     * 公网只有 8088 在 {@code 0.0.0.0}。
      */
     private String clientIp(HttpServletRequest request) {
         String xRealIp = request.getHeader("X-Real-IP");

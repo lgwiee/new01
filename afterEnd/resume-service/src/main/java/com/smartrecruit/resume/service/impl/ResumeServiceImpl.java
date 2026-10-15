@@ -5,16 +5,25 @@ import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.smartrecruit.common.result.ResultCode;
 import com.smartrecruit.resume.dto.ParseStatusResponse;
 import com.smartrecruit.resume.entity.Resume;
+import com.smartrecruit.resume.entity.ResumeEducation;
+import com.smartrecruit.resume.entity.ResumeSkill;
+import com.smartrecruit.resume.entity.ResumeWorkExperience;
+import com.smartrecruit.resume.mapper.MatchRecordCleanupMapper;
+import com.smartrecruit.resume.mapper.ResumeEducationMapper;
 import com.smartrecruit.resume.mapper.ResumeMapper;
+import com.smartrecruit.resume.mapper.ResumeSkillMapper;
+import com.smartrecruit.resume.mapper.ResumeWorkExperienceMapper;
 import com.smartrecruit.resume.service.ResumeParseService;
 import com.smartrecruit.resume.service.ResumeService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.time.LocalDateTime;
@@ -34,6 +43,12 @@ public class ResumeServiceImpl implements ResumeService {
 
     private final ResumeMapper resumeMapper;
     private final ResumeParseService resumeParseService;
+
+    // T80/P1-b：删简历时要先清掉的四张子表（全部是对 resume.id 的 RESTRICT 外键）
+    private final ResumeEducationMapper resumeEducationMapper;
+    private final ResumeSkillMapper resumeSkillMapper;
+    private final ResumeWorkExperienceMapper resumeWorkExperienceMapper;
+    private final MatchRecordCleanupMapper matchRecordCleanupMapper;
 
     private static final String UPLOAD_DIR = "./uploads/resumes/";
 
@@ -159,6 +174,35 @@ public class ResumeServiceImpl implements ResumeService {
         return resumeMapper.selectByUserId(userId);
     }
 
+    /**
+     * 删简历：先清子表，再删文件，最后删主表（T80/P1-b）。
+     *
+     * <p><b>改前的实际行为（读码确认 + 已用本库数据核对）</b>：这里直接
+     * {@code resumeMapper.deleteById(resumeId)}。而本库里有<b>四张</b>表对
+     * {@code resume.id} 建了 {@code RESTRICT} 外键：
+     * {@code resume_education}(fk_edu_resume)、{@code resume_skill}(fk_rs_resume)、
+     * {@code resume_work_experience}(fk_work_resume)、<b>{@code match_record}(fk_mr_resume)</b>。
+     * 只要简历被解析过（有教育/技能/工作经历）或被匹配过（有 match_record），
+     * 删除就会撞外键 → MyBatis 异常 → 全局处理器判定为"数据库异常" → 前端只看到一句 500。
+     * 本库现有的那 1 条简历就带着 edu 1 / skill 11 / work 1 / match_record 12 条子数据，
+     * 也就是说<b>当前线上任何一次删除都必然失败</b>。
+     *
+     * <p><b>为什么是"先删子表"而不是"给外键加 ON DELETE CASCADE"</b>：后者要
+     * {@code ALTER TABLE}，属于改表结构（工单明令禁止，且毕设库不该由代码去改约束）；
+     * 而且 CASCADE 是<b>静默</b>的 —— 删一份简历连带抹掉 12 条匹配记录却没有任何一行日志，
+     * 出问题时无从追溯。显式删可以在日志里留下"清了多少行"。
+     *
+     * <p><b>为什么要 {@code @Transactional}</b>：四条 DELETE + 一条 DELETE 主表
+     * 必须同生共死。没有事务的话，"子表清完了但主表删失败"会留下
+     * 一份<b>没有教育/技能/经历的空壳简历</b>，那比删不掉更难解释。
+     *
+     * <p>⚠️ <b>已知不完美（写进报告）</b>：磁盘上的文件删除<b>不在</b>事务里
+     * —— 文件系统不参与数据库事务。所以极端情况下（子表清完、文件删掉、主表删失败回滚）
+     * 会出现"文件没了但简历还在"。这是改前就有的行为，本单<b>没有</b>顺手改它：
+     * 修法应当是把文件删除挪到事务提交之后（{@code TransactionSynchronization}），
+     * 那属于范围外，留给后续工单。
+     */
+    @Transactional(rollbackFor = Exception.class)
     @Override
     public void deleteResume(Long resumeId) {
         Resume resume = resumeMapper.selectById(resumeId);
@@ -166,13 +210,32 @@ public class ResumeServiceImpl implements ResumeService {
             throw new RuntimeException(ResultCode.RESUME_NOT_FOUND.getMessage());
         }
 
-        try {
-            Path filePath = Paths.get(resume.getFileUrl());
-            if (Files.exists(filePath)) {
-                Files.delete(filePath);
+        // ── T80/P1-b：先清子表（顺序无关，但按"从属关系"排：明细 → 匹配 → 主表）──
+        int edu = resumeEducationMapper.delete(
+                new LambdaQueryWrapper<ResumeEducation>().eq(ResumeEducation::getResumeId, resumeId));
+        int skill = resumeSkillMapper.delete(
+                new LambdaQueryWrapper<ResumeSkill>().eq(ResumeSkill::getResumeId, resumeId));
+        int work = resumeWorkExperienceMapper.delete(
+                new LambdaQueryWrapper<ResumeWorkExperience>().eq(ResumeWorkExperience::getResumeId, resumeId));
+        // match_record 属于 match-service，这里直连是本单唯一的跨服务妥协，理由见该 mapper 的注释。
+        int match = matchRecordCleanupMapper.deleteByResumeId(resumeId);
+        log.info("删除简历 {} 前清理子表：education={}, skill={}, work={}, match_record={}",
+                resumeId, edu, skill, work, match);
+
+        // T80/P1-b 顺带：改前这里无条件 Paths.get(resume.getFileUrl())，
+        // 而 file_url 允许为 NULL（本库现有那条简历就是 NULL）→ Paths.get(null) 直接 NPE，
+        // 被全局处理器翻成一句毫不相关的"数据不存在"。
+        // 这是让"删得掉"这件事能被真正验证到所必需的一行防御，不改它 P1-b 的验收跑不过。
+        String fileUrl = resume.getFileUrl();
+        if (fileUrl != null && !fileUrl.isBlank()) {
+            try {
+                Path filePath = Paths.get(fileUrl);
+                if (Files.exists(filePath)) {
+                    Files.delete(filePath);
+                }
+            } catch (IOException | InvalidPathException e) {
+                log.warn("删除文件失败：fileUrl={}", fileUrl, e);
             }
-        } catch (IOException e) {
-            log.warn("删除文件失败：", e);
         }
 
         resumeMapper.deleteById(resumeId);
