@@ -254,7 +254,8 @@ const navLinks = [
   { path: '/seeker/applications', label: '我的投递' },
   { path: '/seeker/stories', label: '经历素材' },
   { path: '/seeker/questions', label: '面试题库' },
-  { path: '/seeker/resume', label: '简历管理' }
+  { path: '/seeker/resume', label: '简历管理' },
+  { path: '/seeker/tools', label: '工具' }
 ]
 
 const isActive = (path) => {

@@ -3,6 +3,13 @@ import { ref, reactive, computed } from 'vue'
 import { ElMessage } from 'element-plus'
 import { submitJob } from '@/api/job'
 
+// T86-P1：从碰壁处（自定义行业无匹配 / 搜索 0 结果）点「提交这个岗位或行业」进来时，
+// 把用户刚才的输入预填进岗位名称，别让他把"老师"这类词重打一遍。
+// 个人中心 tab 用法不传此 prop，行为不变。
+const props = defineProps({
+  prefillTitle: { type: String, default: '' }
+})
+
 /**
  * 用户投稿岗位面板（T78 ④-2）。
  *
@@ -38,6 +45,11 @@ const form = reactive({
   description: '',
   sourceUrl: ''
 })
+
+// T86-P1：预填（仅在未手动填写时）。弹窗每次打开会重新挂载本组件，预填只在打开时执行一次。
+if (props.prefillTitle && !form.title) {
+  form.title = props.prefillTitle
+}
 
 const DESC_MAX = 4000
 

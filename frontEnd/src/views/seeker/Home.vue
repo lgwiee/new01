@@ -7,9 +7,13 @@ import {
   Document,
   Connection,
   TrendCharts,
-  ArrowRight
+  ArrowRight,
+  Download,
+  Plus
 } from '@element-plus/icons-vue'
 import { getToken } from '@/utils/auth'
+import JobSubmitPanel from '@/components/business/JobSubmitPanel.vue'
+import { changelog, appVersion } from '@/data/changelog'
 
 const router = useRouter()
 const searchQuery = ref('')
@@ -78,6 +82,30 @@ const opportunities = [
 const goToJobs = () => router.push('/seeker/jobs')
 const goToMatch = () => router.push('/seeker/match')
 const goToResume = () => router.push('/seeker/resume')
+const goTools = () => router.push({ name: 'Tools' })
+
+// T86 P2：首页「数据不够？自己采」卡片的两个出口之一 ——
+// 「提交岗位或行业」直接弹起提交面板（与 JobList 空态同款面板，无 prefill）。
+const showSubmitDialog = ref(false)
+const openSubmit = () => { showSubmitDialog.value = true }
+const closeSubmit = () => { showSubmitDialog.value = false }
+
+// T86 P3：首页「更新公告」—— 细横幅（可关闭，localStorage 按版本记住）+ 抽屉清单。
+// 版本号取自 package.json（changelog.js 导出），新增/修复计数从清单统计，不硬编码。
+const CHANGELOG_DISMISS_KEY = 'sr_changelog_dismissed_version'
+const featCount = changelog.filter(i => i.type === '新增').length
+const fixCount = changelog.filter(i => i.type === '修复').length
+const bannerVisible = ref(false)
+const showChangelog = ref(false)
+
+onMounted(() => {
+  bannerVisible.value = localStorage.getItem(CHANGELOG_DISMISS_KEY) !== appVersion
+})
+
+const dismissBanner = () => {
+  localStorage.setItem(CHANGELOG_DISMISS_KEY, appVersion)
+  bannerVisible.value = false
+}
 
 const handleSearch = () => {
   const kw = searchQuery.value.trim()
@@ -116,6 +144,20 @@ const toggleTheme = () => {
 
 <template>
   <div class="home">
+    <!-- T86 P3：更新公告细横幅（可关闭，localStorage 按版本记住，关掉后刷新不再弹） -->
+    <div v-if="bannerVisible" class="changelog-banner">
+      <div class="changelog-banner__inner">
+        <span class="changelog-banner__tag">v{{ appVersion }} 更新</span>
+        <span class="changelog-banner__text">新增 {{ featCount }} 项 / 修复 {{ fixCount }} 项 —— 采集工具一键安装包、岗位可信度分级等</span>
+        <button class="changelog-banner__link" @click="showChangelog = true">查看</button>
+        <button class="changelog-banner__close" aria-label="关闭公告" @click="dismissBanner">
+          <svg width="14" height="14" viewBox="0 0 20 20" fill="none">
+            <path d="M15 5L5 15M5 5l10 10" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+          </svg>
+        </button>
+      </div>
+    </div>
+
     <!-- Hero -->
     <section class="hero">
       <div class="hero__container">
@@ -412,6 +454,34 @@ const toggleTheme = () => {
       </div>
     </section>
 
+    <!-- Collect CTA（T86 P2：数据不够？自己采） -->
+    <section class="collect-cta">
+      <div class="collect-cta__container">
+        <div class="collect-cta__card">
+          <div class="collect-cta__icon">
+            <Download class="collect-cta__iconSvg" />
+          </div>
+          <div class="collect-cta__body">
+            <h2 class="collect-cta__title">数据不够？自己采</h2>
+            <p class="collect-cta__desc">
+              没找到你想要的岗位或行业？下载我们的采集工具，把关心的职位自己采进库里；
+              或者先提交一个岗位，让数据慢慢长起来。这里没有，不代表市场上没有。
+            </p>
+            <div class="collect-cta__actions">
+              <button class="collect-cta__btn collect-cta__btn--primary" @click="goTools">
+                <Download class="collect-cta__btnIcon" />
+                下载采集工具
+              </button>
+              <button class="collect-cta__btn" @click="openSubmit">
+                <Plus class="collect-cta__btnIcon" />
+                提交岗位或行业
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <!-- Closing -->
     <section class="closing">
       <div class="closing__container">
@@ -426,6 +496,37 @@ const toggleTheme = () => {
         </button>
       </div>
     </section>
+
+    <!-- T86 P2：「提交岗位或行业」面板（与 JobList 空态同款，无 prefill） -->
+    <Teleport to="body">
+      <Transition name="detail-fade">
+        <div v-if="showSubmitDialog" class="detail-overlay" @click.self="closeSubmit">
+          <div class="detail-panel">
+            <button class="detail-close" @click="closeSubmit">
+              <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
+                <path d="M15 5L5 15M5 5l10 10" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+              </svg>
+            </button>
+            <JobSubmitPanel />
+          </div>
+        </div>
+      </Transition>
+    </Teleport>
+
+    <!-- T86 P3：更新公告抽屉（每条 = 日期 + 一句话 + 可核对的落点） -->
+    <el-drawer v-model="showChangelog" title="更新公告" direction="rtl" size="440px">
+      <div class="changelog-drawer">
+        <p class="changelog-drawer__ver">当前版本 v{{ appVersion }}</p>
+        <div v-for="item in changelog" :key="item.date + item.title" class="changelog-item">
+          <div class="changelog-item__head">
+            <span class="changelog-item__date">{{ item.date }}</span>
+            <span class="changelog-item__type" :class="item.type === '新增' ? 'changelog-item__type--feat' : 'changelog-item__type--fix'">{{ item.type }}</span>
+          </div>
+          <div class="changelog-item__title">{{ item.title }}</div>
+          <div class="changelog-item__detail">{{ item.detail }}</div>
+        </div>
+      </div>
+    </el-drawer>
   </div>
 </template>
 
@@ -1090,6 +1191,298 @@ const toggleTheme = () => {
   height: 15px;
 }
 
+/* ===== 更新公告横幅（T86 P3） ===== */
+.changelog-banner {
+  /* 导航是 fixed 高 64px，横幅在文档流最顶会被它盖住 —— 先让出 64px */
+  padding-top: 64px;
+  background: var(--brand-bg);
+  border-bottom: 1px solid var(--brand-border);
+}
+
+.changelog-banner__inner {
+  max-width: 1100px;
+  margin: 0 auto;
+  padding: 8px 24px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+}
+
+.changelog-banner__tag {
+  flex-shrink: 0;
+  padding: 2px 10px;
+  background: var(--brand);
+  color: #fff;
+  border-radius: 20px;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.changelog-banner__text {
+  flex: 1;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.changelog-banner__link {
+  flex-shrink: 0;
+  border: none;
+  background: none;
+  color: var(--brand);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 2px 4px;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.changelog-banner__link:hover {
+  color: var(--brand-hover);
+}
+
+.changelog-banner__close {
+  flex-shrink: 0;
+  width: 26px;
+  height: 26px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  background: none;
+  color: var(--text-light);
+  cursor: pointer;
+  border-radius: 6px;
+  transition: all 0.15s ease;
+}
+
+.changelog-banner__close:hover {
+  background: rgba(15, 118, 110, 0.1);
+  color: var(--brand);
+}
+
+/* 抽屉清单 */
+.changelog-drawer__ver {
+  font-size: 12px;
+  color: var(--text-light);
+  margin-bottom: 16px;
+}
+
+.changelog-item {
+  padding: 14px 0;
+  border-top: 1px solid var(--border-light);
+}
+
+.changelog-item__head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.changelog-item__date {
+  font-size: 12px;
+  color: var(--text-light);
+  font-variant-numeric: tabular-nums;
+}
+
+.changelog-item__type {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 8px;
+  border-radius: 20px;
+}
+
+.changelog-item__type--feat {
+  color: var(--brand);
+  background: var(--brand-bg);
+  border: 1px solid var(--brand-border);
+}
+
+.changelog-item__type--fix {
+  color: #b45309;
+  background: #fffbeb;
+  border: 1px solid #fde68a;
+}
+
+.changelog-item__title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+  margin-bottom: 4px;
+}
+
+.changelog-item__detail {
+  font-size: 13px;
+  line-height: 1.65;
+  color: var(--text-muted);
+}
+
+/* ===== Collect CTA（T86 P2：数据不够？自己采） ===== */
+.collect-cta {
+  padding: 80px 24px;
+  background: var(--bg);
+  border-top: 1px solid var(--border-light);
+}
+
+.collect-cta__container {
+  max-width: 720px;
+  margin: 0 auto;
+}
+
+.collect-cta__card {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  background: linear-gradient(135deg, var(--brand-bg), #ffffff);
+  border: 1px solid var(--brand-border);
+  border-radius: var(--radius-lg);
+  padding: 32px;
+  box-shadow: var(--shadow-sm);
+}
+
+.collect-cta__icon {
+  flex-shrink: 0;
+  width: 56px;
+  height: 56px;
+  border-radius: 14px;
+  background: var(--brand);
+  color: #fff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.collect-cta__iconSvg {
+  width: 26px;
+  height: 26px;
+}
+
+.collect-cta__body {
+  flex: 1;
+}
+
+.collect-cta__title {
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--text);
+  letter-spacing: -0.02em;
+  margin-bottom: 8px;
+}
+
+.collect-cta__desc {
+  font-size: 14px;
+  line-height: 1.7;
+  color: var(--text-muted);
+  margin-bottom: 18px;
+}
+
+.collect-cta__actions {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.collect-cta__btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 18px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.collect-cta__btn:hover {
+  border-color: var(--brand);
+  color: var(--brand);
+}
+
+.collect-cta__btn--primary {
+  background: var(--brand);
+  border-color: var(--brand);
+  color: #fff;
+}
+
+.collect-cta__btn--primary:hover {
+  background: var(--brand-hover);
+  color: #fff;
+}
+
+.collect-cta__btnIcon {
+  width: 15px;
+  height: 15px;
+}
+
+/* 提交面板弹层（与 JobList 同款，本地 scoped 复用） */
+.detail-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  background: rgba(0, 0, 0, 0.35);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+
+.detail-panel {
+  background: #ffffff;
+  border: 1px solid #e7e5e4;
+  border-radius: 20px;
+  width: 100%;
+  max-width: 720px;
+  max-height: calc(100vh - 80px);
+  overflow-y: auto;
+  position: relative;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.14);
+}
+
+.detail-close {
+  position: absolute;
+  top: 16px;
+  right: 16px;
+  width: 36px;
+  height: 36px;
+  border-radius: 8px;
+  border: 1px solid #e7e5e4;
+  background: #ffffff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  color: #78716c;
+  transition: all 0.18s ease;
+  z-index: 1;
+}
+
+.detail-close:hover {
+  background: #fafaf9;
+  border-color: #d6d3d1;
+  color: #292524;
+}
+
+.detail-fade-enter-active .detail-panel,
+.detail-fade-leave-active .detail-panel {
+  transition: opacity 0.22s ease, transform 0.22s ease;
+}
+
+.detail-fade-enter-from .detail-panel,
+.detail-fade-leave-to .detail-panel {
+  opacity: 0;
+  transform: translateY(12px) scale(0.98);
+}
+
 /* ===== Responsive ===== */
 @media (max-width: 900px) {
   .hero__container {
@@ -1149,6 +1542,11 @@ const toggleTheme = () => {
   .opportunities__header {
     flex-direction: column;
     gap: 12px;
+  }
+  .collect-cta__card {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 16px;
   }
 }
 

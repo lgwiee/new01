@@ -68,6 +68,13 @@ const routes = [
         name: 'Notifications',
         component: () => import('@/views/seeker/Notifications.vue')
       },
+      {
+        // T86-P1/P2：采集工具下载落地页（极简，复用 ToolDownloadPanel）。
+        // P1 的"下载采集工具"按钮跳这里；P2 在顶部导航与首页卡也指向这里。
+        path: 'seeker/tools',
+        name: 'Tools',
+        component: () => import('@/views/seeker/Tools.vue')
+      },
     ]
   },
   {

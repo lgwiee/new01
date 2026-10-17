@@ -1,8 +1,9 @@
 <script setup>
 import { ref, computed, onMounted } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { getJobList, getFilterOptions, getJobDetail, getJobCredibility } from '@/api/job'
+import JobSubmitPanel from '@/components/business/JobSubmitPanel.vue'
 import {
   Search,
   Location,
@@ -14,6 +15,7 @@ import {
 } from '@element-plus/icons-vue'
 
 const route = useRoute()
+const router = useRouter()
 
 // 数据状态
 const jobs = ref([])
@@ -26,6 +28,12 @@ const pageSize = ref(10)
 const showDetail = ref(false)
 const selectedJob = ref(null)
 const detailLoading = ref(false)
+
+// T86-P1：碰壁处出口 —— 用户自定义行业无匹配 / 搜索 0 结果时，给"自己补数据"的两条路。
+const showSubmitDialog = ref(false)
+const submitPrefill = ref('')
+// 库里在招岗位总数（实时，从已有的 getJobList 无筛选取 total；取不到就保持 null，不写数字）。
+const globalJobTotal = ref(null)
 
 // 筛选状态
 const activeFilters = ref({
@@ -306,6 +314,62 @@ function handlePageChange(page) {
   window.scrollTo({ top: 0, behavior: 'smooth' })
 }
 
+// ==================== T86-P1：碰壁处的两条出路 ====================
+// 用户想找的行业/岗位库里没有是必然（数据来自采集）—— 这一刻必须告诉他"这里没有，但你能自己补"，
+// 而不是让他在头像菜单里翻三层才找到工具。
+function openSubmit(prefill) {
+  submitPrefill.value = prefill || ''
+  showSubmitDialog.value = true
+  document.body.style.overflow = 'hidden'
+}
+function closeSubmit() {
+  showSubmitDialog.value = false
+  document.body.style.overflow = ''
+}
+// 跳到采集工具下载页（P2 会在顶部导航 / 首页卡也指向这里）。
+// ⚠️ 必须按 name 或完整路径 '/seeker/tools' 跳：路由是相对父路由 '/' 的 'seeker/tools'，
+// 写 '/tools' 不会匹配任何路由，会被 catch-all 重定向到首页（实测踩过）。
+function goTools() {
+  router.push({ name: 'Tools' })
+}
+// 开局无筛选取一次全局在招总数，供 0 结果时写"库里有 N 条"（取不到就 null，不编数字）。
+async function fetchGlobalTotal() {
+  try {
+    const res = await getJobList({ page: 1, size: 1 })
+    globalJobTotal.value = res.data?.total ?? null
+  } catch (e) {
+    globalJobTotal.value = null
+  }
+}
+
+// 空状态文案：按"用户刚才在做什么"分流（自定义行业 / 搜关键词 / 普通无结果）。
+const emptyHasCustomIndustry = computed(() => {
+  const ind = activeFilters.value.industry
+  return !!ind && !(filterOptions.value.industry || []).includes(ind)
+})
+const emptyKeyword = computed(() => searchKeyword.value.trim())
+const emptyTitle = computed(() => {
+  if (emptyHasCustomIndustry.value) return `没找到「${activeFilters.value.industry}」？`
+  if (emptyKeyword.value) return `没有匹配「${emptyKeyword.value}」的职位`
+  return '没有找到匹配的职位'
+})
+const emptyDesc = computed(() => {
+  if (emptyHasCustomIndustry.value) {
+    return '库里的行业标签来自已采集的岗位，没覆盖到你想要的很正常 —— 你可以自己补一条。'
+  }
+  if (emptyKeyword.value) {
+    const n = globalJobTotal.value
+    const head = n != null ? `当前库里有 ${n} 条岗位，` : ''
+    return `${head}没有匹配「${emptyKeyword.value}」的 —— 这不代表市场上没有，只代表我们还没采到。`
+  }
+  return '试试调整筛选条件或搜索关键词'
+})
+// 点「提交」时预填进投稿面板的词：自定义行业优先，否则用搜索词。
+const emptyPrefill = computed(() => {
+  if (emptyHasCustomIndustry.value) return activeFilters.value.industry
+  return emptyKeyword.value || ''
+})
+
 async function openDetail(id) {
   showDetail.value = true
   detailLoading.value = true
@@ -451,6 +515,7 @@ onMounted(() => {
   if (route.query.q) searchKeyword.value = route.query.q
   fetchFilterOptions()
   fetchJobs()
+  fetchGlobalTotal()
 })
 </script>
 
@@ -776,7 +841,7 @@ onMounted(() => {
           />
         </div>
 
-        <!-- Empty State -->
+        <!-- Empty State（T86-P1：碰壁处出口 —— 两条自己补数据的路） -->
         <div v-if="!loading && jobs.length === 0" class="empty-state">
           <div class="empty-state__icon">
             <svg width="64" height="64" viewBox="0 0 64 64" fill="none">
@@ -784,9 +849,13 @@ onMounted(() => {
               <path d="M24 28h16M24 36h10" stroke="#d6d3d1" stroke-width="2" stroke-linecap="round"/>
             </svg>
           </div>
-          <h3 class="empty-state__title">没有找到匹配的职位</h3>
-          <p class="empty-state__desc">试试调整筛选条件或搜索关键词</p>
-          <button class="empty-state__btn" @click="clearAll">清除筛选</button>
+          <h3 class="empty-state__title">{{ emptyTitle }}</h3>
+          <p class="empty-state__desc">{{ emptyDesc }}</p>
+          <div class="empty-state__actions">
+            <button class="empty-state__btn empty-state__btn--primary" @click="openSubmit(emptyPrefill)">＋ 提交这个岗位或行业</button>
+            <button class="empty-state__btn" @click="goTools">↓ 下载采集工具，自己采</button>
+          </div>
+          <button class="empty-state__link" @click="clearAll">清除筛选 / 重置搜索</button>
         </div>
       </div>
     </section>
@@ -929,6 +998,22 @@ onMounted(() => {
                 </section>
               </div>
             </template>
+          </div>
+        </div>
+      </Transition>
+    </Teleport>
+
+    <!-- T86-P1：碰壁处「提交这个岗位或行业」弹窗（复用详情弹窗样式） -->
+    <Teleport to="body">
+      <Transition name="detail-fade">
+        <div v-if="showSubmitDialog" class="detail-overlay" @click.self="closeSubmit">
+          <div class="detail-panel">
+            <button class="detail-close" @click="closeSubmit">
+              <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
+                <path d="M15 5L5 15M5 5l10 10" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+              </svg>
+            </button>
+            <JobSubmitPanel :prefill-title="submitPrefill" />
           </div>
         </div>
       </Transition>
@@ -1631,12 +1716,19 @@ onMounted(() => {
   margin: 0;
 }
 
+.empty-state__actions {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 14px;
+}
+
 .empty-state__btn {
-  margin-top: 8px;
+  margin-top: 0;
   padding: 10px 24px;
-  background: #f97316;
-  color: white;
-  border: none;
+  background: #fff;
+  color: #57534e;
+  border: 1px solid #e7e5e4;
   border-radius: 8px;
   font-size: 14px;
   font-weight: 500;
@@ -1646,7 +1738,36 @@ onMounted(() => {
 }
 
 .empty-state__btn:hover {
+  border-color: #f97316;
+  color: #f97316;
+}
+
+.empty-state__btn--primary {
+  background: #f97316;
+  color: #fff;
+  border-color: #f97316;
+}
+
+.empty-state__btn--primary:hover {
   background: #ea580c;
+  border-color: #ea580c;
+  color: #fff;
+}
+
+.empty-state__link {
+  display: inline-block;
+  margin-top: 14px;
+  background: none;
+  border: none;
+  color: #a8a29e;
+  font-size: 13px;
+  cursor: pointer;
+  text-decoration: underline;
+  font-family: inherit;
+}
+
+.empty-state__link:hover {
+  color: #78716c;
 }
 
 /* ========== Detail Modal ========== */
