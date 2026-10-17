@@ -188,7 +188,9 @@ function getRelativeTime(daysAgo) {
 function handleUpload() {
   const input = document.createElement('input')
   input.type = 'file'
-  input.accept = '.pdf,.doc,.docx,.txt'
+  // T84 跟进（2026-10-17）：后端已支持 jpg/jpeg/png（走 OCR 兜底），文件选择器必须同步放行 ——
+  // 否则就是"功能做完了但 UI 选不到文件"，也正是 T84 交付报告 §⑤-7 自己标出的半可用点。
+  input.accept = '.pdf,.doc,.docx,.txt,.jpg,.jpeg,.png'
   input.onchange = async (e) => {
     const file = e.target.files[0]
     if (!file) return
