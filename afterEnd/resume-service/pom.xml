@@ -83,6 +83,23 @@
             <artifactId>poi-scratchpad</artifactId>
             <version>5.4.1</version>
         </dependency>
+
+        <!-- T84：扫描件 PDF / 图片简历的兜底 OCR。
+             这是本单**唯一**新增的依赖，除此之外 pom 一行没动。
+             为什么必须引：PDFBox 的 PDFTextStripper 只抽"文本层"，碰到扫描件（页面就是一张图）
+             抽出来是空字符串；图片简历（jpg/png）更是连 PDFBox 的入口都进不去。
+             要在这条链路上补 OCR，Java 侧只有两条路：
+               (a) 引 Tess4J（Tesseract 的 JNA 绑定，jar 里自带 Win/Linux/macOS 原生库，部署时不用另装）；
+               (b) 不引依赖，改成 Runtime.exec 调本机的 tesseract.exe（本机已装 5.4.0 + chi_sim）。
+             (b) 看着更轻，但它把"能不能解析"绑死在**部署机器上必须装过 Tesseract 且在 PATH 里**，
+                 答辩换台机器跑就废；而且每次解析要起一个外部进程、还要自己管超时与临时文件。
+                 选 (a)：多一个依赖，换来"跟项目一起打包、行为可预期"。
+             代价（如实写）：jar 体积增加（native 库），且首次 OCR 要加载原生库。 -->
+        <dependency>
+            <groupId>net.sourceforge.tess4j</groupId>
+            <artifactId>tess4j</artifactId>
+            <version>5.11.0</version>
+        </dependency>
     </dependencies>
     
     <build>

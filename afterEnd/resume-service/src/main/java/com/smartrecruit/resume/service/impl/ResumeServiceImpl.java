@@ -65,8 +65,15 @@ public class ResumeServiceImpl implements ResumeService {
      *
      * <p><b>为什么只有这四个</b>：{@code ResumeTextExtractor} 实际能解析的就 pdf/doc/docx/txt。
      * 多放行一种（比如 png）只会得到一个必然解析失败、却照样占着磁盘的记录。
+     *
+     * <p><b>T84 追加 jpg/jpeg/png</b>：上面那句"多放行一种只会得到必然解析失败"的前提已经不成立 ——
+     * 现在 {@code ResumeTextExtractor} 对图片走 OCR，图片简历是真能解析出内容的。
+     * 于是白名单扩到七种；<b>仍然只放行"确实能处理"的类型</b>，不是一个都不筛。
+     * 体积闸门（{@code MAX_PARSE_BYTES}）与频控口径<b>一概不变</b>：图片同样受 20 MB 与频控约束，
+     * 没有给图片开任何小灶。
      */
-    private static final Set<String> ALLOWED_EXTENSIONS = Set.of("pdf", "doc", "docx", "txt");
+    private static final Set<String> ALLOWED_EXTENSIONS =
+            Set.of("pdf", "doc", "docx", "txt", "jpg", "jpeg", "png");
 
     /**
      * 解析频控窗口与次数上限定义在 {@link ResumeService} 接口上
@@ -305,7 +312,7 @@ public class ResumeServiceImpl implements ResumeService {
         if (bare.isEmpty() || !ALLOWED_EXTENSIONS.contains(bare.toLowerCase(Locale.ROOT))) {
             String shown = bare.isEmpty() ? "（无扩展名）" : "." + bare;
             throw new IllegalArgumentException(
-                    "不支持的文件类型" + shown + "，仅支持 pdf / doc / docx / txt");
+                    "不支持的文件类型" + shown + "，仅支持 pdf / doc / docx / txt / jpg / jpeg / png");
         }
     }
 
