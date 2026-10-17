@@ -24,6 +24,7 @@ import com.smartrecruit.match.scoring.MatchScoringEngine;
 import com.smartrecruit.match.scoring.SalaryGapAnalyzer;
 import com.smartrecruit.match.scoring.ScoringDataLoader;
 import com.smartrecruit.match.scoring.SkillRelationGraph;
+import com.smartrecruit.match.recall.RecallCandidateSelector;
 import com.smartrecruit.match.scoring.model.JobProfile;
 import com.smartrecruit.match.scoring.model.JobSkillRef;
 import com.smartrecruit.match.scoring.model.MatchScoreResult;
@@ -54,6 +55,9 @@ public class MatchServiceImpl implements MatchService {
      */
     private static final int ON_SALE_PAGE_SIZE = 500;
 
+    /** T87 召回下限倍数：候选数 < max(limit, 默认) × 该值 时回退全量打分（判据 C4）。 */
+    private static final int RECALL_FLOOR_MULTIPLIER = 3;
+
     /** 无法使用 AI 时的通道标识，与 user-service 的 AiChannel.NONE 对齐。 */
     private static final String CHANNEL_NONE = "none";
 
@@ -65,6 +69,8 @@ public class MatchServiceImpl implements MatchService {
     private final MatchExplainAssistant matchExplainAssistant;
     /** T46：AI 不出文案时的规则内核。它不联网、不消耗额度、不会失败。 */
     private final RuleAdviceGenerator ruleAdviceGenerator;
+    /** T87：两段式召回层（纯布尔预筛，不调用打分引擎）。 */
+    private final RecallCandidateSelector recallCandidateSelector;
 
     /**
      * 单次匹配计算（不落库）。
@@ -171,11 +177,36 @@ public class MatchServiceImpl implements MatchService {
         Map<Long, List<JobSkillRef>> jobSkillsByJob = scoringDataLoader.loadJobSkillsByJob();
         ResumeProfile resumeProfile = scoringDataLoader.loadResumeProfile(resume);
 
-        List<RecommendItem> items = new ArrayList<>(jobs.size());
+        // ---- T87 两段式：召回（廉价布尔预筛）→ 重排（现有五维 + 技能关系图） ----
+        // 召回层只做布尔判定，绝不调用 MatchScoringEngine.score（避免变相单段，判据 C1）。
+        // 高召回、低精度：仅当"技能零交叠 且 城市不匹配"同时成立才丢弃，
+        // 保证盲标 ground truth 里的"应推"岗位不会被召回漏掉（判据 C2）。
+        int recallFloor = Math.max(limit, DEFAULT_RECOMMEND_LIMIT) * RECALL_FLOOR_MULTIPLIER;
+        List<JobDetailDTO> candidateJobs = new ArrayList<>(jobs.size());
+        Map<Long, JobProfile> candidateProfileById = new LinkedHashMap<>();
         for (JobDetailDTO job : jobs) {
-            // 逐条复用同一套打分逻辑，保证"批量推荐"和"单次匹配 /api/match/calculate"
-            // 两条路径对同一对简历-岗位给出的分数完全一致。
             JobProfile jobProfile = scoringDataLoader.buildJobProfile(job, jobSkillsByJob);
+            if (recallCandidateSelector.isCandidate(resumeProfile, jobProfile)) {
+                candidateJobs.add(job);
+                candidateProfileById.put(job.getId(), jobProfile);
+            }
+        }
+        // 判据 C4：召回候选不足下限时回退全量打分，保证重排"有得选"。
+        if (candidateJobs.size() < recallFloor) {
+            log.warn("T87 召回候选 {} 条 < 下限 {}，回退全量 {} 条打分（避免重排无候选可排）",
+                    candidateJobs.size(), recallFloor, jobs.size());
+            candidateJobs = jobs;
+            candidateProfileById.clear();
+        }
+
+        List<RecommendItem> items = new ArrayList<>(candidateJobs.size());
+        for (JobDetailDTO job : candidateJobs) {
+            JobProfile jobProfile = candidateProfileById.get(job.getId());
+            if (jobProfile == null) {
+                jobProfile = scoringDataLoader.buildJobProfile(job, jobSkillsByJob);
+            }
+            // 重排：逐条复用同一套打分逻辑，保证"批量推荐"和"单次匹配 /api/match/calculate"
+            // 两条路径对同一对简历-岗位给出的分数完全一致。
             MatchScoreResult scored = MatchScoringEngine.score(resumeProfile, jobProfile, graph);
 
             if (scored.getTotal().compareTo(minScore) < 0) {
