@@ -837,6 +837,22 @@ onMounted(() => {
                   </div>
                 </section>
 
+                <!-- T85 追加（2026-10-17）：弹窗补「去官网投递」。
+                     详情页（JobDetail.vue）早就有这个入口，但**弹窗没有** —— 而用户实际看岗位
+                     就在弹窗里（截图那个带 ✕ 的就是它），结果"看不到链接、没法投递"。
+                     数据不用另取：selectedJob 就是 JobDetailResponse（含 sourceUrl）。 -->
+                <div v-if="selectedJob.sourceUrl" class="detail-apply-row">
+                  <a class="detail-apply-btn" :href="selectedJob.sourceUrl" target="_blank" rel="noopener noreferrer">
+                    ↗ 去官网投递
+                  </a>
+                  <span class="detail-apply-note">
+                    该岗位来自 {{ selectedJob.source || '招聘平台' }}，投递在对方官网完成
+                  </span>
+                </div>
+                <div v-else class="detail-apply-row">
+                  <span class="detail-apply-note detail-apply-note--muted">该岗位未提供官网链接，无法一键跳转投递</span>
+                </div>
+
                 <!-- T19：招聘方身份。把"凭什么这么判"直接摊开，
                      让用户能自己核对 matchedText 原文，而不是只信一个标签。 -->
                 <section v-if="selectedJob.employerTypeLabel" class="detail-section">
@@ -1906,4 +1922,32 @@ onMounted(() => {
     padding: 16px 20px 24px;
   }
 }
+
+/* T85 追加（2026-10-17）：弹窗里的「去官网投递」行（与详情页的 apply-box 呼应） */
+.detail-apply-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin: 14px 0 4px;
+  padding: 10px 12px;
+  background: #f4f8ff;
+  border: 1px solid #d6e4ff;
+  border-radius: 10px;
+}
+.detail-apply-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 7px 16px;
+  border-radius: 8px;
+  background: #2f6bff;
+  color: #fff;
+  font-weight: 600;
+  font-size: 14px;
+  text-decoration: none;
+}
+.detail-apply-btn:hover { background: #1d55e0; }
+.detail-apply-note { color: #5b6b82; font-size: 12px; }
+.detail-apply-note--muted { color: #9aa7bd; }
 </style>
