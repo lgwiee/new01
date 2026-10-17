@@ -8,7 +8,8 @@ import {
   MagicStick,
   Link,
   Promotion,
-  ChatLineSquare
+  ChatLineSquare,
+  Download
 } from '@element-plus/icons-vue'
 import { useUserStore } from '@/store/user'
 import LinkCheckPanel from '@/components/business/LinkCheckPanel.vue'
@@ -16,6 +17,8 @@ import LinkCheckPanel from '@/components/business/LinkCheckPanel.vue'
 // 与 T76 ③ 的 LinkCheckPanel 同一种落法（Profile tab），理由见各自组件顶部注释。
 import JobSubmitPanel from '@/components/business/JobSubmitPanel.vue'
 import FeedbackPanel from '@/components/business/FeedbackPanel.vue'
+// T85-P3：下载采集工具（安装包直链 + sha256 校验 + 安装三步说明）
+import ToolDownloadPanel from '@/components/business/ToolDownloadPanel.vue'
 import {
   checkOauthStatus,
   updateEmail,
@@ -45,7 +48,9 @@ const tabs = computed(() => {
     // T78 ④：投稿岗位（登录即可，落 source=user_submit / status=0，审核后再上线）
     { id: 'jobsubmit', label: '投稿岗位', icon: Promotion },
     // T78 ②：问题反馈（写进管理员的站内通知）
-    { id: 'feedback', label: '问题反馈', icon: ChatLineSquare }
+    { id: 'feedback', label: '问题反馈', icon: ChatLineSquare },
+    // T85-P3：下载采集工具（Windows 一键安装包 + sha256 校验说明）
+    { id: 'tooldownload', label: '下载采集工具', icon: Download }
   ]
   return isOauthUser.value ? allTabs.filter(t => t.id !== 'security') : allTabs
 })
@@ -531,6 +536,11 @@ const clearAiKey = async () => {
           <!-- T78 ②：问题反馈。提交后进的是管理员的站内通知。 -->
           <div v-else-if="activeTab === 'feedback'" class="tab-content" key="feedback">
             <FeedbackPanel />
+          </div>
+
+          <!-- T85-P3：下载采集工具。静态直链走 nginx /downloads/，不经后端。 -->
+          <div v-else-if="activeTab === 'tooldownload'" class="tab-content" key="tooldownload">
+            <ToolDownloadPanel />
           </div>
         </transition>
       </main>

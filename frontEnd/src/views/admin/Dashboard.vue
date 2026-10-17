@@ -125,11 +125,17 @@ const initTrendChart = (crawlData = [], parsedData = [], dateLabels = []) => {
 const initJobTypeChart = (data = []) => {
   if (!jobTypeRef.value) return
   jobTypeChart = echarts.init(jobTypeRef.value)
-  const colors = ['#3b82f6', '#10b981', '#f97316', '#8b5cf6', '#06b6d4', '#d4d4d4']
-  const chartData = data.length > 0 ? data : [
-    { name: '暂无数据', value: 1 }
-  ]
+  // T85-P2：分类一多（实测 9 类）外侧两行标签 + 底部横排图例必然互相压住。
+  // 改为「饼图左移 + 右侧垂直图例（名称+数值都在图例里）」：
+  // 图例每项独占一行，9 类 × ~22px ≈ 200px < 卡片高 240px，1440/1366 都放得下；
+  // 扇区不再画标签，数值细节由 tooltip 兜底。
+  const colors = ['#3b82f6', '#10b981', '#f97316', '#8b5cf6', '#06b6d4', '#ec4899', '#84cc16', '#f59e0b', '#6366f1', '#d4d4d4']
+  const isEmpty = data.length === 0
+  const chartData = isEmpty ? [{ name: '暂无数据', value: 1 }] : data
   chartData.forEach((d, i) => { d.itemStyle = { color: colors[i % colors.length] } })
+  // 名称 → 数值映射，图例 formatter 用它把数值带进每一行；占位数据不带数值
+  const valueMap = {}
+  if (!isEmpty) chartData.forEach(d => { valueMap[d.name] = d.value })
   jobTypeChart.setOption({
     tooltip: {
       trigger: 'item',
@@ -138,22 +144,30 @@ const initJobTypeChart = (data = []) => {
       textStyle: { color: '#57534e', fontSize: 13 },
       formatter: '{b}: {c} 个 ({d}%)'
     },
-    legend: { bottom: 0, textStyle: { color: '#78716c', fontSize: 12 } },
+    legend: {
+      orient: 'vertical',
+      right: 6,
+      top: 'middle',
+      itemWidth: 10,
+      itemHeight: 10,
+      itemGap: 8,
+      textStyle: { color: '#57534e', fontSize: 12 },
+      formatter: (name) => {
+        const v = valueMap[name]
+        return v === undefined ? name : `${name}  ${v}`
+      }
+    },
     series: [
       {
         type: 'pie',
-        radius: ['45%', '70%'],
-        center: ['50%', '45%'],
-        avoidLabelOverlap: true,
+        radius: ['48%', '72%'],
+        center: ['32%', '50%'],
         itemStyle: { borderRadius: 6, borderColor: '#fff', borderWidth: 2 },
-        label: {
-          color: '#78716c',
-          fontSize: 12,
-          formatter: '{b}\n{c}'
-        },
-        labelLine: { lineStyle: { color: '#d4d4d4' } },
+        label: { show: false },
+        labelLine: { show: false },
         data: chartData,
         emphasis: {
+          scaleSize: 6,
           itemStyle: { shadowBlur: 10, shadowColor: 'rgba(0,0,0,0.08)' }
         }
       }
