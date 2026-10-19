@@ -79,6 +79,9 @@ class RecallEvaluator {
     private static final Logger log = LoggerFactory.getLogger(RecallEvaluator.class);
 
     private static final int[] K_VALUES = {5, 10, 20};
+
+    /** fixture 场景没有真实 resumeId 时，借用真实简历 20 的归属用户当"读者身份"（只读在招岗位）。 */
+    private static final long FIXTURE_AUTH_RESUME_ID = 20L;
     private static final int ON_SALE_PAGE_SIZE = 500;
 
     /**
@@ -103,7 +106,9 @@ class RecallEvaluator {
 
     @Test
     void recallAtK() {
-        JSONObject gt = loadGroundTruth();
+        // 两套 GT：真实简历（默认）/ 画像 fixture（-Dt87.fixtures=true，不落库、不进 UI）
+        boolean useFixtures = Boolean.getBoolean("t87.fixtures");
+        JSONObject gt = loadGroundTruth(useFixtures ? "recall-fixtures.json" : "recall-ground-truth.json");
         if (gt == null) {
             log.warn("recall-ground-truth.json 不存在，跳过 recall@k 评测（等 DSH 盲标后重跑）");
             return;
@@ -114,11 +119,13 @@ class RecallEvaluator {
             return;
         }
 
-        JSONObject resumeMeta = gt.getJSONObject("resume");
+        JSONObject resumeMeta = gt.getJSONObject("resume") == null ? new JSONObject() : gt.getJSONObject("resume");
 
         // 拉岗位之前必须先挂上登录态：/api/job/** 要求登录（T51，白名单为空），
         // 没有身份 Feign 一律 401 —— 这也是上一版跑挂的直接原因。
-        attachOwnerAuth(cases.getJSONObject(0).getLong("resumeId"));
+        // fixture 场景没有真实 resumeId，就借用真实简历 20 的归属用户当"读者身份"（只读在招岗位）。
+        Long firstResumeId = cases.getJSONObject(0).getLong("resumeId");
+        attachOwnerAuth(firstResumeId != null ? firstResumeId : FIXTURE_AUTH_RESUME_ID);
 
         // 全库岗位 + 关系图 + 岗位技能，评测内只取一次（与生产 recommend 同源）
         List<JobDetailDTO> allJobs = fetchOnSaleJobs();
@@ -139,6 +146,9 @@ class RecallEvaluator {
         List<String> c2Violations = new ArrayList<>();
         int poolKept = -1;
         int poolTotal = -1;
+        // n>=2 时每条画像的召回池不同（城市/技能不同），所以记录区间，别只报最后一条
+        int poolKeptMin = Integer.MAX_VALUE;
+        int poolKeptMax = -1;
         boolean c4Fallback = false;
         int recallFloor = PRODUCTION_LIMIT * 3;
 
@@ -147,6 +157,8 @@ class RecallEvaluator {
         for (int i = 0; i < queries; i++) {
             JSONObject c = cases.getJSONObject(i);
             Long resumeId = c.getLong("resumeId");
+            JSONObject profileSpec = c.getJSONObject("profile");
+            String caseLabel = resumeId != null ? ("resumeId=" + resumeId) : ("fixture=" + c.getString("fixtureId"));
             List<Long> relevant = c.getJSONArray("relevantJobIds").toJavaList(Long.class);
             Set<Long> relevantSet = new LinkedHashSet<>(relevant);
             totalRelevant += relevantSet.size();
@@ -155,7 +167,10 @@ class RecallEvaluator {
             }
 
             // ---- 带身份：用简历归属用户本人的 token 走正常 Feign 透传（不放宽鉴权） ----
-            attachOwnerAuth(resumeId);
+            // fixture 没有归属用户，复用开头那次登录态（只读在招岗位）。
+            if (resumeId != null) {
+                attachOwnerAuth(resumeId);
+            }
 
             // 简历画像：loader 按 resumeId 从库里取技能/学历/年限（与生产同路径）；
             // 期望城市/薪资由 ground truth 灌入（库里 resume 表同值），否则召回层缺城市信号。
@@ -165,9 +180,15 @@ class RecallEvaluator {
             String gtSalary = c.containsKey("expectedSalary") ? c.getString("expectedSalary") : resumeMeta.getString("expectedSalary");
             ResumeDTO rd = new ResumeDTO();
             rd.setId(resumeId);
-            rd.setExpectedCity(gtCity);
-            rd.setExpectedSalary(gtSalary);
-            ResumeProfile resumeProfile = scoringDataLoader.loadResumeProfile(rd);
+            ResumeProfile resumeProfile;
+            if (profileSpec != null) {
+                // 画像 fixture：直接从 JSON 构造画像，不读 DB（不落库、不进 UI、不冒充真实用户）
+                resumeProfile = buildFixtureProfile(profileSpec);
+            } else {
+                rd.setExpectedCity(gtCity);
+                rd.setExpectedSalary(gtSalary);
+                resumeProfile = scoringDataLoader.loadResumeProfile(rd);
+            }
 
             // 召回池规模（判据 C4 用得上）：全库里有多少岗位过了召回层
             poolTotal = allJobs.size();
@@ -178,21 +199,28 @@ class RecallEvaluator {
                     poolKept++;
                 }
             }
-            c4Fallback = poolKept < recallFloor;
+            c4Fallback = poolKept < recallFloor || c4Fallback;
+            poolKeptMin = Math.min(poolKeptMin, poolKept);
+            poolKeptMax = Math.max(poolKeptMax, poolKept);
 
             // ① 单段基线：对所有岗位打分取 top-K（最大 k）
             List<Long> singleTopK = scoreTopK(allJobs, resumeProfile, graph, jobSkillsByJob, K_VALUES[K_VALUES.length - 1]);
             // ② 两段（评测内重建）：召回 + 打分取 top-K
             List<Long> twoReconstructedTopK = scoreTwoStageTopK(allJobs, resumeProfile, graph, jobSkillsByJob, K_VALUES[K_VALUES.length - 1]);
             // ③ 两段（生产真实路径）：直接调 recommend()，limit 取生产真实值
-            List<Long> twoProductionTopK = productionTopK(rd, PRODUCTION_LIMIT);
+            //    fixture 不入库 ⇒ 生产路径不适用（它要按 resumeId 从库里读简历）
+            List<Long> twoProductionTopK = resumeId == null
+                    ? Collections.emptyList()
+                    : productionTopK(rd, PRODUCTION_LIMIT);
 
             // 一致性（信息性，不致命）：生产两段 top-K 应与评测重建一致
-            Set<Long> prodSet = new LinkedHashSet<>(twoProductionTopK);
-            Set<Long> reconSet = new LinkedHashSet<>(topN(twoReconstructedTopK, PRODUCTION_LIMIT));
-            if (!prodSet.equals(reconSet)) {
-                log.warn("resumeId={} 生产两段 top-{} 与评测重建不一致：生产{} 重建{}",
-                        resumeId, PRODUCTION_LIMIT, prodSet, reconSet);
+            if (resumeId != null) {
+                Set<Long> prodSet = new LinkedHashSet<>(twoProductionTopK);
+                Set<Long> reconSet = new LinkedHashSet<>(topN(twoReconstructedTopK, PRODUCTION_LIMIT));
+                if (!prodSet.equals(reconSet)) {
+                    log.warn("resumeId={} 生产两段 top-{} 与评测重建不一致：生产{} 重建{}",
+                            resumeId, PRODUCTION_LIMIT, prodSet, reconSet);
+                }
             }
 
             int[] qSingle = new int[K_VALUES.length];
@@ -221,7 +249,7 @@ class RecallEvaluator {
                     for (Long rel : relevantSet) {
                         if (s10.contains(rel) && !t10.contains(rel)) {
                             c2Ok = false;
-                            c2Violations.add(String.format("resumeId=%d 应推岗位 %d 在单段top10但两段top10缺失", resumeId, rel));
+                            c2Violations.add(String.format("%s 应推岗位 %d 在单段top10但两段top10缺失", caseLabel, rel));
                         }
                     }
                 }
@@ -256,13 +284,13 @@ class RecallEvaluator {
 
             int R = relevantSet.size();
             detail.append(String.format(
-                    "resumeId=%d 单条 recall@k: 单段 %d/%d %d/%d %d/%d | 两段 %d/%d %d/%d %d/%d | 池内两段 %d/%d %d/%d %d/%d%n",
-                    resumeId,
+                    "%s 单条 recall@k: 单段 %d/%d %d/%d %d/%d | 两段 %d/%d %d/%d %d/%d | 池内两段 %d/%d %d/%d %d/%d%n",
+                    caseLabel,
                     qSingle[0], R, qSingle[1], R, qSingle[2], R,
                     qTwo[0], R, qTwo[1], R, qTwo[2], R,
                     qPoolTwo[0], R, qPoolTwo[1], R, qPoolTwo[2], R));
 
-            detail.append(String.format("%n--- resumeId=%d ---%n", resumeId));
+            detail.append(String.format("%n--- %s ---%n", caseLabel));
             detail.append(String.format("采样池内：池大小=%d  召回保留=%d  单段top20=%s  两段top20=%s%n",
                     sampledJobs.size(), poolKeptInSample, topN(singleInPool, 20), topN(twoInPool, 20)));
             detail.append(String.format("单段 top20 = %s%n", topN(singleTopK, 20)));
@@ -273,13 +301,16 @@ class RecallEvaluator {
 
         StringBuilder report = new StringBuilder("\n===== T87 recall@k 评测报告 =====\n");
         report.append(String.format("查询数=%d  应推岗位总数=%d  全库在招岗位=%d%n", queries, totalRelevant, allJobs.size()));
-        report.append(String.format("召回候选池=%d/%d（丢弃 %d）  C4下限=%d  回退=%s%n",
-                poolKept, poolTotal, poolTotal - poolKept, recallFloor, c4Fallback ? "触发（全量打分）" : "未触发"));
+        report.append(String.format("召回候选池=%d~%d/%d（丢弃 %d~%d）  C4下限=%d  回退=%s%n",
+                poolKeptMin, poolKeptMax, poolTotal, poolTotal - poolKeptMax, poolTotal - poolKeptMin,
+                recallFloor, c4Fallback ? "有查询触发（该条退回全量打分）" : "未触发"));
         for (int ki = 0; ki < K_VALUES.length; ki++) {
             int k = K_VALUES[ki];
             report.append(String.format(
-                    "k=%-2d 单段 %d/%d  两段 %d/%d  生产两段 %d/%d   （命中查询 单段=%d/%d 两段=%d/%d）%n",
-                    k, singleHits[ki], totalRelevant, twoHits[ki], totalRelevant, prodHits[ki], totalRelevant,
+                    "k=%-2d 单段 %d/%d  两段 %d/%d  生产两段 %s   （命中查询 单段=%d/%d 两段=%d/%d）%n",
+                    k, singleHits[ki], totalRelevant, twoHits[ki], totalRelevant,
+                    useFixtures ? "不适用（fixture 不入库）"
+                            : String.format("%d/%d", prodHits[ki], totalRelevant),
                     singleBinary[ki], queries, twoBinary[ki], queries));
         }
         report.append("-- 采样池内对照（只在被盲标的岗位里排序，衡量排序质量） --\n");
@@ -325,10 +356,11 @@ class RecallEvaluator {
                 userId, username, role, resumeId);
     }
 
-    private JSONObject loadGroundTruth() {
+    private JSONObject loadGroundTruth(String resource) {
         try {
-            ClassPathResource res = new ClassPathResource("recall-ground-truth.json");
+            ClassPathResource res = new ClassPathResource(resource);
             if (!res.exists()) {
+                log.warn("{} 不存在，跳过评测", resource);
                 return null;
             }
             try (InputStream in = res.getInputStream()) {
@@ -339,6 +371,38 @@ class RecallEvaluator {
             log.warn("读取 ground truth 失败：{}", e.getMessage());
             return null;
         }
+    }
+
+    /**
+     * 从画像 fixture 直接构造 {@link ResumeProfile}。
+     *
+     * <p><b>为什么要有这条路</b>：GT 需要"岗位族 × 城市 × 年限 × 学历"的覆盖，但库里只有 2 份真实简历。
+     * 造真用户会污染 `resume` 表与演示界面，所以 fixture 只在测试内构造画像 ——
+     * 不落库、不进 UI、不冒充任何真人（只有技能/城市/年限/学历四个字段）。
+     */
+    private ResumeProfile buildFixtureProfile(JSONObject spec) {
+        ResumeProfile p = new ResumeProfile();
+        p.setExpectedCity(spec.getString("expectedCity"));
+        p.setExpectedSalary(spec.getString("expectedSalary"));
+        p.setDegree(spec.getString("degree"));
+        p.setWorkMonths(spec.getIntValue("workMonths"));
+        JSONArray ids = spec.getJSONArray("skillIds");
+        JSONArray names = spec.getJSONArray("skillNames");
+        StringBuilder text = new StringBuilder();
+        if (ids != null) {
+            for (int i = 0; i < ids.size(); i++) {
+                Long id = ids.getLong(i);
+                p.getSkillIds().add(id);
+                if (names != null && i < names.size()) {
+                    String name = names.getString(i);
+                    p.getSkillNames().add(name);
+                    p.getSkillNameById().put(id, name);
+                    text.append(name).append(' ');
+                }
+            }
+        }
+        p.setResumeText(text.toString());
+        return p;
     }
 
     private List<JobDetailDTO> fetchOnSaleJobs() {
