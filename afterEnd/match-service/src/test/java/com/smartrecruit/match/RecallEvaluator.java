@@ -159,10 +159,14 @@ class RecallEvaluator {
 
             // 简历画像：loader 按 resumeId 从库里取技能/学历/年限（与生产同路径）；
             // 期望城市/薪资由 ground truth 灌入（库里 resume 表同值），否则召回层缺城市信号。
+            // n>=2 时每条 case 城市不同（如 resume1=长沙 / resume20=广州），必须逐条读取；
+            // 缺少时回退顶层 resume 块（兼容旧单简历 GT）。
+            String gtCity = c.containsKey("city") ? c.getString("city") : resumeMeta.getString("city");
+            String gtSalary = c.containsKey("expectedSalary") ? c.getString("expectedSalary") : resumeMeta.getString("expectedSalary");
             ResumeDTO rd = new ResumeDTO();
             rd.setId(resumeId);
-            rd.setExpectedCity(resumeMeta.getString("city"));
-            rd.setExpectedSalary(resumeMeta.getString("expectedSalary"));
+            rd.setExpectedCity(gtCity);
+            rd.setExpectedSalary(gtSalary);
             ResumeProfile resumeProfile = scoringDataLoader.loadResumeProfile(rd);
 
             // 召回池规模（判据 C4 用得上）：全库里有多少岗位过了召回层
@@ -191,13 +195,17 @@ class RecallEvaluator {
                         resumeId, PRODUCTION_LIMIT, prodSet, reconSet);
             }
 
+            int[] qSingle = new int[K_VALUES.length];
+            int[] qTwo = new int[K_VALUES.length];
             for (int ki = 0; ki < K_VALUES.length; ki++) {
                 int k = K_VALUES[ki];
                 Set<Long> sTop = topN(singleTopK, k);
                 Set<Long> tTop = topN(twoReconstructedTopK, k);
                 Set<Long> pTop = topN(twoProductionTopK, k);
-                singleHits[ki] += intersectCount(sTop, relevantSet);
-                twoHits[ki] += intersectCount(tTop, relevantSet);
+                qSingle[ki] = intersectCount(sTop, relevantSet);
+                qTwo[ki] = intersectCount(tTop, relevantSet);
+                singleHits[ki] += qSingle[ki];
+                twoHits[ki] += qTwo[ki];
                 prodHits[ki] += intersectCount(pTop, relevantSet);
                 if (!Collections.disjoint(sTop, relevantSet)) {
                     singleBinary[ki]++;
@@ -236,11 +244,23 @@ class RecallEvaluator {
             }
             List<Long> singleInPool = scoreTopK(sampledJobs, resumeProfile, graph, jobSkillsByJob, K_VALUES[K_VALUES.length - 1]);
             List<Long> twoInPool = scoreTwoStageTopK(sampledJobs, resumeProfile, graph, jobSkillsByJob, K_VALUES[K_VALUES.length - 1]);
+            int[] qPoolSingle = new int[K_VALUES.length];
+            int[] qPoolTwo = new int[K_VALUES.length];
             for (int ki = 0; ki < K_VALUES.length; ki++) {
                 int k = K_VALUES[ki];
-                poolSingleHits[ki] += intersectCount(topN(singleInPool, k), relevantSet);
-                poolTwoHits[ki] += intersectCount(topN(twoInPool, k), relevantSet);
+                qPoolSingle[ki] = intersectCount(topN(singleInPool, k), relevantSet);
+                qPoolTwo[ki] = intersectCount(topN(twoInPool, k), relevantSet);
+                poolSingleHits[ki] += qPoolSingle[ki];
+                poolTwoHits[ki] += qPoolTwo[ki];
             }
+
+            int R = relevantSet.size();
+            detail.append(String.format(
+                    "resumeId=%d 单条 recall@k: 单段 %d/%d %d/%d %d/%d | 两段 %d/%d %d/%d %d/%d | 池内两段 %d/%d %d/%d %d/%d%n",
+                    resumeId,
+                    qSingle[0], R, qSingle[1], R, qSingle[2], R,
+                    qTwo[0], R, qTwo[1], R, qTwo[2], R,
+                    qPoolTwo[0], R, qPoolTwo[1], R, qPoolTwo[2], R));
 
             detail.append(String.format("%n--- resumeId=%d ---%n", resumeId));
             detail.append(String.format("采样池内：池大小=%d  召回保留=%d  单段top20=%s  两段top20=%s%n",
@@ -248,7 +268,7 @@ class RecallEvaluator {
             detail.append(String.format("单段 top20 = %s%n", topN(singleTopK, 20)));
             detail.append(String.format("两段 top20 = %s%n", topN(twoReconstructedTopK, 20)));
             detail.append(String.format("生产 top20 = %s%n", topN(twoProductionTopK, 20)));
-            detail.append(String.format("应推 12   = %s%n", relevantSet));
+            detail.append(String.format("应推 %d   = %s%n", relevantSet.size(), relevantSet));
         }
 
         StringBuilder report = new StringBuilder("\n===== T87 recall@k 评测报告 =====\n");
