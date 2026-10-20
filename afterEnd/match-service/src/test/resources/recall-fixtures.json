@@ -1,25 +1,13 @@
 {
   "schema": "t87-recall-fixtures/v1",
   "generatedBy": "DSH (rubric over DB fields only; never calls MatchScoringEngine)",
-  "generatedAt": "2026-10-19T11:04:51",
+  "generatedAt": "2026-10-20T14:28:35",
   "note": "画像组合 fixture：不落库、不进 UI；GT 只由 H1 城市 ∧ H2 经验 ∧ H3 学历 ∧ S1 技能交集>=2 算出",
   "cases": [
     {
       "fixtureId": "fx-be-gz-3y-bk",
       "name": "后端/广州/3年/本科",
       "profile": {
-        "workMonths": 36,
-        "expectedCity": "广州",
-        "skillIds": [
-          1,
-          2,
-          3,
-          12,
-          14,
-          489
-        ],
-        "degree": "本科",
-        "expectedSalary": "15-25K",
         "skillNames": [
           "Java",
           "MySQL",
@@ -27,15 +15,30 @@
           "Redis",
           "MyBatis",
           "Spring Boot"
+        ],
+        "workMonths": 36,
+        "degree": "本科",
+        "expectedCity": "广州",
+        "expectedSalary": "15-25K",
+        "skillIds": [
+          1,
+          2,
+          3,
+          12,
+          14,
+          489
         ]
       },
       "relevantJobIds": [
+        57,
+        58,
         60,
         61,
         62,
         64,
         65,
         66,
+        68,
         72,
         73,
         74,
@@ -50,6 +53,7 @@
         375,
         376,
         377,
+        381,
         406,
         408,
         410,
@@ -137,7 +141,7 @@
         413
       ],
       "totalSampled": 79,
-      "totalRelevant": 24,
+      "totalRelevant": 28,
       "detail": [
         {
           "jobId": 30,
@@ -345,12 +349,22 @@
           "city": "广州天河区",
           "exp": "在校/应届",
           "edu": "本科",
-          "skills": [],
+          "skills": [
+            1,
+            2,
+            3,
+            10,
+            12,
+            14,
+            18,
+            90,
+            91
+          ],
           "h1": true,
           "h2": false,
           "h3": true,
-          "s1": false,
-          "overlap": 0,
+          "s1": true,
+          "overlap": 5,
           "relevant": false
         },
         {
@@ -358,26 +372,56 @@
           "city": "广州黄埔区",
           "exp": "1-3年",
           "edu": "大专",
-          "skills": [],
+          "skills": [
+            1,
+            2,
+            3,
+            12,
+            14,
+            70,
+            77,
+            80,
+            91,
+            92,
+            116,
+            181,
+            337,
+            489,
+            491,
+            539
+          ],
           "h1": true,
           "h2": true,
           "h3": true,
-          "s1": false,
-          "overlap": 0,
-          "relevant": false
+          "s1": true,
+          "overlap": 6,
+          "relevant": true
         },
         {
           "jobId": 58,
           "city": "广州黄埔区",
           "exp": "1-3年",
           "edu": "大专",
-          "skills": [],
+          "skills": [
+            1,
+            2,
+            3,
+            10,
+            11,
+            12,
+            14,
+            18,
+            70,
+            76,
+            91,
+            531
+          ],
           "h1": true,
           "h2": true,
           "h3": true,
-          "s1": false,
-          "overlap": 0,
-          "relevant": false
+          "s1": true,
+          "overlap": 5,
+          "relevant": true
         },
         {
           "jobId": 59,
@@ -561,13 +605,22 @@
           "city": "广州天河区",
           "exp": "1-3年",
           "edu": "本科",
-          "skills": [],
+          "skills": [
+            1,
+            2,
+            10,
+            14,
+            18,
+            90,
+            91,
+            489
+          ],
           "h1": true,
           "h2": true,
           "h3": true,
-          "s1": false,
-          "overlap": 0,
-          "relevant": false
+          "s1": true,
+          "overlap": 4,
+          "relevant": true
         },
         {
           "jobId": 69,
@@ -658,7 +711,18 @@
           "city": "广州",
           "exp": "经验不限",
           "edu": "学历不限",
-          "skills": [],
+          "skills": [
+            33,
+            64,
+            111,
+            113,
+            116,
+            303,
+            332,
+            516,
+            525,
+            541
+          ],
           "h1": true,
           "h2": true,
           "h3": true,
@@ -783,7 +847,9 @@
           "city": "广州黄埔区",
           "exp": "3-5年",
           "edu": "大专",
-          "skills": [],
+          "skills": [
+            64
+          ],
           "h1": true,
           "h2": true,
           "h3": true,
@@ -796,7 +862,9 @@
           "city": "广州天河区",
           "exp": "3-5年",
           "edu": "本科",
-          "skills": [],
+          "skills": [
+            116
+          ],
           "h1": true,
           "h2": true,
           "h3": true,
@@ -882,7 +950,13 @@
           "city": "广州番禺区",
           "exp": "在校/应届",
           "edu": "大专",
-          "skills": [],
+          "skills": [
+            64,
+            111,
+            113,
+            275,
+            303
+          ],
           "h1": true,
           "h2": false,
           "h3": true,
@@ -1268,13 +1342,21 @@
           "city": "广州",
           "exp": "1-3年",
           "edu": "大专",
-          "skills": [],
+          "skills": [
+            1,
+            2,
+            91,
+            112,
+            113,
+            509,
+            515
+          ],
           "h1": true,
           "h2": true,
           "h3": true,
-          "s1": false,
-          "overlap": 0,
-          "relevant": false
+          "s1": true,
+          "overlap": 2,
+          "relevant": true
         },
         {
           "jobId": 382,
@@ -1296,7 +1378,14 @@
           "city": "广州增城区",
           "exp": "在校/应届",
           "edu": "本科",
-          "skills": [],
+          "skills": [
+            64,
+            111,
+            113,
+            116,
+            303,
+            504
+          ],
           "h1": true,
           "h2": false,
           "h3": true,
@@ -1309,7 +1398,13 @@
           "city": "广州天河区",
           "exp": "1-3年",
           "edu": "本科",
-          "skills": [],
+          "skills": [
+            64,
+            111,
+            113,
+            116,
+            303
+          ],
           "h1": true,
           "h2": true,
           "h3": true,
@@ -1322,7 +1417,10 @@
           "city": "广州",
           "exp": "5-10年",
           "edu": "本科",
-          "skills": [],
+          "skills": [
+            64,
+            337
+          ],
           "h1": true,
           "h2": false,
           "h3": true,
@@ -1385,7 +1483,14 @@
           "city": "广州白云区",
           "exp": "1年以内",
           "edu": "大专",
-          "skills": [],
+          "skills": [
+            64,
+            111,
+            113,
+            119,
+            303,
+            307
+          ],
           "h1": true,
           "h2": false,
           "h3": true,
@@ -1433,12 +1538,15 @@
           "city": "广州天河区",
           "exp": "经验不限",
           "edu": "本科",
-          "skills": [],
+          "skills": [
+            11,
+            12
+          ],
           "h1": true,
           "h2": true,
           "h3": true,
           "s1": false,
-          "overlap": 0,
+          "overlap": 1,
           "relevant": false
         },
         {
@@ -1571,18 +1679,6 @@
       "fixtureId": "fx-be-cs-0y-dz",
       "name": "后端/长沙/应届/大专",
       "profile": {
-        "workMonths": 4,
-        "expectedCity": "长沙",
-        "skillIds": [
-          1,
-          2,
-          3,
-          10,
-          12,
-          64
-        ],
-        "degree": "大专",
-        "expectedSalary": "6-10K",
         "skillNames": [
           "Java",
           "MySQL",
@@ -1590,6 +1686,18 @@
           "SpringCloud",
           "Redis",
           "vue"
+        ],
+        "workMonths": 4,
+        "degree": "大专",
+        "expectedCity": "长沙",
+        "expectedSalary": "6-10K",
+        "skillIds": [
+          1,
+          2,
+          3,
+          10,
+          12,
+          64
         ]
       },
       "relevantJobIds": [
@@ -2001,12 +2109,25 @@
           "city": "武汉黄陂区",
           "exp": "1-3年",
           "edu": "学历不限",
-          "skills": [],
+          "skills": [
+            1,
+            2,
+            12,
+            14,
+            64,
+            66,
+            77,
+            79,
+            91,
+            116,
+            489,
+            491
+          ],
           "h1": false,
           "h2": false,
           "h3": true,
-          "s1": false,
-          "overlap": 0,
+          "s1": true,
+          "overlap": 4,
           "relevant": false
         },
         {
@@ -2472,18 +2593,6 @@
       "fixtureId": "fx-be-wh-5y-dz",
       "name": "后端/武汉/5年/大专",
       "profile": {
-        "workMonths": 60,
-        "expectedCity": "武汉",
-        "skillIds": [
-          1,
-          2,
-          3,
-          10,
-          12,
-          77
-        ],
-        "degree": "大专",
-        "expectedSalary": "15-25K",
         "skillNames": [
           "Java",
           "MySQL",
@@ -2491,6 +2600,18 @@
           "SpringCloud",
           "Redis",
           "Docker"
+        ],
+        "workMonths": 60,
+        "degree": "大专",
+        "expectedCity": "武汉",
+        "expectedSalary": "15-25K",
+        "skillIds": [
+          1,
+          2,
+          3,
+          10,
+          12,
+          77
         ]
       },
       "relevantJobIds": [
@@ -2908,12 +3029,25 @@
           "city": "武汉黄陂区",
           "exp": "1-3年",
           "edu": "学历不限",
-          "skills": [],
+          "skills": [
+            1,
+            2,
+            12,
+            14,
+            64,
+            66,
+            77,
+            79,
+            91,
+            116,
+            489,
+            491
+          ],
           "h1": true,
           "h2": false,
           "h3": true,
-          "s1": false,
-          "overlap": 0,
+          "s1": true,
+          "overlap": 4,
           "relevant": false
         },
         {
@@ -3383,18 +3517,6 @@
       "fixtureId": "fx-fe-gz-2y-bk",
       "name": "前端/广州/2年/本科",
       "profile": {
-        "workMonths": 24,
-        "expectedCity": "广州",
-        "skillIds": [
-          64,
-          490,
-          111,
-          112,
-          113,
-          116
-        ],
-        "degree": "本科",
-        "expectedSalary": "10-18K",
         "skillNames": [
           "vue",
           "Vue3",
@@ -3402,12 +3524,27 @@
           "HTML5",
           "JavaScript",
           "React"
+        ],
+        "workMonths": 24,
+        "degree": "本科",
+        "expectedCity": "广州",
+        "expectedSalary": "10-18K",
+        "skillIds": [
+          64,
+          490,
+          111,
+          112,
+          113,
+          116
         ]
       },
       "relevantJobIds": [
+        101,
         102,
         108,
-        114
+        114,
+        381,
+        384
       ],
       "sampledJobIds": [
         30,
@@ -3491,7 +3628,7 @@
         413
       ],
       "totalSampled": 79,
-      "totalRelevant": 3,
+      "totalRelevant": 6,
       "detail": [
         {
           "jobId": 30,
@@ -3699,7 +3836,17 @@
           "city": "广州天河区",
           "exp": "在校/应届",
           "edu": "本科",
-          "skills": [],
+          "skills": [
+            1,
+            2,
+            3,
+            10,
+            12,
+            14,
+            18,
+            90,
+            91
+          ],
           "h1": true,
           "h2": false,
           "h3": true,
@@ -3712,12 +3859,29 @@
           "city": "广州黄埔区",
           "exp": "1-3年",
           "edu": "大专",
-          "skills": [],
+          "skills": [
+            1,
+            2,
+            3,
+            12,
+            14,
+            70,
+            77,
+            80,
+            91,
+            92,
+            116,
+            181,
+            337,
+            489,
+            491,
+            539
+          ],
           "h1": true,
           "h2": true,
           "h3": true,
           "s1": false,
-          "overlap": 0,
+          "overlap": 1,
           "relevant": false
         },
         {
@@ -3725,7 +3889,20 @@
           "city": "广州黄埔区",
           "exp": "1-3年",
           "edu": "大专",
-          "skills": [],
+          "skills": [
+            1,
+            2,
+            3,
+            10,
+            11,
+            12,
+            14,
+            18,
+            70,
+            76,
+            91,
+            531
+          ],
           "h1": true,
           "h2": true,
           "h3": true,
@@ -3915,7 +4092,16 @@
           "city": "广州天河区",
           "exp": "1-3年",
           "edu": "本科",
-          "skills": [],
+          "skills": [
+            1,
+            2,
+            10,
+            14,
+            18,
+            90,
+            91,
+            489
+          ],
           "h1": true,
           "h2": true,
           "h3": true,
@@ -4012,13 +4198,24 @@
           "city": "广州",
           "exp": "经验不限",
           "edu": "学历不限",
-          "skills": [],
+          "skills": [
+            33,
+            64,
+            111,
+            113,
+            116,
+            303,
+            332,
+            516,
+            525,
+            541
+          ],
           "h1": true,
           "h2": true,
           "h3": true,
-          "s1": false,
-          "overlap": 0,
-          "relevant": false
+          "s1": true,
+          "overlap": 4,
+          "relevant": true
         },
         {
           "jobId": 102,
@@ -4137,12 +4334,14 @@
           "city": "广州黄埔区",
           "exp": "3-5年",
           "edu": "大专",
-          "skills": [],
+          "skills": [
+            64
+          ],
           "h1": true,
           "h2": false,
           "h3": true,
           "s1": false,
-          "overlap": 0,
+          "overlap": 1,
           "relevant": false
         },
         {
@@ -4150,12 +4349,14 @@
           "city": "广州天河区",
           "exp": "3-5年",
           "edu": "本科",
-          "skills": [],
+          "skills": [
+            116
+          ],
           "h1": true,
           "h2": false,
           "h3": true,
           "s1": false,
-          "overlap": 0,
+          "overlap": 1,
           "relevant": false
         },
         {
@@ -4236,12 +4437,18 @@
           "city": "广州番禺区",
           "exp": "在校/应届",
           "edu": "大专",
-          "skills": [],
+          "skills": [
+            64,
+            111,
+            113,
+            275,
+            303
+          ],
           "h1": true,
           "h2": false,
           "h3": true,
-          "s1": false,
-          "overlap": 0,
+          "s1": true,
+          "overlap": 3,
           "relevant": false
         },
         {
@@ -4622,13 +4829,21 @@
           "city": "广州",
           "exp": "1-3年",
           "edu": "大专",
-          "skills": [],
+          "skills": [
+            1,
+            2,
+            91,
+            112,
+            113,
+            509,
+            515
+          ],
           "h1": true,
           "h2": true,
           "h3": true,
-          "s1": false,
-          "overlap": 0,
-          "relevant": false
+          "s1": true,
+          "overlap": 2,
+          "relevant": true
         },
         {
           "jobId": 382,
@@ -4650,12 +4865,19 @@
           "city": "广州增城区",
           "exp": "在校/应届",
           "edu": "本科",
-          "skills": [],
+          "skills": [
+            64,
+            111,
+            113,
+            116,
+            303,
+            504
+          ],
           "h1": true,
           "h2": false,
           "h3": true,
-          "s1": false,
-          "overlap": 0,
+          "s1": true,
+          "overlap": 4,
           "relevant": false
         },
         {
@@ -4663,25 +4885,34 @@
           "city": "广州天河区",
           "exp": "1-3年",
           "edu": "本科",
-          "skills": [],
+          "skills": [
+            64,
+            111,
+            113,
+            116,
+            303
+          ],
           "h1": true,
           "h2": true,
           "h3": true,
-          "s1": false,
-          "overlap": 0,
-          "relevant": false
+          "s1": true,
+          "overlap": 4,
+          "relevant": true
         },
         {
           "jobId": 385,
           "city": "广州",
           "exp": "5-10年",
           "edu": "本科",
-          "skills": [],
+          "skills": [
+            64,
+            337
+          ],
           "h1": true,
           "h2": false,
           "h3": true,
           "s1": false,
-          "overlap": 0,
+          "overlap": 1,
           "relevant": false
         },
         {
@@ -4739,12 +4970,19 @@
           "city": "广州白云区",
           "exp": "1年以内",
           "edu": "大专",
-          "skills": [],
+          "skills": [
+            64,
+            111,
+            113,
+            119,
+            303,
+            307
+          ],
           "h1": true,
           "h2": false,
           "h3": true,
-          "s1": false,
-          "overlap": 0,
+          "s1": true,
+          "overlap": 3,
           "relevant": false
         },
         {
@@ -4787,7 +5025,10 @@
           "city": "广州天河区",
           "exp": "经验不限",
           "edu": "本科",
-          "skills": [],
+          "skills": [
+            11,
+            12
+          ],
           "h1": true,
           "h2": true,
           "h3": true,
