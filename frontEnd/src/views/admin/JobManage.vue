@@ -371,6 +371,8 @@ const sourceOptions = [
   { label: '全部来源', value: '' },
   { label: 'BOSS 直聘', value: 'boss' },
   { label: '智联招聘', value: 'zhilian' },
+  // T88-J：猎聘渠道已接通（只读检索入库，source=liepin），加入来源筛选
+  { label: '猎聘', value: 'liepin' },
   // ↓ 待审队列就在这一项：source=user_submit AND status=0
   { label: '用户投稿', value: 'user_submit' }
 ]
@@ -403,7 +405,7 @@ const SOURCE_META = {
   user_submit: { label: '用户投稿', color: '#f59e0b' },
   // 以下三个目前库里没有，属于"预置"：采集端接入后无需再改代码
   lagou: { label: '拉勾网', color: '#f97316' },
-  liepin: { label: '猎聘网', color: '#8b5cf6' },
+  liepin: { label: '猎聘', color: '#8b5cf6' },
   '51job': { label: '前程无忧', color: '#0ea5e9' }
 }
 

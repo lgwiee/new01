@@ -442,7 +442,7 @@ function isStale(job) {
 /** 来源标签文案。T23/P3：智联接入后这里会显示"智联"。 */
 function sourceLabel(source) {
   if (!source) return ''
-  return source === 'boss' ? 'BOSS' : source === 'zhilian' ? '智联' : source
+  return source === 'boss' ? 'BOSS' : source === 'zhilian' ? '智联' : source === 'liepin' ? '猎聘' : source
 }
 
 // ==================== T19：招聘方身份与岗位可信度 ====================

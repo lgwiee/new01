@@ -54,9 +54,11 @@ public class CollectorClient {
     /**
      * 抓取指定页。
      *
+     * @param platform 采集平台：zhipin（BOSS 直聘）/ zhilian（智联招聘）/ liepin（猎聘）。
+     *                透传给采集端的 {@code /api/jobs/search?platform=...}，由采集端决定走哪个渠道。
      * @return 采集端返回的 data 数组里每一条职位（原始 map，不做结构假设）
      */
-    public List<Map<String, Object>> searchOnePage(String query, String city, int page) {
+    public List<Map<String, Object>> searchOnePage(String query, String city, int page, String platform) {
         UriComponentsBuilder builder = UriComponentsBuilder.fromUriString(baseUrl + SEARCH_PATH)
                 .queryParam("query", query)
                 .queryParam("page", page)
@@ -64,6 +66,9 @@ public class CollectorClient {
                 .queryParam("count", PAGE_SIZE);
         if (city != null && !city.isBlank()) {
             builder.queryParam("city", city);
+        }
+        if (platform != null && !platform.isBlank()) {
+            builder.queryParam("platform", platform);
         }
 
         // encode() 之后一定是纯 ASCII，URI.create 不会二次编码

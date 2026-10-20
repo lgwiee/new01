@@ -19,6 +19,13 @@ public class CrawlStartRequest {
     private Integer pages = 1;
 
     /**
+     * 采集平台。
+     * 取值：zhipin（BOSS 直聘）/ zhilian（智联招聘）/ liepin（猎聘）。
+     * 默认 zhipin，保持旧行为（不给值时仍走 BOSS 直聘，不破坏既有调用方）。
+     */
+    private String platform = "zhipin";
+
+    /**
      * 页间停顿的下限秒数，默认 3.0。
      * 本机曾因高频采集触发过 BOSS 风控（code 36），默认值刻意保守。
      */

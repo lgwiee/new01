@@ -64,12 +64,25 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
      */
     private final Set<Long> cancelled = ConcurrentHashMap.newKeySet();
 
+    /**
+     * 允许下发的采集平台白名单。与采集端 {@code /api/jobs/search?platform=} 的取值对齐，
+     * 不在其中的一律拒绝（抛 IllegalArgumentException → HTTP 400），不静默回落到默认平台。
+     */
+    private static final Set<String> ALLOWED_PLATFORMS = Set.of("zhipin", "zhilian", "liepin");
+
     @Override
     public CrawlTask start(CrawlStartRequest request, String authorization) {
         if (request.getQuery() == null || request.getQuery().isBlank()) {
             throw new IllegalArgumentException("搜索关键词不能为空");
         }
         int pages = request.getPages() == null ? 1 : Math.max(1, Math.min(request.getPages(), 5));
+
+        String rawPlatform = request.getPlatform();
+        String platform = (rawPlatform == null || rawPlatform.isBlank()) ? "zhipin" : rawPlatform;
+        if (!ALLOWED_PLATFORMS.contains(platform)) {
+            throw new IllegalArgumentException(
+                    "不支持的采集平台：" + platform + "，仅支持 zhipin（BOSS 直聘）/ zhilian（智联招聘）/ liepin（猎聘）");
+        }
 
         CrawlTask task = new CrawlTask();
         task.setQuery(request.getQuery().trim());
@@ -90,7 +103,7 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
         // 这里刻意不挂 @Transactional：insert 提交后再交给线程，
         // 否则后台线程可能比事务先跑，按 id 查不到刚建的任务。
         Long taskId = task.getId();
-        executor.submit(() -> runTask(taskId, delayMin, delayMax, authorization));
+        executor.submit(() -> runTask(taskId, platform, delayMin, delayMax, authorization));
 
         log.info("采集任务已创建：taskId={}, query={}, city={}, pages={}, 调用方身份已透传={}",
                 taskId, task.getQuery(), task.getCity(), pages,
@@ -120,7 +133,7 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
 
     // ==================== 后台执行 ====================
 
-    private void runTask(Long taskId, double delayMin, double delayMax, String authorization) {
+    private void runTask(Long taskId, String platform, double delayMin, double delayMax, String authorization) {
         CrawlTask task = crawlTaskMapper.selectById(taskId);
         if (task == null) {
             log.warn("采集任务不存在，跳过执行：taskId={}", taskId);
@@ -143,7 +156,7 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
                 }
 
                 List<Map<String, Object>> items =
-                        collectorClient.searchOnePage(task.getQuery(), task.getCity(), page);
+                        collectorClient.searchOnePage(task.getQuery(), task.getCity(), page, platform);
 
                 if (items.isEmpty()) {
                     // 该页没数据通常意味着已经翻到末尾，属于正常结束

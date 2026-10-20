@@ -7,8 +7,17 @@ import { startSpider, stopSpider, getTaskList } from '@/api/admin'
 const form = ref({
   query: 'Java开发',
   city: '长沙',
-  pages: 1
+  pages: 1,
+  platform: 'zhipin'
 })
+
+// T88-J：采集平台下拉。value 与采集端 /api/jobs/search?platform= 对齐，
+// 默认 zhipin（BOSS 直聘），保持旧行为。
+const platformOptions = [
+  { label: 'BOSS 直聘', value: 'zhipin' },
+  { label: '智联招聘', value: 'zhilian' },
+  { label: '猎聘', value: 'liepin' }
+]
 
 const starting = ref(false)
 const loading = ref(false)
@@ -53,7 +62,8 @@ const handleStart = async () => {
     const res = await startSpider({
       query: form.value.query.trim(),
       city: form.value.city,
-      pages: form.value.pages
+      pages: form.value.pages,
+      platform: form.value.platform
     })
     if (res.code === 200) {
       ElMessage.success('采集任务已启动')
@@ -110,7 +120,7 @@ onBeforeUnmount(() => {
     <div class="spider-control__header">
       <div>
         <h1 class="spider-control__title">采集控制台</h1>
-        <p class="spider-control__subtitle">调度 BOSS 直聘岗位采集，实时查看抓取进度</p>
+        <p class="spider-control__subtitle">调度招聘平台岗位采集（BOSS 直聘 / 智联招聘 / 猎聘），实时查看抓取进度</p>
       </div>
       <div class="spider-control__stat">
         运行中 <strong>{{ runningTasks.length }}</strong> 个任务
@@ -131,6 +141,17 @@ onBeforeUnmount(() => {
         <div class="spider-control__field">
           <label class="spider-control__label">城市</label>
           <el-input v-model="form.city" placeholder="如：长沙 / 武汉 / 广州" clearable />
+        </div>
+        <div class="spider-control__field">
+          <label class="spider-control__label">平台</label>
+          <el-select v-model="form.platform" placeholder="选择平台" style="width: 100%">
+            <el-option
+              v-for="opt in platformOptions"
+              :key="opt.value"
+              :label="opt.label"
+              :value="opt.value"
+            />
+          </el-select>
         </div>
         <div class="spider-control__field spider-control__field--narrow">
           <label class="spider-control__label">页数</label>
