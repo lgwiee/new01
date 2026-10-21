@@ -66,6 +66,24 @@ public class LinkCheckProperties {
     /** StevenBlack hosts（MIT）。 */
     private String hostsUrl = "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts";
 
+    /**
+     * URLhaus 的**镜像**地址（2026-10-21 新增）。
+     *
+     * <p>背景：官方 `urlhaus.abuse.ch` 在部分网络下不可达（本机实测 connect timeout 8s），
+     * 会让黑名单永远停在旧缓存、界面一直显示"已过期"。改为拉 jsDelivr 上的 URLhaus 派生域名表
+     * （curbengh/urlhaus-filter，malware-filter 的 GitHub 镜像，每日更新）。
+     * 代价：镜像只有域名、没有逐条 URL ⇒ 只支撑 host 级命中；URL 级精确命中退化。
+     * 官方源可达时仍优先用官方源。
+     */
+    private String urlhausMirrorUrl =
+            "https://cdn.jsdelivr.net/gh/curbengh/urlhaus-filter@master/urlhaus-filter-domains.txt";
+
+    /**
+     * StevenBlack hosts 的**镜像**（2026-10-21 新增）。
+     * 官方地址走 raw.githubusercontent.com，本机网络不可达；jsDelivr 上的同一份文件可用。
+     */
+    private String hostsMirrorUrl = "https://cdn.jsdelivr.net/gh/StevenBlack/hosts@master/hosts";
+
     /** 单次 feed 下载的超时（秒）。4.5MB 的 URLhaus 实测 1.9s，给足余量。 */
     private int refreshTimeoutSeconds = 90;
 

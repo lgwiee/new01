@@ -256,7 +256,8 @@ public class BlocklistStore {
         // ── 源① URLhaus ──────────────────────────────────────────────
         boolean urlhausOk = false;
         try {
-            String body = httpGet(properties.getUrlhausUrl());
+            // 官方源用短超时（5s 连接 / 20s 读）：不可达时立刻回退镜像，别卡住刷新
+            String body = httpGet(properties.getUrlhausUrl(), 5_000, 20_000);
             String feedUpdated = null;
             List<String> lines = body.lines().toList();
             for (String line : lines) {
@@ -307,8 +308,49 @@ public class BlocklistStore {
             newMeta.put(BlocklistSnapshot.META_URLHAUS_HOST_COUNT, String.valueOf(uhHosts.size()));
             report.getSources().put("URLhaus", "ok entries=" + uhUrls.size() + " url, " + uhHosts.size() + " host");
         } catch (Exception e) {
-            report.getSources().put("URLhaus", "FAILED " + e.getClass().getSimpleName() + ": " + e.getMessage());
-            log.warn("刷新 URLhaus 失败：{}", e.getMessage());
+            // ── 源① fallback（2026-10-21）：官方 urlhaus.abuse.ch 在本机网络不可达（connect timeout），
+            //    导致黑名单永远停在旧缓存、界面一直"已过期"。改用 jsDelivr 镜像的 URLhaus 派生表
+            //    （curbengh/urlhaus-filter，GitHub 上 malware-filter 的镜像）。
+            //    代价：镜像只有**域名**、没有逐条 URL ⇒ uhUrls 为空，但 host 级命中照常工作。
+            //    镜像也挂时保持原行为（用缓存 + 如实报错），绝不假装成功。
+            boolean mirrorOk = false;
+            try {
+                String body = httpGet(properties.getUrlhausMirrorUrl());
+                int n = 0;
+                for (String line : body.lines().toList()) {
+                    String s = line.trim();
+                    if (s.isEmpty() || s.startsWith("#") || s.startsWith("!")) {
+                        continue;
+                    }
+                    String domain = s.toLowerCase(Locale.ROOT);
+                    if (!HOSTNAME.matcher(domain).matches()) {
+                        continue;
+                    }
+                    if (uhHosts.add(domain)) {
+                        n++;
+                    }
+                }
+                if (n > 0) {
+                    mirrorOk = true;
+                    // 关键：镜像成功也要把 urlhausOk 置真，否则 479 行会判成"部分失败"⇒
+                    // usedCacheFallback=true、旧文件被沿用，界面上看到的仍是旧条数（实测踩到）。
+                    urlhausOk = true;
+                    newMeta.put(BlocklistSnapshot.META_URLHAUS_FETCHED_AT, LocalDateTime.now().format(FETCH_TS));
+                    newMeta.put(BlocklistSnapshot.META_URLHAUS_FEED_UPDATED,
+                            "mirror-" + LocalDateTime.now().toLocalDate().toString());
+                    newMeta.put(BlocklistSnapshot.META_URLHAUS_URL_COUNT, "0");
+                    newMeta.put(BlocklistSnapshot.META_URLHAUS_HOST_COUNT, String.valueOf(uhHosts.size()));
+                    report.getSources().put("URLhaus",
+                            "ok(mirror jsDelivr) host=" + n + " ｜ 官方源失败：" + e.getClass().getSimpleName());
+                    log.info("URLhaus 官方源失败，镜像可用：host={}", n);
+                }
+            } catch (Exception me) {
+                log.warn("URLhaus 镜像也失败：{}", me.getMessage());
+            }
+            if (!mirrorOk) {
+                report.getSources().put("URLhaus", "FAILED " + e.getClass().getSimpleName() + ": " + e.getMessage());
+                log.warn("刷新 URLhaus 失败（官方与镜像都不可用）：{}", e.getMessage());
+            }
         }
 
         // ── 源② StevenBlack hosts ────────────────────────────────────
@@ -344,8 +386,45 @@ public class BlocklistStore {
             newMeta.put(BlocklistSnapshot.META_HOSTS_COUNT, String.valueOf(hosts.size()));
             report.getSources().put("StevenBlack", "ok entries=" + hosts.size());
         } catch (Exception e) {
-            report.getSources().put("StevenBlack", "FAILED " + e.getClass().getSimpleName() + ": " + e.getMessage());
-            log.warn("刷新 StevenBlack hosts 失败：{}", e.getMessage());
+            // ── 源② fallback（2026-10-21）：raw.githubusercontent.com 在本机网络也不通
+            //    （connect timeout），官方地址失败时改走 jsDelivr 镜像（同一份 StevenBlack/hosts）。
+            boolean hostsMirrorOk = false;
+            try {
+                String body = httpGet(properties.getHostsMirrorUrl());
+                int n = 0;
+                for (String line : body.lines().toList()) {
+                    String s = line.trim();
+                    if (s.isEmpty() || s.startsWith("#")) {
+                        continue;
+                    }
+                    String[] parts = s.split("\\s+");
+                    if (parts.length < 2) {
+                        continue;
+                    }
+                    String domain = parts[1].trim().toLowerCase(Locale.ROOT);
+                    if (domain.isEmpty() || SKIP_HOSTS.contains(domain) || !HOSTNAME.matcher(domain).matches()) {
+                        continue;
+                    }
+                    if (hosts.add(domain)) {
+                        n++;
+                    }
+                }
+                if (n > 0) {
+                    hostsMirrorOk = true;
+                    hostsOk = true;
+                    newMeta.put(BlocklistSnapshot.META_HOSTS_FETCHED_AT, LocalDateTime.now().format(FETCH_TS));
+                    newMeta.put(BlocklistSnapshot.META_HOSTS_COUNT, String.valueOf(hosts.size()));
+                    report.getSources().put("StevenBlack",
+                            "ok(mirror jsDelivr) entries=" + n + " ｜ 官方源失败：" + e.getClass().getSimpleName());
+                    log.info("StevenBlack 官方源失败，镜像可用：entries={}", n);
+                }
+            } catch (Exception me) {
+                log.warn("StevenBlack 镜像也失败：{}", me.getMessage());
+            }
+            if (!hostsMirrorOk) {
+                report.getSources().put("StevenBlack", "FAILED " + e.getClass().getSimpleName() + ": " + e.getMessage());
+                log.warn("刷新 StevenBlack hosts 失败（官方与镜像都不可用）：{}", e.getMessage());
+            }
         }
 
         report.setOk(urlhausOk || hostsOk);
@@ -474,6 +553,23 @@ public class BlocklistStore {
         Path tmp = Paths.get(p.toString() + ".tmp");
         Files.write(tmp, sb.toString().getBytes(StandardCharsets.UTF_8));
         Files.move(tmp, p, StandardCopyOption.REPLACE_EXISTING);
+    }
+
+    /**
+     * 带**短超时**的 GET（2026-10-21）：官方 urlhaus.abuse.ch 在部分网络下会一直挂到读超时
+     * （实测一次刷新 120s+ 还没回来）。给"可能不可达"的源单独一个短超时，失败就立刻走镜像，
+     * 别让一次刷新把管理员页面卡死。
+     */
+    private String httpGet(String url, int connectMs, int readMs) {
+        SimpleClientHttpRequestFactory f = new SimpleClientHttpRequestFactory();
+        f.setConnectTimeout(connectMs);
+        f.setReadTimeout(readMs);
+        RestClient quick = RestClient.builder().requestFactory(f).build();
+        String body = quick.get().uri(URI.create(url)).retrieve().body(String.class);
+        if (body == null || body.isEmpty()) {
+            throw new IllegalStateException("响应为空：" + url);
+        }
+        return body;
     }
 
     private String httpGet(String url) {
