@@ -3,6 +3,7 @@ package com.smartrecruit.match.service.impl;
 import com.alibaba.fastjson.JSON;
 import com.smartrecruit.common.result.Result;
 import com.smartrecruit.common.result.ResultCode;
+import com.smartrecruit.match.cache.RecommendCacheService;
 import com.smartrecruit.match.dto.MatchExplainRequest;
 import com.smartrecruit.match.dto.MatchExplainResponse;
 import com.smartrecruit.match.dto.MatchRequest;
@@ -43,6 +44,9 @@ import java.util.*;
 @Service
 @RequiredArgsConstructor
 public class MatchServiceImpl implements MatchService {
+
+    /** T92：推荐结果缓存（Redis 不可用时自动跳过，见 RecommendCacheService 的说明）。 */
+    private final RecommendCacheService recommendCache;
 
     /** 批量推荐默认返回条数。前端不传 limit 时用它，避免一次性把整库岗位怼给页面。 */
     private static final int DEFAULT_RECOMMEND_LIMIT = 20;
@@ -164,12 +168,30 @@ public class MatchServiceImpl implements MatchService {
             throw new IllegalArgumentException("简历不能为空");
         }
 
-        List<JobDetailDTO> jobs = listOnSaleJobs();
-
         BigDecimal minScore = request.getMinScore() == null ? BigDecimal.ZERO : request.getMinScore();
         int limit = (request.getLimit() == null || request.getLimit() <= 0)
                 ? DEFAULT_RECOMMEND_LIMIT
                 : request.getLimit();
+        int perSourceLimit = request.getPerSourceLimit() == null ? 0 : request.getPerSourceLimit();
+
+        // ---- T92：推荐结果缓存 ----
+        // 只有"纯默认口径"才缓存：带 minScore 的调用（评测/调试）结果受阈值影响，
+        // 而工单规定的 key 里没有这一维。宁可这类调用不缓存，也不能让它们读到
+        // 用一个阈值算出来、被另一个阈值复用的结果。
+        // poolVersion 为 null 表示 Redis 不可用 —— 同样直接跳过缓存，不拖累主流程。
+        String poolVersion = (minScore.compareTo(BigDecimal.ZERO) > 0) ? null : recommendCache.poolVersion();
+        String cacheKey = poolVersion == null
+                ? null
+                : recommendCache.buildKey(resume.getId(), poolVersion, limit, perSourceLimit);
+        if (cacheKey != null) {
+            List<RecommendItem> cached = recommendCache.get(cacheKey);
+            if (cached != null) {
+                log.info("推荐命中缓存：key={}, {} 条", cacheKey, cached.size());
+                return cached;
+            }
+        }
+
+        List<JobDetailDTO> jobs = listOnSaleJobs();
 
         // 关系图与全库岗位技能只载入一次：43 个岗位逐个查会退化成 N+1，
         // 而关系图每次重建的成本远高于"复用同一份"。
@@ -222,12 +244,19 @@ public class MatchServiceImpl implements MatchService {
 
         // ---- T90：分源限额。默认（null / 0）走下面的全局截断，行为与改前逐字节一致；
         //      评测口径（RecallEvaluator.productionTopK 不设该字段）只会落进默认分支。 ----
-        int perSourceLimit = request.getPerSourceLimit() == null ? 0 : request.getPerSourceLimit();
+        List<RecommendItem> result;
         if (perSourceLimit > 0) {
-            return limitBySource(items, perSourceLimit);
+            result = limitBySource(items, perSourceLimit);
+        } else {
+            result = items.size() > limit ? new ArrayList<>(items.subList(0, limit)) : items;
         }
 
-        return items.size() > limit ? new ArrayList<>(items.subList(0, limit)) : items;
+        // T92：写缓存放在最后，两条返回路径（分源限额 / 全局截断）都要覆盖到 ——
+        // 只在一个分支写，另一个分支就永远命中不了缓存。
+        if (cacheKey != null) {
+            recommendCache.set(cacheKey, result);
+        }
+        return result;
     }
 
     /**

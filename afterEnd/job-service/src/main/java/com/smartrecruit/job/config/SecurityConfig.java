@@ -72,6 +72,11 @@ public class SecurityConfig {
                 // 调用方共两处，详见本类 javadoc（后台采集线程那份已显式透传 token）。
                 AdminOnlyAuthFilter.rule("POST", "/api/job/ingest"),
 
+                // ===== T92：可信度回填 =====
+                // 它会对全表岗位跑一遍评估并写库，是纯运维动作 ——
+                // 没有任何理由让求职者触发，也不该被当成"读接口"匿名访问。
+                AdminOnlyAuthFilter.rule("POST", "/api/job/admin/backfill-credibility"),
+
                 // ===== T76：黑名单刷新 =====
                 // 它是本服务里为数不多"会出网"的端点（下载两份公开 feed 并覆盖本地缓存）。
                 // 单次本身不花钱、不消耗任何账号额度，但**没有理由让普通求职者触发它**：

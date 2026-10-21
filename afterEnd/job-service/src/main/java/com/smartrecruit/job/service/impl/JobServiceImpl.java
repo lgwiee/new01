@@ -6,11 +6,13 @@ import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.smartrecruit.common.enums.NotificationType;
 import com.smartrecruit.common.result.ResultCode;
+import com.smartrecruit.job.cache.JobCacheService;
 import com.smartrecruit.job.company.CompanyVerification;
 import com.smartrecruit.job.company.CompanyVerifyService;
 import com.smartrecruit.job.credibility.CredibilityConstants;
 import com.smartrecruit.job.credibility.CredibilityContext;
 import com.smartrecruit.job.credibility.CredibilityEvaluator;
+import com.smartrecruit.job.credibility.CredibilityPersistenceService;
 import com.smartrecruit.job.credibility.CredibilityResult;
 import com.smartrecruit.job.credibility.CredibilitySignal;
 import com.smartrecruit.job.dto.CredibilityReportResponse;
@@ -72,6 +74,13 @@ public class JobServiceImpl implements JobService {
      * 为什么在"不引依赖 / 不改表"下只能这么走，见 {@link NotificationMapper} 的类注释。
      */
     private final NotificationMapper notificationMapper;
+    /**
+     * T92：可信度结论的落库与复用。
+     * 它是"列表不再逐条重算"的关键 —— 见本类的类注释与 {@code decorate} 的改写说明。
+     */
+    private final CredibilityPersistenceService credibilityPersistence;
+    /** T92：筛选项与统计的缓存（Redis 不可用时自动退化成不缓存）。 */
+    private final JobCacheService jobCache;
 
     @Override
     public IPage<JobListItemVO> searchJobs(JobQueryRequest request) {
@@ -206,14 +215,18 @@ public class JobServiceImpl implements JobService {
             EmployerTypeResult employerType = EmployerTypeClassifier.classify(
                     job.getTitle(), job.getCompanyName(), job.getIndustry(),
                     job.getDescription(), parsed);
-            CredibilityResult credibility = CredibilityEvaluator.evaluate(
-                    job, employerType, parsed, context,
-                    verifications.get(job.getCompanyName()));
 
+            // T92：身份标签仍然每条现算 —— 它是纯文本规则（不看别的岗位、不看核验），
+            // 成本低且完全确定，没必要落库。
             job.setEmployerType(employerType.getType());
             job.setEmployerTypeLabel(employerType.getLabel());
-            job.setCredibilityLevel(credibility.getLevel());
-            job.setCredibilityScore(credibility.getScore());
+
+            // 可信度：库里算好的就用，没算过/核验后过期才现算（现算完顺手写回）。
+            // 命中库值时 credibilityScore 不会被设置 —— 它只在现算路径产生，
+            // 而 Job 上的这个分数没有任何消费方（详情与报告各自现算，
+            // 见 getJobDetail / credibilityReport），所以这里留空是安全的。
+            credibilityPersistence.fillFromCacheOrCompute(
+                    job, context, verifications.get(job.getCompanyName()));
         }
         // 新鲜度放循环外单独走一遍：它不依赖上面算出的任何东西，
         // 抽出来之后管理端列表也能复用（见 applyFreshness）。
@@ -271,12 +284,15 @@ public class JobServiceImpl implements JobService {
      * <p>列表页与详情页都用它 —— 必须一致，否则会出现"列表显示 L3、点进去显示 L4"
      * 这种最伤信任的不一致。全量查的代价（3 条 SQL）远小于不一致的代价。
      */
+    /**
+     * 跨岗位数据上下文。
+     *
+     * <p>T92：实现搬到 {@link CredibilityPersistenceService#buildContext()}，
+     * 这里只做委托 —— 入库时算与列表时算必须用同一份构建逻辑，
+     * 两处各写一遍迟早漂移（表现为"新采进来的岗位和老岗位等级对不上"）。
+     */
     private CredibilityContext buildContext() {
-        return CredibilityContext.of(
-                jobMapper.countSkillsByJob(),
-                jobMapper.countDuplicatePosts(CredibilityConstants.DUP_POSTS_THRESHOLD),
-                spiderLogMapper.selectAllUrlHashes()
-        );
+        return credibilityPersistence.buildContext();
     }
 
     /** 手工切页：内存过滤后的结果没有分页插件可用，只能自己切。 */
@@ -379,6 +395,14 @@ public class JobServiceImpl implements JobService {
 
     @Override
     public FilterOptionsResponse filterOptions() {
+        // T92：筛选项是字典类数据（行业/城市/经验/学历/规模），只在岗位入库后才可能变，
+        // 而每次进入列表页都要拉一遍（实测 145ms）。缓存 30min，入库时失效。
+        FilterOptionsResponse cached =
+                jobCache.get(JobCacheService.K_FILTER_OPTIONS, FilterOptionsResponse.class);
+        if (cached != null) {
+            return cached;
+        }
+
         FilterOptionsResponse options = new FilterOptionsResponse();
         // 标签顺序（前端 JobList.vue 一致）：行业 → 城市 → 经验 → 学历 → 公司规模
         options.setIndustry(jobMapper.selectIndustries());
@@ -412,6 +436,7 @@ public class JobServiceImpl implements JobService {
         // 这个数组仍然只有 ["boss"] 一项 —— 前端对单值数组照常渲染，
         // 不做"只有一个值就隐藏"的特殊处理，否则等智联数据进来会突然多一行。
         options.setSource(distinctColumnValues("source"));
+        jobCache.set(JobCacheService.K_FILTER_OPTIONS, options, JobCacheService.TTL_FILTER_OPTIONS);
         return options;
     }
 
@@ -638,6 +663,12 @@ public class JobServiceImpl implements JobService {
         update.setUpdatedAt(LocalDateTime.now());
         jobMapper.updateById(update);
 
+        // T92：上下线改变了"在招岗位池"，推荐结果必须跟着变。
+        // 删筛选项/统计缓存 + bump 池版本号（match-service 的推荐缓存靠它失效）。
+        // 放在 notify 之前：先保证数据口径是对的，再谈通知。
+        jobCache.evictOnJobChange();
+        jobCache.bumpPoolVersion();
+
         // T78 ④-5：状态改完之后才通知投稿人（顺序不能反 —— 先通知"已通过"、
         // 结果状态没改成功，就是一条撒谎的通知）。
         notifySubmitter(job, status);
@@ -810,18 +841,49 @@ public class JobServiceImpl implements JobService {
 
     @Override
     public CredibilityStatsResponse credibilityStats() {
-        List<Job> all = activeJobsWithComputedFields();
+        // T92：这层缓存是第二道保险 —— 统计页同时被多个人打开时不必每次都查库。
+        // TTL 5min，入库时失效。T92b：缓存命中 ~30-50ms，未命中走下面两列查询。
+        CredibilityStatsResponse cached =
+                jobCache.get(JobCacheService.K_CREDIBILITY_STATS, CredibilityStatsResponse.class);
+        if (cached != null) {
+            return cached;
+        }
+
+        // T92b：冷路径只取两列（credibility_level + credibility_signals）。
+        // 原来这里走 selectAllMatchingForStats（SELECT *，含 raw_text）+ decorate()
+        // 逐条 parse/classify/evaluate —— 892 条实测 5354ms，比 T92 之前的 1142ms 还慢。
+        // 统计真正要的只有"等级分布"和"信号命中数"，两列就够，description / raw_text 都不需要。
+        List<Map<String, Object>> rows = jobMapper.selectCredibilityStatsRows(
+                null, null, null, null, null, null, null, null);
+
+        // 没算过的岗位（level 或 signals 任一为 NULL）不能靠猜：直接按 L5 + 无信号处理
+        // 会把"没回填"伪装成"这条岗位真的可疑"。所以这种时候整体退回实时计算分支 ——
+        // 慢，但数是对的。正常情况 pending=0（T92 已全量回填，入库链路也会算好）。
+        long pending = rows.stream()
+                .filter(r -> r.get("level") == null || r.get("signalsJson") == null)
+                .count();
+        List<StatRow> statRows;
+        if (pending > 0) {
+            log.warn("可信度统计：{} 条岗位尚未回填，走实时计算兜底"
+                    + "（先跑一次 /api/job/admin/backfill-credibility 可恢复到快路径）", pending);
+            statRows = legacyStatRows();
+        } else {
+            statRows = new ArrayList<>(rows.size());
+            for (Map<String, Object> row : rows) {
+                statRows.add(new StatRow((String) row.get("level"),
+                        credibilityPersistence.parseSignals((String) row.get("signalsJson"))));
+            }
+        }
 
         CredibilityStatsResponse response = new CredibilityStatsResponse();
-        response.setTotalJobs(all.size());
+        response.setTotalJobs(statRows.size());
 
         Map<String, Long> levelCounts = new LinkedHashMap<>();
         for (String level : CredibilityConstants.FILTER_LEVELS) {
             levelCounts.put(level, 0L);
         }
-        for (Job job : all) {
-            String level = job.getCredibilityLevel() == null
-                    ? CredibilityConstants.L5 : job.getCredibilityLevel();
+        for (StatRow row : statRows) {
+            String level = row.level() == null ? CredibilityConstants.L5 : row.level();
             levelCounts.merge(level, 1L, Long::sum);
         }
 
@@ -833,22 +895,21 @@ public class JobServiceImpl implements JobService {
         )));
         response.setLevelCounts(levels);
 
-        // 信号命中数需要逐条重新评估（Job 上只存了等级，没存信号清单）
-        CredibilityContext context = buildContext();
-        // T29：统计口径必须与列表/详情读同一份缓存。上面的等级分布取自
-        // activeJobsWithComputedFields() -> decorate()，这里若不带核验，
-        // 就会出现「等级按含核验算、信号数按不含核验算」的错位。
-        Map<String, CompanyVerification> verifications = loadVerificationMap(all);
+        // 信号命中数：读库里已经算好的清单数一遍，不重跑评估器。
+        //
+        // ⚠️ 输出顺序有讲究：下面是"按命中数倒序"，但 ADS_KEYWORDS 与 STAFFING_LICENSE
+        //    的命中数并列（都是 7），并列时的相对位置由 LinkedHashMap 的首次出现顺序决定，
+        //    也就是遍历岗位的顺序。所以那条 SQL 保留了 ORDER BY published_at DESC, id DESC
+        //    —— 不是为了排序本身，而是为了让并列项的展示顺序稳定（详见 JobMapper.xml）。
         Map<String, Long> signalCounts = new LinkedHashMap<>();
         Map<String, String> signalLabels = new LinkedHashMap<>();
         Map<String, String> signalRisks = new LinkedHashMap<>();
-        for (Job job : all) {
-            JobDescriptionParser.ParsedDescription parsed = JobDescriptionParser.parse(job.getDescription());
-            EmployerTypeResult employerType = EmployerTypeClassifier.classify(
-                    job.getTitle(), job.getCompanyName(), job.getIndustry(), job.getDescription(), parsed);
-            CredibilityResult credibility = CredibilityEvaluator.evaluate(
-                    job, employerType, parsed, context, verifications.get(job.getCompanyName()));
-            for (CredibilitySignal signal : credibility.getSignals()) {
+        for (StatRow row : statRows) {
+            List<CredibilitySignal> signals = row.signals();
+            if (signals == null) {
+                continue;
+            }
+            for (CredibilitySignal signal : signals) {
                 signalCounts.merge(signal.getCode(), 1L, Long::sum);
                 signalLabels.putIfAbsent(signal.getCode(), signal.getCodeLabel());
                 signalRisks.putIfAbsent(signal.getCode(), signal.getRiskLevel());
@@ -868,7 +929,24 @@ public class JobServiceImpl implements JobService {
         response.setSignalCounts(signals);
         response.setNote("等级由 100 分起扣的规则累加得出，同一岗位任意时刻评估结果一致。"
                 + "L4/L5 表示可复核的负面信号较多，不代表该岗位是虚假招聘。");
+        jobCache.set(JobCacheService.K_CREDIBILITY_STATS, response, JobCacheService.TTL_CREDIBILITY_STATS);
         return response;
+    }
+
+    /**
+     * T92：一次性回填存量岗位的可信度结论。
+     *
+     * <p>选"端点"不选"启动时检测 NULL 自动跑"的理由写在 Controller 的注释里，
+     * 核心是：不把"服务能不能起来"和"这批数据算没算完"绑在一起。
+     */
+    @Override
+    public int backfillCredibility(int limit) {
+        return credibilityPersistence.backfill(limit);
+    }
+
+    @Override
+    public long pendingCredibilityBackfill() {
+        return credibilityPersistence.pendingBackfillCount();
     }
 
     // ==================== T29：工商主体核验（用户主动触发） ====================
@@ -1135,6 +1213,33 @@ public class JobServiceImpl implements JobService {
         List<Job> all = jobMapper.selectAllMatching(null, null, null, null, null, null, null, null);
         decorate(all, buildContext());
         return all;
+    }
+
+    /**
+     * T92b：统计只关心的两个值 —— 等级 + 信号清单。
+     *
+     * <p>快路径（读两列）和兜底路径（{@code SELECT *} + decorate 现算）都收敛到这个结构，
+     * 后面的计数逻辑只有一份，不会出现"两条路数出来不一样"。
+     */
+    private record StatRow(String level, List<CredibilitySignal> signals) { }
+
+    /**
+     * T92b：兜底路径 —— 库里还有没回填的岗位时走这里。
+     *
+     * <p>与 T92 的做法相同（{@code SELECT *} + decorate 逐条现算），慢但结果正确。
+     * 保留它是为了让"统计"永远是对的，而不只是在回填完之后才对：
+     * 不回填就把 NULL 记成 L5，等于把"系统没算过"包装成"这条岗位有问题"。
+     *
+     * <p>回填完成后（pending=0）这条不会被触发。
+     */
+    private List<StatRow> legacyStatRows() {
+        List<Job> all = jobMapper.selectAllMatchingForStats(null, null, null, null, null, null, null, null);
+        decorate(all, buildContext());
+        List<StatRow> rows = new ArrayList<>(all.size());
+        for (Job job : all) {
+            rows.add(new StatRow(job.getCredibilityLevel(), job.getCredibilitySignals()));
+        }
+        return rows;
     }
 
     private static String levelLabel(String level) {

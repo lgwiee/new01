@@ -4,9 +4,11 @@ import com.baomidou.mybatisplus.annotation.IdType;
 import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
+import com.smartrecruit.job.credibility.CredibilitySignal;
 import lombok.Data;
 
 import java.time.LocalDateTime;
+import java.util.List;
 
 @Data
 @TableName("job")
@@ -98,13 +100,53 @@ public class Job {
     @TableField(exist = false)
     private String employerTypeLabel;
 
-    /** 岗位可信度等级 L1–L5，由 {@code CredibilityEvaluator} 计算，见 T19 §3。 */
-    @TableField(exist = false)
+    /**
+     * 岗位可信度等级 L1–L5。
+     *
+     * <p>T92 之前它由 {@code CredibilityEvaluator} 每次请求现算（{@code exist=false}）；
+     * 现在落成真实列 {@code job.credibility_level}，入库/回填时算好写进去，
+     * 列表与统计<b>直接读</b>。
+     *
+     * <p><b>仍然是"缓存值"而不是"事实值"</b>：工商核验结论会变（T29），
+     * 所以读取时要拿 {@link #credibilityComputedAt} 跟核验缓存的时刻比对，
+     * 过期就重算（见 {@code CredibilityPersistenceService}）。
+     * 值为 NULL 表示"还没算过"，同样回退到实时计算 —— 所以加列不影响任何老数据。
+     */
+    @TableField("credibility_level")
     private String credibilityLevel;
 
     /** 可信度内部排序分（0–100），仅用于同等级内排序与调试，不对外单独解释。 */
     @TableField(exist = false)
     private Integer credibilityScore;
+
+    /**
+     * T92：命中信号清单的<b>库内原文</b>（{@code job.credibility_signals}，JSON 列）。
+     *
+     * <p>用 String 接而不是直接映射成对象：JSON 列在 MySQL 侧是文本协议，
+     * 交给 {@code CredibilityPersistenceService} 统一反序列化，
+     * 解析失败可以按"没算过"处理，不会让一次坏数据炸掉整个列表。
+     */
+    @TableField("credibility_signals")
+    private String credibilitySignalsJson;
+
+    /**
+     * T92：反序列化后的信号清单（非持久化，读库后填充）。
+     *
+     * <p>与 {@link #credibilitySignalsJson} 分开存，是为了让"统计信号命中数"
+     * 不必对同一份 JSON 反复解析；它只在内存中流转，不写回表。
+     */
+    @TableField(exist = false)
+    private List<CredibilitySignal> credibilitySignals;
+
+    /**
+     * T92：本行 {@code level / signals} 的计算时刻（{@code job.credibility_computed_at}）。
+     *
+     * <p>它存在的唯一理由是回答"这份缓存是不是核验之前算的"。
+     * 没有它，用户在管理端点了一次工商核验，库里的等级会一直停在旧值 ——
+     * 而且不会报错，只会安静地错下去。
+     */
+    @TableField("credibility_computed_at")
+    private LocalDateTime credibilityComputedAt;
 
     // ==================== T23/P0：数据新鲜度（计算字段，不落库） ====================
     // 与上面同样用 exist=false，理由一致：不改表结构。

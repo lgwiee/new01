@@ -80,6 +80,19 @@ public interface JobService {
     CredibilityStatsResponse credibilityStats();
 
     /**
+     * T92：一次性回填 —— 把 {@code credibility_signals} 为空的存量岗位算一遍并落库。
+     *
+     * <p><b>幂等可重跑</b>：只挑 signals 为 NULL 的行，跑第二次应当返回 0。
+     *
+     * @param limit 本次最多处理条数，≤0 表示按内部上限跑一批
+     * @return 本次实际写入的条数
+     */
+    int backfillCredibility(int limit);
+
+    /** 还剩多少条没算（回填端点的回执用，也便于验收看进度）。 */
+    long pendingCredibilityBackfill();
+
+    /**
      * T23/P0：全库数据新鲜度分布（各档计数 + 按来源分组 + 最早/最晚<b>采集</b>时间）。
      *
      * <p>T43 口径纠正：新旧一律按<b>采集时间</b> {@code created_at} 算 ——

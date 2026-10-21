@@ -140,6 +140,28 @@ public class JobController {
     // ==================== 管理端 ====================
 
     /**
+     * T92：一次性回填 —— 把 {@code credibility_signals} 为空的存量岗位算一遍并落库。
+     *
+     * <p><b>为什么做成端点而不是启动时自动跑</b>：启动时跑会把"服务启不启动"
+     * 和"这 892 条算没算完"绑在一起 —— 算一半崩了没人知道，重启又从头来，
+     * 而启动耗时里混进一段不可控的全表计算，排障时很难归因。
+     * 做成端点后：可重复执行（幂等，只挑 NULL 的）、能看回执（本次处理几条、还剩几条）、
+     * 可分多批跑、失败不影响服务本身。
+     *
+     * <p>不传 limit 时按 {@code CredibilityPersistenceService#BACKFILL_MAX_BATCH} 上限跑一批，
+     * 剩得多就多调几次（返回里的 {@code pending} 会告诉你要不要再调）。
+     */
+    @PostMapping("/admin/backfill-credibility")
+    public Result<Map<String, Object>> backfillCredibility(@RequestParam(required = false) Integer limit) {
+        int handled = jobService.backfillCredibility(limit == null ? 0 : limit);
+        long pending = jobService.pendingCredibilityBackfill();
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("handled", handled);
+        data.put("pending", pending);
+        return Result.success(data);
+    }
+
+    /**
      * 管理端岗位列表。与求职端 /list 的区别：不限定 status=1，
      * 可通过 status 参数查看已下线的岗位。
      */

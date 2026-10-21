@@ -87,6 +87,63 @@ public interface JobMapper extends BaseMapper<Job> {
                                 @Param("source") String source);
 
     /**
+     * T92：只写可信度三列。
+     *
+     * <p><b>为什么不用 MyBatis-Plus 的 {@code updateById}</b>：
+     * {@code credibility_signals} 是 JSON 列，Connector/J 走 {@code setString} 传参时
+     * 会带上 binary 字符集，MySQL 侧直接拒绝（"Invalid JSON text"）。
+     * 在 SQL 里显式 {@code CAST(? AS JSON)} 由服务端完成转换，绕开这个坑。
+     *
+     * <p>只更新这三列、按 id 定位，不会碰到这条岗位的其他字段。
+     */
+    int updateCredibility(@Param("id") Long id,
+                          @Param("level") String level,
+                          @Param("signalsJson") String signalsJson,
+                          @Param("computedAt") java.time.LocalDateTime computedAt);
+
+    /**
+     * T92b：可信度统计的<b>冷路径专用</b>查询 —— 只取两列。
+     *
+     * <p>返回 {@code Map} 而不是 {@code Job}：一条完整的 Job 会顺带把
+     * {@code raw_text}（平均 2.6KB）拉回来，892 条就是 3MB 传输，
+     * 而统计只用到等级与信号清单这两列。
+     *
+     * <p>每行的键是 SQL 里显式写的别名 —— {@code level} / {@code signalsJson}，
+     * 不依赖 {@code map-underscore-to-camel-case} 的开关状态。
+     *
+     * <p>⚠️ 与 {@link #selectAllMatchingForStats} 共用 {@code jobMatchConditions}，
+     * WHERE 不会漂移；但两者列不同，选错会直接 NPE 而不是报编译错，改调用方时要看清楚。
+     */
+    List<Map<String, Object>> selectCredibilityStatsRows(@Param("keyword") String keyword,
+                                                         @Param("city") String city,
+                                                         @Param("district") String district,
+                                                         @Param("experience") String experience,
+                                                         @Param("education") String education,
+                                                         @Param("industry") String industry,
+                                                         @Param("companyScale") String companyScale,
+                                                         @Param("source") String source);
+
+    /**
+     * T92：统计专用的全量查询，与 {@link #selectAllMatching} 同条件，
+     * 但<b>带 {@code credibility_signals}</b> 这一列。
+     *
+     * <p>为什么单开一条而不是让 selectAllMatching 一直 SELECT *：
+     * 列表路径（一页 10~50 条）根本用不到信号 JSON，带上它等于每页白传几十 KB，
+     * 正好抵消 T91 把 rawText 从响应里摘掉的收益。重的列只给真正需要它的调用方。
+     *
+     * <p>⚠️ 新增筛选维度时必须<b>同时</b>改这两条 —— 它们共用 {@code jobMatchConditions}
+     * 片段，WHERE 不会漂移，但调用方选错了会出现"统计少几条"的静默差异。
+     */
+    List<Job> selectAllMatchingForStats(@Param("keyword") String keyword,
+                                        @Param("city") String city,
+                                        @Param("district") String district,
+                                        @Param("experience") String experience,
+                                        @Param("education") String education,
+                                        @Param("industry") String industry,
+                                        @Param("companyScale") String companyScale,
+                                        @Param("source") String source);
+
+    /**
      * 每个岗位的技能标签条数，一次查全表。
      *
      * <p>为什么批量查而不是逐条查：可信度信号 NO_SKILL_TAGS 需要每条岗位的技能数，

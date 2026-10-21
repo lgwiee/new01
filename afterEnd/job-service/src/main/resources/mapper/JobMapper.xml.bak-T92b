@@ -1,0 +1,238 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.smartrecruit.job.mapper.JobMapper">
+
+    <!-- T19 抽出来的公共筛选条件。
+         原先这段 WHERE 直接写在 searchJobs 里；新增 selectAllMatching 后如果复制一份，
+         两份 SQL 迟早会漂移（改了一处忘了另一处），表现为"普通列表能查到、
+         按招聘方身份筛就漏了"这种极难排查的 bug。所以抽成 <sql> 片段共用。
+
+         这是**等价改写**：拼出来的 SQL 与抽之前逐字相同（T17 复验口径不受影响）。 -->
+    <sql id="jobMatchConditions">
+        WHERE status = 1
+        <if test="keyword != null and keyword != ''">
+            AND (title LIKE CONCAT('%', #{keyword}, '%')
+                 OR company_name LIKE CONCAT('%', #{keyword}, '%')
+                 OR description LIKE CONCAT('%', #{keyword}, '%'))
+        </if>
+        <!-- city 列存的是「城市+下级地区」拼接值（如 长沙岳麓区、东莞南城街道、长沙县），
+             而前端一级筛选传的是纯城市名（如 长沙），用 = 精确匹配会一条都查不到，
+             所以改成前缀匹配。 -->
+        <if test="city != null and city != ''">
+            AND city LIKE CONCAT(#{city}, '%')
+        </if>
+        <!-- T72 §3：二级「下级地区」。传的是 {@code job.city} 的**原值**
+             （例：东莞南城街道 / 长沙岳麓区 / 长沙县），所以这里直接对它做前缀匹配，
+             **不再和 city 拼**。
+
+             为什么不拼 city：早期版本拼过 city + 「切出来的片段」，
+             在「长沙县」（片段只有一个"县"字）上拼成 `长沙长沙县`，一条都查不到。
+             二级项既然是原值，它自己就是完整的查询前缀，多拼一次只会拼错。
+
+             与上面的 city 条件同时存在时是 AND 关系（city LIKE '东莞%' AND city LIKE '东莞南城街道%'），
+             后者更严格、结果等价于后者；两者都在只是为了"单传 city 时按城市筛、再选地区时收窄"。
+             单独传 district 而不传 city 也能正常收窄（用户意图明确：就要这个地区）。
+
+             T73 §B：进到这里的 district **已经过 CityCatalog.districtPrefix 换算**
+             （在 JobServiceImpl#searchJobs 里做的），所以映射表登记过的地区拿到的是它的
+             **短名** —— 例如前端回传规范名「广州番禺区」，这里收到的会是「广州番禺」，
+             一条 LIKE 同时命中库里的「广州番禺」与「广州番禺区」两种原值。
+             SQL 本身**不需要知道**归并这回事，保持"一个前缀一个条件"的简单形态。 -->
+        <if test="district != null and district != ''">
+            AND city LIKE CONCAT(#{district}, '%')
+        </if>
+        <if test="experience != null and experience != ''">
+            AND experience_required = #{experience}
+        </if>
+        <if test="education != null and education != ''">
+            AND education_required = #{education}
+        </if>
+        <!-- industry / company_scale 用**精确匹配**，不走 city 那套前缀 LIKE：
+             这两个筛选项是从库里 DISTINCT 出来的枚举原值（互联网 / 100-499人），
+             前端回传的就是原值本身，前缀匹配只会误命中（如 100-499人 与 1000-9999人）。
+             不传这两个参数时 <if> 不拼接任何 SQL，行为与加之前完全一致。 -->
+        <if test="industry != null and industry != ''">
+            AND industry = #{industry}
+        </if>
+        <if test="companyScale != null and companyScale != ''">
+            AND company_scale = #{companyScale}
+        </if>
+        <!-- T23/P3：来源精确匹配，口径同 industry/company_scale。
+             不传时 <if> 不拼接任何 SQL，行为与加之前完全一致（T17 复验口径）。 -->
+        <if test="source != null and source != ''">
+            AND source = #{source}
+        </if>
+    </sql>
+
+    <!-- T92：列表路径的列清单。
+         原来两条查询都是 SELECT *，加了 credibility_signals（JSON，回填后平均 1~2KB/条）
+         之后，列表每查一页就会把这份"只有统计接口才需要"的 JSON 一起拉回来 ——
+         一页 50 条白白多传 80KB，正好把 T91 的瘦身成果抵消掉。
+         所以列表走显式列、排除 signals；统计单独走 selectAllMatchingForStats。
+         抽成 <sql> 片段是为了不让两份列清单各自漂移。 -->
+    <!-- T92：只写可信度三列。
+         CAST(? AS JSON) 是必需的 —— 见 JobMapper#updateCredibility 的注释：
+         JSON 列走 setString 会带 binary 字符集被 MySQL 拒绝。 -->
+    <update id="updateCredibility">
+        UPDATE job
+        SET credibility_level       = #{level},
+            credibility_signals     = CAST(#{signalsJson} AS JSON),
+            credibility_computed_at = #{computedAt}
+        WHERE id = #{id}
+    </update>
+
+    <sql id="jobListColumns">
+        id, source, source_url, title, company_name, city, salary_range,
+        experience_required, education_required, industry, company_scale, welfare,
+        description, raw_text, status, published_at, created_at, updated_at,
+        credibility_level, credibility_computed_at
+    </sql>
+
+    <select id="searchJobs" resultType="com.smartrecruit.job.entity.Job">
+        SELECT <include refid="jobListColumns"/> FROM job
+        <include refid="jobMatchConditions"/>
+        ORDER BY published_at DESC, id DESC
+    </select>
+
+    <!-- T19：与 searchJobs 同条件，但**不分页**（没有 Page 参数，分页插件不会拦截），
+         供 service 在内存里算出 employerType / credibilityLevel 后再过滤、再手动切页。
+         T92：这条同时被列表（needComputedFilter 分支）与统计两个调用方使用，
+         列清单按"列表"取（排除 signals）；统计改调下面的 selectAllMatchingForStats。 -->
+    <select id="selectAllMatching" resultType="com.smartrecruit.job.entity.Job">
+        SELECT <include refid="jobListColumns"/> FROM job
+        <include refid="jobMatchConditions"/>
+        ORDER BY published_at DESC, id DESC
+    </select>
+
+    <!-- T92：统计专用。**必须**带 credibility_signals —— 可信度统计的信号命中数
+         就是靠反序列化这一列数出来的（不再逐条重跑评估器）。
+         只有 credibilityStats 一个调用方，没有别的地方需要这么重的列。 -->
+    <select id="selectAllMatchingForStats" resultType="com.smartrecruit.job.entity.Job">
+        SELECT * FROM job
+        <include refid="jobMatchConditions"/>
+        ORDER BY published_at DESC, id DESC
+    </select>
+
+    <!-- T72 §3：城市筛选的**原始数据源**（一级 + 二级都从它派生）。
+
+         ⚠️ 这里刻意**不做任何切分**。T17–T71 那版是用一条字符个数正则
+         （'^(.{2,4}?)[^区县市]{2,3}[区县市]$'）在 SQL 里"猜"城市边界，实测切坏了三条：
+           郑州管城回族区 → 郑州管 ／ 驻马店驿城区 → 驻马 ／ 黔东南丹寨县 → 黔东
+         并且把「青岛城阳」「上海长宁」这类无行政后缀的区名原样当成了城市。
+
+         根治办法是**白名单**（CityCatalog，40 条实测城市 + 20 条预置），
+         在**应用层**切分 —— 用字符个数猜边界没有任何依据，白名单可枚举、可复核。
+         所以这条 SQL 只做"把原值和它的岗位数取回来"这一件事，
+         切分与聚合都在 JobServiceImpl#filterOptions 里做。
+
+         为什么不直接 SELECT DISTINCT：一级城市要按**岗位数倒序**排（岗位多的城市排前面，
+         和行业那一组的排序口径一致），所以顺带把 CNT 带回来。
+         当前 320 行 / 136 个 DISTINCT 值，一次 GROUP BY 的开销可以忽略。 -->
+    <select id="selectCityValueCounts" resultType="java.util.Map">
+        SELECT city AS city, COUNT(*) AS cnt
+        FROM job
+        WHERE status = 1
+          AND city IS NOT NULL
+          AND city &lt;&gt; ''
+        GROUP BY city
+    </select>
+
+    <!-- 行业筛选项：按岗位数倒序，让用户先看到岗位最多的行业。
+         口径与 selectCityValueCounts / 列表页一致：只统计 status=1 的在招岗位，
+         排除 NULL 与空串（存量 159 行 industry 全为 NULL，会被这里过滤掉，
+         所以新采集覆盖之前这个查询返回空列表——是数据缺口，不是 SQL 错）。 -->
+    <select id="selectIndustries" resultType="java.lang.String">
+        SELECT industry
+        FROM job
+        WHERE status = 1
+          AND industry IS NOT NULL
+          AND industry &lt;&gt; ''
+        GROUP BY industry
+        ORDER BY COUNT(*) DESC, industry
+    </select>
+
+    <!-- 公司规模筛选项。
+         排序三段式，每段各司其职：
+          1) CASE 把 BOSS 的 6 个规模档位映射成 1..6 的序号（BOSS 的
+             brandScaleName 是枚举，取值固定），保证"从小到大"的直觉顺序；
+          2) ELSE 999 之后再用 REGEXP_SUBSTR 抽出首个数字当次排序键，
+             兜住将来出现的未知档位（比如 "50-99人"）——不认识的也能大致排对，
+             不至于全挤在 999 那一档里乱序；
+          3) 最后按原字符串排，保证同档位下顺序稳定可复现。
+         直接 ORDER BY company_scale 会得到
+         "0-20人, 100-499人, 1000-9999人, 10000人以上, 20-99人" 这种字典序乱排。 -->
+    <select id="selectCompanyScales" resultType="java.lang.String">
+        SELECT company_scale
+        FROM job
+        WHERE status = 1
+          AND company_scale IS NOT NULL
+          AND company_scale &lt;&gt; ''
+        GROUP BY company_scale
+        ORDER BY
+            CASE company_scale
+                WHEN '0-20人' THEN 1
+                WHEN '20-99人' THEN 2
+                WHEN '100-499人' THEN 3
+                WHEN '500-999人' THEN 4
+                WHEN '1000-9999人' THEN 5
+                WHEN '10000人以上' THEN 6
+                ELSE 999
+            END,
+            CAST(REGEXP_SUBSTR(company_scale, '[0-9]+') AS UNSIGNED),
+            company_scale
+    </select>
+
+    <!-- 岗位类型分布：job 表没有"岗位类型"列，按 title 关键词归类。
+         utf8mb4_0900_ai_ci 排序规则大小写不敏感，LIKE '%java%' 能匹配 'Java'，
+         不用再单独写一遍大写形式。
+         CASE 的匹配顺序会影响归类（"Java全栈"先命中 Java），所以把更具体的
+         模式放在前面。 -->
+    <select id="countByType" resultType="java.util.Map">
+        SELECT
+            CASE
+                WHEN title LIKE '%Java%' THEN 'Java开发'
+                WHEN title LIKE '%全栈%' THEN '全栈开发'
+                WHEN title LIKE '%前端%' OR title LIKE '%Vue%' OR title LIKE '%React%' OR title LIKE '%Web%' THEN '前端开发'
+                WHEN title LIKE '%测试%' THEN '测试工程师'
+                WHEN title LIKE '%运维%' OR title LIKE '%SRE%' THEN '运维工程师'
+                WHEN title LIKE '%大数据%' THEN '大数据开发'
+                WHEN title LIKE '%数据开发%' OR title LIKE '%数据分析%' THEN '数据开发'
+                WHEN title LIKE '%算法%' OR title LIKE '%人工智能%' THEN '算法/AI'
+                WHEN title LIKE '%Python%' THEN 'Python开发'
+                WHEN title LIKE '%C++%' OR title LIKE '%C#%' THEN 'C++/C#'
+                WHEN title LIKE '%Android%' OR title LIKE '%iOS%' OR title LIKE '%移动端%' THEN '移动端开发'
+                WHEN title LIKE '%产品%' THEN '产品经理'
+                ELSE '其他'
+            END AS name,
+            COUNT(*) AS value
+        FROM job
+        WHERE status = 1
+        GROUP BY name
+        ORDER BY value DESC
+    </select>
+
+    <!-- 采集概况：一次查询算出前端大盘要的四个指标。
+         successRate 取 spider_log 里 status=1 的占比——spider_log 只记已处理的
+         URL（重复的直接跳过不落表），所以它反映的是"入库无异常率"。
+         空表时 COUNT(*)=0 会得到 NULL，用 IFNULL 兜成 0。 -->
+    <select id="crawlSummary" resultType="java.util.Map">
+        SELECT
+            (SELECT COUNT(*) FROM job WHERE DATE(created_at) = CURDATE()) AS today,
+            (SELECT COUNT(*) FROM job
+              WHERE YEARWEEK(created_at, 1) = YEARWEEK(CURDATE(), 1)) AS week,
+            (SELECT COUNT(DISTINCT source) FROM job) AS sources,
+            (SELECT IFNULL(ROUND(SUM(status = 1) * 100 / COUNT(*)), 0) FROM spider_log) AS successRate
+    </select>
+
+    <!-- 最近 N 天每日入库量。没有数据的日期不会出现在结果里，前端负责补 0。 -->
+    <select id="countByDate" resultType="java.util.Map">
+        SELECT
+            DATE_FORMAT(created_at, '%Y-%m-%d') AS `date`,
+            COUNT(*) AS `count`
+        FROM job
+        WHERE created_at >= DATE_SUB(CURDATE(), INTERVAL #{days} DAY)
+        GROUP BY DATE_FORMAT(created_at, '%Y-%m-%d')
+        ORDER BY `date`
+    </select>
+
+</mapper>

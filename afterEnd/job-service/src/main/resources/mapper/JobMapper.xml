@@ -64,15 +64,77 @@
         </if>
     </sql>
 
+    <!-- T92：列表路径的列清单。
+         原来两条查询都是 SELECT *，加了 credibility_signals（JSON，回填后平均 1~2KB/条）
+         之后，列表每查一页就会把这份"只有统计接口才需要"的 JSON 一起拉回来 ——
+         一页 50 条白白多传 80KB，正好把 T91 的瘦身成果抵消掉。
+         所以列表走显式列、排除 signals；统计单独走 selectAllMatchingForStats。
+         抽成 <sql> 片段是为了不让两份列清单各自漂移。 -->
+    <!-- T92：只写可信度三列。
+         CAST(? AS JSON) 是必需的 —— 见 JobMapper#updateCredibility 的注释：
+         JSON 列走 setString 会带 binary 字符集被 MySQL 拒绝。 -->
+    <update id="updateCredibility">
+        UPDATE job
+        SET credibility_level       = #{level},
+            credibility_signals     = CAST(#{signalsJson} AS JSON),
+            credibility_computed_at = #{computedAt}
+        WHERE id = #{id}
+    </update>
+
+    <sql id="jobListColumns">
+        id, source, source_url, title, company_name, city, salary_range,
+        experience_required, education_required, industry, company_scale, welfare,
+        description, raw_text, status, published_at, created_at, updated_at,
+        credibility_level, credibility_computed_at
+    </sql>
+
     <select id="searchJobs" resultType="com.smartrecruit.job.entity.Job">
-        SELECT * FROM job
+        SELECT <include refid="jobListColumns"/> FROM job
         <include refid="jobMatchConditions"/>
         ORDER BY published_at DESC, id DESC
     </select>
 
     <!-- T19：与 searchJobs 同条件，但**不分页**（没有 Page 参数，分页插件不会拦截），
-         供 service 在内存里算出 employerType / credibilityLevel 后再过滤、再手动切页。 -->
+         供 service 在内存里算出 employerType / credibilityLevel 后再过滤、再手动切页。
+         T92：这条同时被列表（needComputedFilter 分支）与统计两个调用方使用，
+         列清单按"列表"取（排除 signals）；统计改调下面的 selectAllMatchingForStats。 -->
     <select id="selectAllMatching" resultType="com.smartrecruit.job.entity.Job">
+        SELECT <include refid="jobListColumns"/> FROM job
+        <include refid="jobMatchConditions"/>
+        ORDER BY published_at DESC, id DESC
+    </select>
+
+    <!-- T92b：统计专用（冷路径）。原来的 selectAllMatchingForStats 是 SELECT *，
+         892 条 × 含 raw_text（平均 2.6KB）的全行拉回来，光传输就 3MB+，
+         再叠 decorate() 逐条 parse/classify/evaluate，实测冷路径 5354ms。
+
+         统计真正需要的只有两列：等级分布看 credibility_level，
+         信号命中数看 credibility_signals。description / raw_text 一个都不用。
+
+         两个刻意保留的细节：
+         1) 仍然复用 jobMatchConditions（WHERE status = 1 就来自它），
+            避免"统计的 892"和"列表的 892"哪天口径分叉。
+         2) 保留 ORDER BY published_at DESC, id DESC —— 不是为了好看：
+            ADS_KEYWORDS 与 STAFFING_LICENSE 命中数并列 7，输出顺序（count 倒序）
+            在并列时由 LinkedHashMap 的**首次出现顺序**决定，而这个顺序取决于
+            遍历岗位的顺序。去掉 ORDER BY 会让这两个信号的相对位置随机翻转，
+            统计内容没变、渲染出来的列表却在抖。排序 892 行的开销可忽略。 -->
+    <select id="selectCredibilityStatsRows" resultType="java.util.Map">
+        SELECT credibility_level AS level,
+               credibility_signals AS signalsJson
+        FROM job
+        <include refid="jobMatchConditions"/>
+        ORDER BY published_at DESC, id DESC
+    </select>
+
+    <!-- T92：统计专用。**必须**带 credibility_signals —— 可信度统计的信号命中数
+         就是靠反序列化这一列数出来的（不再逐条重跑评估器）。
+         只有 credibilityStats 一个调用方，没有别的地方需要这么重的列。
+
+         T92b：降级为**兜底路径** —— 只有库里还存在没回填的岗位
+         （level 或 signals 为 NULL）时才走它，走的时候会顺带 decorate 现算。
+         回填完成后这条不会被触发（见 JobServiceImpl#credibilityStats）。 -->
+    <select id="selectAllMatchingForStats" resultType="com.smartrecruit.job.entity.Job">
         SELECT * FROM job
         <include refid="jobMatchConditions"/>
         ORDER BY published_at DESC, id DESC

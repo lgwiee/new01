@@ -6,6 +6,8 @@ import com.smartrecruit.job.dto.JobSubmitRequest;
 import com.smartrecruit.job.dto.JobSubmitResponse;
 import com.smartrecruit.job.entity.Job;
 import com.smartrecruit.job.exception.SubmitRateLimitedException;
+import com.smartrecruit.job.cache.JobCacheService;
+import com.smartrecruit.job.credibility.CredibilityPersistenceService;
 import com.smartrecruit.job.mapper.JobMapper;
 import com.smartrecruit.job.mapper.NotificationMapper;
 import com.smartrecruit.job.service.JobSubmitService;
@@ -95,6 +97,10 @@ public class JobSubmitServiceImpl implements JobSubmitService {
     private final JobMapper jobMapper;
     /** 写"已受理"通知 + 供审核时反查投稿人，见类注释与 NotificationMapper 的说明。 */
     private final NotificationMapper notificationMapper;
+    /** T92：投稿入库后算好可信度落库（与采集入库同一套口径）。 */
+    private final CredibilityPersistenceService credibilityPersistence;
+    /** T92：投稿入库后失效缓存并 bump 推荐池版本号。 */
+    private final JobCacheService jobCache;
 
     @Override
     @Transactional(rollbackFor = Exception.class)
@@ -139,6 +145,15 @@ public class JobSubmitServiceImpl implements JobSubmitService {
 
         jobMapper.insert(job);
         Long jobId = job.getId();
+
+        // T92：投稿也是入库，同样把可信度算好落库，审核通过后不用等回填。
+        // 放这里而不是更早 —— insert 之后才有 id，评估器要按 id 数技能标签。
+        // 投稿走单条版本：一次投稿就一条，没有批量上下文可复用。
+        credibilityPersistence.computeAndPersist(job);
+        // 虽然新投稿是 status=0（不在在招池里），但它是"库里多了一条岗位"这个事实，
+        // 管理端统计口径会变；审核通过时 updateStatus 还会再 bump 一次。
+        jobCache.evictOnJobChange();
+        jobCache.bumpPoolVersion();
 
         writeReceivedNotification(submitterId, jobId, title, companyName, city);
 

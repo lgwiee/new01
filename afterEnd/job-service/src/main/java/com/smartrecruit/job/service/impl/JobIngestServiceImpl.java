@@ -5,6 +5,8 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.smartrecruit.job.client.BossApiClient;
+import com.smartrecruit.job.cache.JobCacheService;
+import com.smartrecruit.job.credibility.CredibilityPersistenceService;
 import com.smartrecruit.job.dto.BossJobItem;
 import com.smartrecruit.job.dto.IngestRequest;
 import com.smartrecruit.job.dto.IngestResponse;
@@ -48,6 +50,10 @@ public class JobIngestServiceImpl implements JobIngestService {
     private final SkillTagMapper skillTagMapper;
     private final SpiderLogMapper spiderLogMapper;
     private final ObjectMapper objectMapper;
+    /** T92：入库后算好可信度落库。 */
+    private final CredibilityPersistenceService credibilityPersistence;
+    /** T92：入库后失效筛选项/统计缓存，并 bump 推荐池版本号。 */
+    private final JobCacheService jobCache;
 
     @Override
     @Transactional(rollbackFor = Exception.class)
@@ -75,6 +81,9 @@ public class JobIngestServiceImpl implements JobIngestService {
         int duplicated = 0;
         int failed = 0;
         List<String> failures = new ArrayList<>();
+        // T92：本次真正写进去的岗位，最后统一算可信度。
+        // 为什么不在循环里逐条算 —— 见下面的 computeAndPersistAll 调用处。
+        List<Job> insertedJobs = new ArrayList<>();
 
         for (BossJobItem item : items) {
             try {
@@ -98,6 +107,7 @@ public class JobIngestServiceImpl implements JobIngestService {
                 saveSkills(job.getId(), item.getSkills());
 
                 spiderLogMapper.insert(new SpiderLog(urlHash, item.getSourceUrl(), 1));
+                insertedJobs.add(job);
                 inserted++;
 
             } catch (Exception e) {
@@ -105,6 +115,26 @@ public class JobIngestServiceImpl implements JobIngestService {
                 failures.add(item.getTitle() + " -> " + e.getMessage());
                 log.error("职位入库失败: {}", item.getTitle(), e);
             }
+        }
+
+        // T92：可信度预计算放在循环**之后**，而且必须放在技能存完之后。
+        //
+        // 两个原因，都是硬约束：
+        //  1. 上下文（技能数 / 同名岗位数 / spider_log 全集）是全表查询，
+        //     放进循环就是"入库 30 条 = 90 次全表扫描"；
+        //  2. 更关键的是**算早了会算错**：岗位还没 id、技能还没写，
+        //     评估器看到技能数 0 就会命中 NO_SKILL_TAGS，落一个跟实际不符的结论。
+        //     这是静默错误 —— 不报错，只是这条岗位的等级从此一直是错的。
+        if (!insertedJobs.isEmpty()) {
+            credibilityPersistence.computeAndPersistAll(insertedJobs);
+        }
+
+        // T92：有岗位真正入库 —— 筛选项（可能多了新城市/新行业）与统计都过期了，
+        // 推荐池更必须 bump，否则 match-service 会把"没这批新岗位"的旧结果继续返回。
+        // 只有真的插进去了才失效：一次全是重复的采集不该让全站缓存白重建。
+        if (inserted > 0) {
+            jobCache.evictOnJobChange();
+            jobCache.bumpPoolVersion();
         }
 
         if (!failures.isEmpty()) {

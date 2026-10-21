@@ -1,0 +1,1219 @@
+package com.smartrecruit.job.service.impl;
+
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
+import com.baomidou.mybatisplus.core.metadata.IPage;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.smartrecruit.common.enums.NotificationType;
+import com.smartrecruit.common.result.ResultCode;
+import com.smartrecruit.job.cache.JobCacheService;
+import com.smartrecruit.job.company.CompanyVerification;
+import com.smartrecruit.job.company.CompanyVerifyService;
+import com.smartrecruit.job.credibility.CredibilityConstants;
+import com.smartrecruit.job.credibility.CredibilityContext;
+import com.smartrecruit.job.credibility.CredibilityEvaluator;
+import com.smartrecruit.job.credibility.CredibilityPersistenceService;
+import com.smartrecruit.job.credibility.CredibilityResult;
+import com.smartrecruit.job.credibility.CredibilitySignal;
+import com.smartrecruit.job.dto.CredibilityReportResponse;
+import com.smartrecruit.job.dto.CredibilityStatsResponse;
+import com.smartrecruit.job.dto.CompanyVerifyBatchResponse;
+import com.smartrecruit.job.dto.CompanyVerifyQuotaResponse;
+import com.smartrecruit.job.dto.CompanyVerifyRequest;
+import com.smartrecruit.job.dto.EmployerStatsResponse;
+import com.smartrecruit.job.dto.FilterOptionsResponse;
+import com.smartrecruit.job.dto.FreshnessStatsResponse;
+import com.smartrecruit.job.dto.JobDetailResponse;
+import com.smartrecruit.job.dto.JobListItemVO;
+import com.smartrecruit.job.dto.JobQueryRequest;
+import com.smartrecruit.job.employer.EmployerTypeClassifier;
+import com.smartrecruit.job.employer.EmployerTypeConstants;
+import com.smartrecruit.job.employer.EmployerTypeResult;
+import com.smartrecruit.job.entity.Job;
+import com.smartrecruit.job.entity.JobSkill;
+import com.smartrecruit.job.mapper.JobMapper;
+import com.smartrecruit.job.mapper.JobSkillMapper;
+import com.smartrecruit.job.mapper.NotificationMapper;
+import com.smartrecruit.job.mapper.SkillTagMapper;
+import com.smartrecruit.job.mapper.SpiderLogMapper;
+import com.smartrecruit.job.service.JobService;
+import com.smartrecruit.job.util.CityCatalog;
+import com.smartrecruit.job.util.FreshnessUtils;
+import com.smartrecruit.job.util.JobDescriptionParser;
+import com.smartrecruit.job.util.RefreshConstants;
+import com.smartrecruit.job.util.RefreshKeywordExtractor;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class JobServiceImpl implements JobService {
+
+    private final JobMapper jobMapper;
+    private final JobSkillMapper jobSkillMapper;
+    private final SkillTagMapper skillTagMapper;
+    private final SpiderLogMapper spiderLogMapper;
+    /** T29：工商主体核验。注意它<b>只在用户主动触发时</b>才会调外部工具。 */
+    private final CompanyVerifyService companyVerifyService;
+    /**
+     * T78 ④-5：投稿审核结果的通知写入。
+     *
+     * <p>它直连的是 {@code notification} 表（业务上归 match-service）——
+     * 为什么在"不引依赖 / 不改表"下只能这么走，见 {@link NotificationMapper} 的类注释。
+     */
+    private final NotificationMapper notificationMapper;
+    /**
+     * T92：可信度结论的落库与复用。
+     * 它是"列表不再逐条重算"的关键 —— 见本类的类注释与 {@code decorate} 的改写说明。
+     */
+    private final CredibilityPersistenceService credibilityPersistence;
+    /** T92：筛选项与统计的缓存（Redis 不可用时自动退化成不缓存）。 */
+    private final JobCacheService jobCache;
+
+    @Override
+    public IPage<JobListItemVO> searchJobs(JobQueryRequest request) {
+        int pageNo = Math.max(1, request.getPage() != null ? request.getPage() : 1);
+        int size = Math.max(1, request.getSize() != null ? request.getSize() : 10);
+
+        String employerTypeParam = blankToNull(request.getEmployerType());
+        String credibilityParam = blankToNull(request.getCredibilityLevel());
+        boolean needComputedFilter = employerTypeParam != null || credibilityParam != null;
+
+        // T73 §B：二级地区先归一到"匹配键"再进 SQL。
+        // 前端回传的是**规范名**（广州番禺区），而库里同时存在 `广州番禺` 与 `广州番禺区`
+        // 两种原值 —— 直接拿规范名做前缀 `LIKE '广州番禺区%'` 会漏掉短名那一条。
+        // CityCatalog.districtPrefix 把规范名换回短名（广州番禺），一条 LIKE 覆盖两种写法。
+        // 未登记的地区原样返回，所以这条转换对非归并地区是**完全无行为变化**的。
+        String districtParam = CityCatalog.districtPrefix(request.getDistrict());
+
+        // 关键分支：**不传 T19 新参数时，走的还是 T17 那条原封不动的分页 SQL**。
+        // 这不是偷懒 —— 需求书铁律要求"不传 employerType 时行为与现在完全一致"，
+        // 让旧路径完全不经过新代码，是满足这条要求最可靠的办法。
+        if (!needComputedFilter) {
+            Page<Job> page = new Page<>(pageNo, size);
+            IPage<Job> result = jobMapper.searchJobs(
+                    page,
+                    request.getKeyword(),
+                    request.getCity(),
+                    districtParam,
+                    request.getExperience(),
+                    request.getEducation(),
+                    request.getIndustry(),
+                    request.getCompanyScale(),
+                    request.getSource()
+            );
+            decorate(result.getRecords(), buildContext());
+            return toListItemPage(result);
+        }
+
+        // 新参数路径：employerType / credibilityLevel 都是算出来的，SQL 无法 WHERE，
+        // 只能取回全量在内存里算完再过滤再切页（当前 249 行，开销可忽略）。
+        // 筛选条件与 searchJobs 共用同一个 <sql> 片段，口径不会漂。
+        List<Job> all = jobMapper.selectAllMatching(
+                request.getKeyword(),
+                request.getCity(),
+                districtParam,
+                request.getExperience(),
+                request.getEducation(),
+                request.getIndustry(),
+                request.getCompanyScale(),
+                request.getSource()
+        );
+        decorate(all, buildContext());
+
+        String targetType = EmployerTypeConstants.fromLabel(employerTypeParam);
+        List<Job> filtered = new ArrayList<>();
+        for (Job job : all) {
+            if (employerTypeParam != null && !targetType.equals(job.getEmployerType())) {
+                continue;
+            }
+            if (credibilityParam != null && !credibilityParam.equalsIgnoreCase(job.getCredibilityLevel())) {
+                continue;
+            }
+            filtered.add(job);
+        }
+        return toListItemPage(manualPage(filtered, pageNo, size));
+    }
+
+    // ==================== T91：求职端列表瘦身 ====================
+
+    /**
+     * {@code IPage<Job>} → {@code IPage<JobListItemVO>}，保留分页元数据（total/size/current）。
+     *
+     * <p>转换必须放在 <b>decorate 之后</b>：计算字段（employerType / credibility /
+     * freshness）是 decorate 填在 Job 上的，先转再装饰 VO 里就永远是 null。
+     */
+    private IPage<JobListItemVO> toListItemPage(IPage<Job> page) {
+        Page<JobListItemVO> out = new Page<>(page.getCurrent(), page.getSize(), page.getTotal());
+        List<JobListItemVO> records = new ArrayList<>(page.getRecords().size());
+        for (Job job : page.getRecords()) {
+            records.add(toListItem(job));
+        }
+        out.setRecords(records);
+        return out;
+    }
+
+    /** 单条 Job → 列表 VO。rawText 在这一步被丢弃 —— 这是 T91 瘦身的核心。 */
+    private JobListItemVO toListItem(Job job) {
+        JobListItemVO vo = new JobListItemVO();
+        vo.setId(job.getId());
+        vo.setSource(job.getSource());
+        vo.setSourceUrl(job.getSourceUrl());
+        vo.setTitle(job.getTitle());
+        vo.setCompanyName(job.getCompanyName());
+        vo.setCity(job.getCity());
+        vo.setSalaryRange(job.getSalaryRange());
+        vo.setExperienceRequired(job.getExperienceRequired());
+        vo.setEducationRequired(job.getEducationRequired());
+        vo.setIndustry(job.getIndustry());
+        vo.setCompanyScale(job.getCompanyScale());
+        vo.setWelfare(job.getWelfare());
+        vo.setDescription(job.getDescription());
+        vo.setStatus(job.getStatus());
+        vo.setPublishedAt(job.getPublishedAt());
+        vo.setCreatedAt(job.getCreatedAt());
+        vo.setEmployerType(job.getEmployerType());
+        vo.setEmployerTypeLabel(job.getEmployerTypeLabel());
+        vo.setCredibilityLevel(job.getCredibilityLevel());
+        vo.setFreshnessDays(job.getFreshnessDays());
+        vo.setFreshnessLevel(job.getFreshnessLevel());
+        return vo;
+    }
+
+    /**
+     * 给一批岗位补上 T19 的两个计算字段（招聘方身份 + 可信度等级）。
+     *
+     * <p>描述每条岗位只解析一次，身份与可信度共用 —— 解析器是纯字符串操作，
+     * 重复解析等于把同一段文本切两遍。
+     */
+    private void decorate(List<Job> jobs, CredibilityContext context) {
+        if (jobs == null || jobs.isEmpty()) {
+            return;
+        }
+        // T29：本页涉及的公司名一次批量读核验缓存（1 条 SQL、0 次外部调用）。
+        // 必须放在循环外：放进循环就是「一页 20 条岗位 = 20 条 SQL」。
+        //
+        // 这一步是「列表页等级」与「详情页等级」一致的关键。核验信号如果只接进
+        // credibilityReport()，同一个岗位会出现列表 L1、点进去 L3 的矛盾 ——
+        // 而两条路共用 buildContext() 本来就是为了保证一致（见 getJobDetail 的注释）。
+        Map<String, CompanyVerification> verifications = loadVerificationMap(jobs);
+        for (Job job : jobs) {
+            JobDescriptionParser.ParsedDescription parsed =
+                    JobDescriptionParser.parse(job.getDescription());
+            EmployerTypeResult employerType = EmployerTypeClassifier.classify(
+                    job.getTitle(), job.getCompanyName(), job.getIndustry(),
+                    job.getDescription(), parsed);
+
+            // T92：身份标签仍然每条现算 —— 它是纯文本规则（不看别的岗位、不看核验），
+            // 成本低且完全确定，没必要落库。
+            job.setEmployerType(employerType.getType());
+            job.setEmployerTypeLabel(employerType.getLabel());
+
+            // 可信度：库里算好的就用，没算过/核验后过期才现算（现算完顺手写回）。
+            // 命中库值时 credibilityScore 不会被设置 —— 它只在现算路径产生，
+            // 而 Job 上的这个分数没有任何消费方（详情与报告各自现算，
+            // 见 getJobDetail / credibilityReport），所以这里留空是安全的。
+            credibilityPersistence.fillFromCacheOrCompute(
+                    job, context, verifications.get(job.getCompanyName()));
+        }
+        // 新鲜度放循环外单独走一遍：它不依赖上面算出的任何东西，
+        // 抽出来之后管理端列表也能复用（见 applyFreshness）。
+        applyFreshness(jobs);
+    }
+
+    /**
+     * T29：按一批岗位涉及的公司名批量读核验缓存。
+     *
+     * <p><b>只读缓存，不触发任何外部调用</b> —— 打开列表页/统计页不能消耗额度，
+     * 这是 T29 的铁律之一（见 {@code CompanyVerifyService#loadCachedBatch}）。
+     *
+     * <p>返回的 map 以岗位上的原始公司名为键，取不到时返回 {@code UNCHECKED}，
+     * 评估器对 UNCHECKED 不产生任何信号。
+     */
+    private Map<String, CompanyVerification> loadVerificationMap(List<Job> jobs) {
+        if (jobs == null || jobs.isEmpty()) {
+            return Map.of();
+        }
+        List<String> names = new ArrayList<>(jobs.size());
+        for (Job job : jobs) {
+            names.add(job.getCompanyName());
+        }
+        return companyVerifyService.loadCachedBatch(names);
+    }
+
+    /**
+     * T23/P0：只补新鲜度两个计算字段。
+     *
+     * <p>为什么要从 {@link #decorate} 里拆出来：管理端列表（{@code /api/job/admin/list}）
+     * 走的是另一条查询路径，它不需要身份与可信度，但需要新鲜度
+     * （"哪些行太久没刷"是管理端的核心诉求）。它比 decorate 轻得多 ——
+     * 不查 CredibilityContext 那 3 条 SQL，只做一次时间差计算。
+     *
+     * <p><b>T43：口径是采集时间 {@code createdAt}，不是 {@code updatedAt}。</b>
+     * 后者是"行最后被写入的时间"，S6 回填只改了两个字段就把 159 行刷成当天，
+     * 直接导致面板上 43 条陈旧数据消失（详见 FreshnessUtils 类注释）。
+     */
+    private void applyFreshness(List<Job> jobs) {
+        if (jobs == null || jobs.isEmpty()) {
+            return;
+        }
+        // now 取一次：同一批岗位用同一个"现在"，避免请求跨天时前后半批差一天。
+        LocalDateTime now = LocalDateTime.now();
+        for (Job job : jobs) {
+            Integer days = FreshnessUtils.daysSinceCollected(job.getCreatedAt(), now);
+            job.setFreshnessDays(days);
+            job.setFreshnessLevel(FreshnessUtils.levelOf(days));
+        }
+    }
+
+    /**
+     * 一次性取回可信度需要的跨表数据。
+     *
+     * <p>列表页与详情页都用它 —— 必须一致，否则会出现"列表显示 L3、点进去显示 L4"
+     * 这种最伤信任的不一致。全量查的代价（3 条 SQL）远小于不一致的代价。
+     */
+    /**
+     * 跨岗位数据上下文。
+     *
+     * <p>T92：实现搬到 {@link CredibilityPersistenceService#buildContext()}，
+     * 这里只做委托 —— 入库时算与列表时算必须用同一份构建逻辑，
+     * 两处各写一遍迟早漂移（表现为"新采进来的岗位和老岗位等级对不上"）。
+     */
+    private CredibilityContext buildContext() {
+        return credibilityPersistence.buildContext();
+    }
+
+    /** 手工切页：内存过滤后的结果没有分页插件可用，只能自己切。 */
+    private IPage<Job> manualPage(List<Job> all, int pageNo, int size) {
+        int total = all.size();
+        int from = Math.min((pageNo - 1) * size, total);
+        int to = Math.min(from + size, total);
+        Page<Job> page = new Page<>(pageNo, size);
+        page.setTotal(total);
+        page.setRecords(new ArrayList<>(all.subList(from, to)));
+        return page;
+    }
+
+    private static String blankToNull(String value) {
+        return (value == null || value.isBlank()) ? null : value.trim();
+    }
+
+    @Override
+    public JobDetailResponse getJobDetail(Long jobId, boolean adminPreview) {
+        Job job = jobMapper.selectById(jobId);
+        if (job == null) {
+            throw new RuntimeException(ResultCode.JOB_NOT_FOUND.getMessage());
+        }
+
+        // T78 §0-2（R4-1）：未上线（status≠1）的岗位只对管理员开放。
+        //
+        // 抛的是**与"岗位不存在"完全相同**的那个异常：前端与任何登录用户看到的都是
+        // 同一句「职位不存在」。这不是偷懒，而是刻意的 —— 一旦非管理员拿到"存在但未审"
+        // 的差别（无论靠返回码、文案还是耗时），job.id 自增可枚举就意味着
+        // **可以一条条探出所有待审投稿**。
+        //
+        // status 为 null 也一并挡掉：job.status 是 NOT NULL DEFAULT 1，
+        // 出现 null 只可能来自"DDL 变更 / 手工插入"这类异常数据，
+        // 那种数据同样不该走公开读路径。
+        if (!adminPreview && !Integer.valueOf(1).equals(job.getStatus())) {
+            log.warn("拒绝非管理员读取未上线岗位：jobId={}, status={}", jobId, job.getStatus());
+            throw new RuntimeException(ResultCode.JOB_NOT_FOUND.getMessage());
+        }
+
+        List<Long> skillIds = jobSkillMapper.selectSkillIdsByJobId(jobId);
+        List<String> skills = skillIds.isEmpty() 
+                ? Collections.emptyList() 
+                : skillTagMapper.selectTagNamesByIds(skillIds);
+
+        JobDetailResponse response = new JobDetailResponse();
+        response.setId(job.getId());
+        response.setSource(job.getSource());
+        response.setSourceUrl(job.getSourceUrl());
+        response.setTitle(job.getTitle());
+        response.setCompanyName(job.getCompanyName());
+        response.setCity(job.getCity());
+        response.setSalaryRange(job.getSalaryRange());
+        response.setExperienceRequired(job.getExperienceRequired());
+        response.setEducationRequired(job.getEducationRequired());
+        // 透传两个"列已建、数据待重采"的字段（现在恒为 null，理由见 Job 实体的注释）
+        response.setIndustry(job.getIndustry());
+        response.setCompanyScale(job.getCompanyScale());
+        response.setWelfare(job.getWelfare());
+        response.setDescription(job.getDescription());
+        response.setPublishedAt(job.getPublishedAt());
+        response.setSkills(skills);
+
+        // T19：招聘方身份 + 岗位可信度。
+        // 用与列表页相同的 buildContext()，保证"列表页看到的等级"与"点进去看到的"一致。
+        //
+        // T29：这里必须和 decorate() 一样带上核验结论，否则这条不变量就被打破了 ——
+        // 列表页（decorate）带上、详情页不带，同一个岗位会出现两个等级。
+        JobDescriptionParser.ParsedDescription parsed = JobDescriptionParser.parse(job.getDescription());
+        EmployerTypeResult employerType = EmployerTypeClassifier.classify(
+                job.getTitle(), job.getCompanyName(), job.getIndustry(), job.getDescription(), parsed);
+        CredibilityResult credibility = CredibilityEvaluator.evaluate(
+                job, employerType, parsed, buildContext(),
+                companyVerifyService.loadCached(job.getCompanyName()));
+
+        response.setEmployerType(employerType.getType());
+        response.setEmployerTypeLabel(employerType.getLabel());
+        response.setEmployerEvidence(employerType.getEvidenceList());
+        response.setRecruiterTitle(employerType.getRecruiterTitle());
+        response.setFinancingStage(employerType.getFinancingStage());
+        response.setCredibilityLevel(credibility.getLevel());
+        response.setCredibilityLabel(credibility.getLevelLabel());
+        response.setCredibilityScore(credibility.getScore());
+        response.setCredibilitySignals(credibility.getSignals());
+        response.setHardGateApplied(credibility.isHardGateApplied());
+        response.setHardGateReason(credibility.getHardGateReason());
+
+        // T23/P0：三个时间各归各位。
+        // publishedAt 已在上面 set 过 —— 那是"平台发布于"，与下面的采集时间不是一回事。
+        // T43：freshnessDays/Level 走采集时间 createdAt（updatedAt 会被非数据写入污染，
+        // 它仍然照常透传出去给页面显示，但不再参与"多旧"的计算）。
+        response.setCreatedAt(job.getCreatedAt());
+        response.setUpdatedAt(job.getUpdatedAt());
+        Integer days = FreshnessUtils.daysSinceCollected(job.getCreatedAt(), LocalDateTime.now());
+        response.setFreshnessDays(days);
+        response.setFreshnessLevel(FreshnessUtils.levelOf(days));
+        response.setFreshnessLabel(FreshnessUtils.labelOf(FreshnessUtils.levelOf(days)));
+
+        return response;
+    }
+
+    @Override
+    public FilterOptionsResponse filterOptions() {
+        // T92：筛选项是字典类数据（行业/城市/经验/学历/规模），只在岗位入库后才可能变，
+        // 而每次进入列表页都要拉一遍（实测 145ms）。缓存 30min，入库时失效。
+        FilterOptionsResponse cached =
+                jobCache.get(JobCacheService.K_FILTER_OPTIONS, FilterOptionsResponse.class);
+        if (cached != null) {
+            return cached;
+        }
+
+        FilterOptionsResponse options = new FilterOptionsResponse();
+        // 标签顺序（前端 JobList.vue 一致）：行业 → 城市 → 经验 → 学历 → 公司规模
+        options.setIndustry(jobMapper.selectIndustries());
+
+        // T72 §3：城市改成**两级**。
+        // 一级 = 纯城市（按岗位数倒序，岗位多的城市排前面，口径同行业那一组）；
+        // 二级 = 选中某个城市后才在前端展开的下级地区（districtsByCity）。
+        // 切分用白名单 CityCatalog，不再用字符个数正则猜边界（老正则实测切坏过
+        // 「郑州管城回族区→郑州管」「驻马店驿城区→驻马」「黔东南丹寨县→黔东」）。
+        fillCityOptions(options);
+
+        options.setExperience(distinctColumnValues("experience_required"));
+        options.setEducation(distinctColumnValues("education_required"));
+        // industry 与 companyScale 这两项目前**必然返回空数组**：
+        // job 表这两列是后加的，存量 159 行都是加列之前采的，值为 NULL。
+        // 落库链路已通（JobIngestServiceImpl#convertToJob 两行 setIndustry/setCompanyScale），
+        // 新采集进来的岗位会带值，滴灌采集跑几轮之后这两项自动就有内容了。
+        // 前端对空数组整行不渲染，所以在那之前页面上不会多出空标签栏。
+        options.setCompanyScale(jobMapper.selectCompanyScales());
+        // T19 的两组是**固定枚举**，不是 DISTINCT 出来的：身份与等级都是算出来的，
+        // 库里没有这两列，只能按分类器的输出域给全集。
+        options.setEmployerType(EmployerTypeConstants.FILTER_LABELS);
+        options.setCredibilityLevel(CredibilityConstants.FILTER_LEVELS);
+        // 刻意**不**返回 salary_range：它有 35 个原值（10-11K、10-12K、10-13K·13薪…），
+        // 是采集端抓下来的原始字符串，没做区间归并，摆给用户纯粹是噪声。
+        // 库里的这列数据没删，将来把薪资归并成「10-15K / 15-20K / 20K 以上」这种
+        // 档位之后，再加回筛选维度才是有意义的。
+        //
+        // T23/P3：source **重新加回**筛选维度。T17 时因为它只有 boss 一个值被去掉，
+        // 现在智联接入后它有了实际选择意义。注意：在真实采到智联数据之前，
+        // 这个数组仍然只有 ["boss"] 一项 —— 前端对单值数组照常渲染，
+        // 不做"只有一个值就隐藏"的特殊处理，否则等智联数据进来会突然多一行。
+        options.setSource(distinctColumnValues("source"));
+        jobCache.set(JobCacheService.K_FILTER_OPTIONS, options, JobCacheService.TTL_FILTER_OPTIONS);
+        return options;
+    }
+
+    /**
+     * T72 §3：把「城市原值 + 岗位数」聚合两级筛选项。
+     *
+     * <p>输入是 {@code job.city} 的原值与其岗位数（{@code selectCityValueCounts}），
+     * 输出是：
+     * <ul>
+     *   <li>{@code city} —— 一级纯城市，按**岗位数倒序**（岗位多的排前面，口径同行业那一组）；
+     *   <li>{@code districtsByCity} —— 二级下级地区，同样按岗位数倒序。
+     * </ul>
+     *
+     * <p>城市归属判定<b>不在本方法里</b>，交给 {@code CityCatalog.split}（白名单）。
+     * 本方法只做聚合与排序 —— 把"什么算城市"和"怎么排序"分开，
+     * 将来换排序策略不用碰城市判定逻辑。
+     *
+     * <h3>二级项存的是 {@code job.city} 的<b>原值</b>，不是切出来的"片段"</h3>
+     *
+     * <p>例：{@code districtsByCity} 里 {@code "东莞"} 对应的是
+     * {@code ["东莞南城街道","东莞大朗镇",…]}、{@code "长沙"} 对应 {@code ["长沙岳麓区","长沙县",…]}。
+     *
+     * <p>为什么是原值：二级的筛选条件就是"用这一个原值做前缀匹配"
+     * （{@code city LIKE '东莞南城街道%'}），直接把原值给前端，前端原样回传即可，
+     * 中间不做任何拼接。曾经试过"拼 city + 片段"，在 {@code 长沙县} 上直接翻车
+     * （拼成 {@code 长沙长沙县}，一条都查不到）—— 少一个中间量就少一处可能不一致的地方。
+     * 前端要把 {@code 东莞南城街道} 显示成 {@code 南城街道} 是**展示**的事，在那里去前缀即可。
+     *
+     * <p>未命中白名单的原值：仍然按"整串当城市"进一级列表（{@code CityCatalog} 的兜底），
+     * 并在这里打一条 warn 提醒补表。<b>绝不丢弃</b>——丢一条就等于那部分岗位从筛选体系里消失。
+     */
+    private void fillCityOptions(FilterOptionsResponse options) {
+        List<Map<String, Object>> rows = jobMapper.selectCityValueCounts();
+
+        // LinkedHashMap 只为让"同岗位数"时的相对顺序稳定可复现（再按名称排一次兜底）
+        Map<String, Integer> cityJobCount = new LinkedHashMap<>();
+        Map<String, Map<String, Integer>> districtJobCount = new LinkedHashMap<>();
+        List<String> unmapped = new ArrayList<>();
+
+        for (Map<String, Object> row : rows) {
+            if (row == null) {
+                continue;
+            }
+            String raw = asString(row.get("city"));
+            if (raw == null) {
+                continue;
+            }
+            int count = asInt(row.get("cnt"));
+
+            CityCatalog.Split split = CityCatalog.split(raw);
+            if (split == null) {
+                continue;
+            }
+            if (!split.matched()) {
+                unmapped.add(raw);
+            }
+            cityJobCount.merge(split.city(), count, Integer::sum);
+
+            // 二级项 = 原值本身，但**只有细到了下级地区的才收**
+            // （raw 就等于城市名时说明这条岗位只到城市粒度，例：库里就存着"东莞"，
+            //   它不该在"东莞"的一级下面再列一个"东莞"当二级）。
+            if (!raw.equals(split.city())) {
+                // T73 §B：同一个地区的两种写法合到一个键上 —— 键取**规范名**
+                // （广州番禺 / 广州番禺区 都记到「广州番禺区」名下，岗位数相加）。
+                // 未登记的地区 canonicalDistrict 原样返回，等于什么都不做。
+                // 与查询侧 CityCatalog.districtPrefix 是一对：这里决定"列表里出现几个标签"，
+                // 那里决定"点下去能筛到哪几种原值"。两边必须同时有，缺一个就是本单要修的两种病。
+                String canonical = CityCatalog.canonicalDistrict(raw);
+                districtJobCount
+                        .computeIfAbsent(split.city(), key -> new LinkedHashMap<>())
+                        .merge(canonical, count, Integer::sum);
+            }
+        }
+
+        List<String> cities = new ArrayList<>(cityJobCount.keySet());
+        // 岗位数倒序，同数按名称升序（保证两次请求顺序一致，便于比对与复现）
+        cities.sort(Comparator
+                .comparingInt((String c) -> cityJobCount.get(c)).reversed()
+                .thenComparing(Comparator.naturalOrder()));
+        options.setCity(cities);
+
+        Map<String, List<String>> districts = new LinkedHashMap<>();
+        for (String city : cities) {
+            Map<String, Integer> counts = districtJobCount.get(city);
+            if (counts == null || counts.isEmpty()) {
+                // 该城市在库里只有裸城市名（如只有"东莞"没有"东莞XX镇"）⇒ 不放空列表，
+                // 前端据此不渲染二级行，而不是渲染一行空气泡
+                continue;
+            }
+            List<String> list = new ArrayList<>(counts.keySet());
+            list.sort(Comparator
+                    .comparingInt((String d) -> counts.get(d)).reversed()
+                    .thenComparing(Comparator.naturalOrder()));
+            districts.put(city, list);
+        }
+        options.setDistrictsByCity(districts);
+
+        if (!unmapped.isEmpty()) {
+            log.warn("CityCatalog 白名单未命中 {} 个 city 原值，已按「整串当城市」兜底展示"
+                    + "（岗位不会丢，但粒度没归并）：{} —— 建议补进 CityCatalog.CITIES",
+                    unmapped.size(), unmapped);
+        }
+    }
+
+    private static String asString(Object value) {
+        if (value == null) {
+            return null;
+        }
+        String text = String.valueOf(value).trim();
+        return text.isEmpty() ? null : text;
+    }
+
+    private static int asInt(Object value) {
+        if (value instanceof Number number) {
+            return number.intValue();
+        }
+        if (value == null) {
+            return 0;
+        }
+        try {
+            return Integer.parseInt(String.valueOf(value).trim());
+        } catch (NumberFormatException ignored) {
+            return 0;
+        }
+    }
+
+    /**
+     * 取某列在「在招岗位」里的全部去重值，按字典序返回。
+     *
+     * <p>列名由本类内部以字面量传入，不接受任何外部输入，因此拼进 SELECT
+     * 不存在注入风险——MyBatis-Plus 的 {@code select(String...)} 本身也不支持
+     * 把列名参数化成占位符。
+     *
+     * <p>返回纯字符串数组而不是 {label, value} 对象：JobList.vue 是
+     * {@code v-for="loc in filterOptions.city"} 后直接把元素当标签文字渲染的。
+     */
+    private List<String> distinctColumnValues(String column) {
+        List<Object> values = jobMapper.selectObjs(new QueryWrapper<Job>()
+                .select("DISTINCT " + column)
+                .eq("status", 1)
+                .isNotNull(column)
+                .ne(column, "")
+                .orderByAsc(column));
+
+        return values.stream()
+                .filter(Objects::nonNull)
+                .map(String::valueOf)
+                .filter(value -> !value.isBlank())
+                .toList();
+    }
+
+    @Override
+    public IPage<Job> adminList(JobQueryRequest request) {
+        Page<Job> page = new Page<>(
+                request.getPage() != null ? request.getPage() : 1,
+                request.getSize() != null ? request.getSize() : 10
+        );
+
+        LambdaQueryWrapper<Job> wrapper = new LambdaQueryWrapper<>();
+
+        String keyword = request.getKeyword();
+        if (keyword != null && !keyword.isBlank()) {
+            // 必须用 and(...) 把 OR 条件包成一组！
+            // 直接 .like(title).or().like(company) 会和后面的 status 条件平级，
+            // 拼出 "AND (status=1 AND title LIKE ? OR company LIKE ?)"，
+            // 运算优先级导致 status 筛选**完全失效**——公司名命中的已下线职位也会被查出来。
+            wrapper.and(w -> w.like(Job::getTitle, keyword)
+                    .or().like(Job::getCompanyName, keyword));
+        }
+        if (request.getStatus() != null) {
+            wrapper.eq(Job::getStatus, request.getStatus());
+        }
+        // T78 ④-3（R4-4）：补上 source 筛选。
+        //
+        // 为什么必须补：JobQueryRequest.source 这个字段自称"精确匹配 job.source"（T23/P3 加的），
+        // 求职端 searchJobs 走 JobMapper.xml 的 <if test="source != null">，是生效的；
+        // 而 adminList 是手拼 LambdaQueryWrapper，**从来没有读它** ——
+        // 于是管理端传 source=user_submit 会静默返回全部岗位，"只看待审投稿"这个动作
+        // 根本不成立（这正是 R4-4 记录的那条）。
+        //
+        // 口径与 compare 字段保持一致：精确相等、不传时不拼任何条件（既有行为逐字不变）。
+        if (request.getSource() != null && !request.getSource().isBlank()) {
+            wrapper.eq(Job::getSource, request.getSource().trim());
+        }
+        wrapper.orderByDesc(Job::getCreatedAt).orderByDesc(Job::getId);
+
+        IPage<Job> result = jobMapper.selectPage(page, wrapper);
+        // T23/P0：管理端也要能看出"哪些行太久没刷"。只补新鲜度，不跑身份与可信度 ——
+        // 管理端列表不需要那两个，跑它们意味着每次翻页多打 3 条 SQL。
+        applyFreshness(result.getRecords());
+        return result;
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void deleteJob(Long jobId) {
+        Job job = jobMapper.selectById(jobId);
+        if (job == null) {
+            throw new RuntimeException(ResultCode.JOB_NOT_FOUND.getMessage());
+        }
+
+        // job_skill 上没有外键约束，必须在应用层保证不留下孤儿关联行，
+        // 否则同一职位重新采集后，旧的 skill 关联会和新的叠在一起。
+        jobSkillMapper.delete(new LambdaQueryWrapper<JobSkill>()
+                .eq(JobSkill::getJobId, jobId));
+        jobMapper.deleteById(jobId);
+
+        log.info("岗位已删除：jobId={}, title={}", jobId, job.getTitle());
+    }
+
+    @Override
+    public void updateStatus(Long jobId, Integer status) {
+        if (status == null || (status != 0 && status != 1)) {
+            throw new IllegalArgumentException("职位状态只能是 0（下线）或 1（上线）");
+        }
+        Job job = jobMapper.selectById(jobId);
+        if (job == null) {
+            throw new RuntimeException(ResultCode.JOB_NOT_FOUND.getMessage());
+        }
+
+        Job update = new Job();
+        update.setId(jobId);
+        update.setStatus(status);
+        update.setUpdatedAt(LocalDateTime.now());
+        jobMapper.updateById(update);
+
+        // T92：上下线改变了"在招岗位池"，推荐结果必须跟着变。
+        // 删筛选项/统计缓存 + bump 池版本号（match-service 的推荐缓存靠它失效）。
+        // 放在 notify 之前：先保证数据口径是对的，再谈通知。
+        jobCache.evictOnJobChange();
+        jobCache.bumpPoolVersion();
+
+        // T78 ④-5：状态改完之后才通知投稿人（顺序不能反 —— 先通知"已通过"、
+        // 结果状态没改成功，就是一条撒谎的通知）。
+        notifySubmitter(job, status);
+    }
+
+    /**
+     * 投稿审核结果通知（T78 ④-5）。
+     *
+     * <p><b>只对用户投稿生效</b>（{@code source=user_submit}）：采集入库的岗位没有投稿人，
+     * 而且管理员的日常"下架"动作不该给谁发通知。
+     *
+     * <p><b>收件人怎么来</b>：{@code job} 表没有投稿人列（工单 §D 禁止改表），
+     * 投稿时写的那条 {@code JOB_SUBMIT_RECEIVED} 通知（{@code user_id}=投稿人、
+     * {@code biz_id}=jobId）是唯一关联存储，这里按 (type,biz_type,biz_id) 反查回来。
+     *
+     * <p><b>失败为什么只记日志、不回滚状态</b>（与投稿那边的强事务刻意不同）：
+     * 上下线是运维动作 —— "把一条不该公开的岗位下线"这件事<b>不能被通知表的问题挡住</b>。
+     * 投稿那边则相反：通知行就是"谁投的"这条事实本身，丢掉它这条投稿永远等不到结果，
+     * 所以那边是 {@code @Transactional} 一荣俱荣、一损俱损。
+     * 这个不对称是有意的，报告里单独写了。
+     *
+     * <p>幂等：同一状态重复点，{@code uk_notify_idem} 唯一键挡掉（影响 0 行）；
+     * 但"通过 → 驳回"会留下两条不同类型的通知 —— 那两次动作确实都发生过，
+     * 不该被去重抹掉。
+     */
+    private void notifySubmitter(Job job, Integer status) {
+        if (!JobSubmitServiceImpl.SOURCE_USER_SUBMIT.equals(job.getSource())) {
+            return;
+        }
+        Long submitterId;
+        try {
+            submitterId = notificationMapper.selectUserId(
+                    NotificationType.JOB_SUBMIT_RECEIVED.getCode(),
+                    NotificationType.JOB_SUBMIT_RECEIVED.getBizType(),
+                    job.getId());
+        } catch (Exception e) {
+            log.error("审核通知失败：反查投稿人异常 jobId={}", job.getId(), e);
+            return;
+        }
+        if (submitterId == null) {
+            // 查不到不等于要编一个：可能是投稿时的通知行被清掉了，或这条 source 是手工改的。
+            log.warn("审核通知跳过：jobId={} 的投稿人反查不到（无 JOB_SUBMIT_RECEIVED 行）", job.getId());
+            return;
+        }
+
+        NotificationType type = Integer.valueOf(1).equals(status)
+                ? NotificationType.JOB_SUBMIT_APPROVED
+                : NotificationType.JOB_SUBMIT_REJECTED;
+        String title = truncateNotify("投稿" + (Integer.valueOf(1).equals(status) ? "已通过" : "未通过")
+                + "：" + job.getTitle(), 120);
+        String content = truncateNotify(Integer.valueOf(1).equals(status)
+                ? "你投稿的《" + job.getTitle() + "》（" + job.getCompanyName() + " · " + job.getCity()
+                  + "）已通过审核并上线，其他求职者现在能在职位列表里看到它。"
+                : "你投稿的《" + job.getTitle() + "》（" + job.getCompanyName() + " · " + job.getCity()
+                  + "）未通过审核，不会出现在公开职位列表里。"
+                  + "如果是信息不全或出处存疑，可以补充后重新投稿；也可以走「问题反馈」告诉我们原因。", 500);
+        try {
+            int created = notificationMapper.insertIfAbsent(
+                    submitterId, type.getCode(), title, content, type.getBizType(), job.getId());
+            log.info("投稿审核通知：jobId={}, submitterId={}, status={}, created={}",
+                    job.getId(), submitterId, status, created);
+        } catch (Exception e) {
+            log.error("审核通知写入失败（状态已生效，通知丢失）：jobId={}, submitterId={}",
+                    job.getId(), submitterId, e);
+        }
+    }
+
+    /** 通知文案按列宽截断（title 120 / content 500，见 e3_notification.sql）。 */
+    private static String truncateNotify(String text, int max) {
+        if (text == null || text.length() <= max) {
+            return text;
+        }
+        return text.substring(0, max - 1) + "…";
+    }
+
+    @Override
+    public List<Map<String, Object>> typeDistribution() {
+        return jobMapper.countByType();
+    }
+
+    @Override
+    public Map<String, Object> crawlSummary() {
+        return jobMapper.crawlSummary();
+    }
+
+    @Override
+    public List<Map<String, Object>> crawlStats(int days) {
+        // days 由前端传入，兜个底防止算出个离谱的区间
+        return jobMapper.countByDate(Math.max(1, Math.min(days, 365)));
+    }
+
+    // ==================== T19：招聘方身份与岗位可信度 ====================
+
+    @Override
+    public EmployerStatsResponse employerStats() {
+        List<Job> all = activeJobsWithComputedFields();
+
+        EmployerStatsResponse response = new EmployerStatsResponse();
+        response.setTotalJobs(all.size());
+
+        long industryFilled = all.stream()
+                .filter(job -> job.getIndustry() != null && !job.getIndustry().isBlank())
+                .count();
+        response.setIndustryFilled((int) industryFilled);
+        response.setIndustryCoverageRate(all.isEmpty() ? 0.0 : (double) industryFilled / all.size());
+
+        // 四类 + UNKNOWN 全部列出，包括计数为 0 的 —— 计数 0 本身也是信息
+        // （比如"库里一条外包岗都没有"意味着我们的识别规则可能有问题，值得去看）。
+        Map<String, Long> counts = new LinkedHashMap<>();
+        for (String type : List.of(EmployerTypeConstants.DIRECT, EmployerTypeConstants.HEADHUNTER,
+                EmployerTypeConstants.STAFFING, EmployerTypeConstants.OUTSOURCING,
+                EmployerTypeConstants.UNKNOWN)) {
+            counts.put(type, 0L);
+        }
+        for (Job job : all) {
+            String type = job.getEmployerType() == null ? EmployerTypeConstants.UNKNOWN : job.getEmployerType();
+            counts.merge(type, 1L, Long::sum);
+        }
+
+        List<Map<String, Object>> typeCounts = new ArrayList<>();
+        counts.forEach((type, count) -> typeCounts.add(Map.of(
+                "type", type,
+                "label", EmployerTypeConstants.labelOf(type),
+                "count", count
+        )));
+        response.setEmployerTypeCounts(typeCounts);
+        response.setNote("身份由 job.title / company_name / industry / description 按固定规则推导，"
+                + "全部可离线复现；industry 为空是采集覆盖不足（T17 有意不回填、不编造），"
+                + "覆盖率随滴灌采集自然上升。");
+        return response;
+    }
+
+    @Override
+    public CredibilityReportResponse credibilityReport(Long jobId) {
+        Job job = jobMapper.selectById(jobId);
+        if (job == null) {
+            throw new RuntimeException(ResultCode.JOB_NOT_FOUND.getMessage());
+        }
+
+        JobDescriptionParser.ParsedDescription parsed = JobDescriptionParser.parse(job.getDescription());
+        EmployerTypeResult employerType = EmployerTypeClassifier.classify(
+                job.getTitle(), job.getCompanyName(), job.getIndustry(), job.getDescription(), parsed);
+
+        // T29：带上已缓存的工商核验结论。
+        // 关键：loadCached 只读缓存、不调 CLI —— 打开一次详情页不能烧掉额度。
+        // 没核验过时它返回 UNCHECKED，评估器据此不产生任何新信号，
+        // 因此这条岗位的等级与 T23 完全一致。
+        CompanyVerification verification = companyVerifyService.loadCached(job.getCompanyName());
+        CredibilityResult credibility =
+                CredibilityEvaluator.evaluate(job, employerType, parsed, buildContext(), verification);
+
+        CredibilityReportResponse response = new CredibilityReportResponse();
+        response.setJobId(job.getId());
+        response.setTitle(job.getTitle());
+        response.setCompanyName(job.getCompanyName());
+        response.setEmployerType(employerType.getType());
+        response.setEmployerTypeLabel(employerType.getLabel());
+        response.setCredibilityLevel(credibility.getLevel());
+        response.setCredibilityLabel(credibility.getLevelLabel());
+        response.setCredibilityScore(credibility.getScore());
+        response.setSignals(credibility.getSignals());
+        response.setCompanyVerification(verification);
+        // T29 更新了这句免责说明：原文写的是"平台未接入工商核验"，现在这句话不成立了。
+        // 留着它会让接口返回自相矛盾 —— 一边给核验结论，一边说没接核验。
+        response.setDisclaimer("本结果是按固定规则对**已采集文本**做的可信度分级，"
+                + "不是对岗位真假的判决。工商主体核验（如已执行）来自第三方工商数据，"
+                + "只反映**企业主体的登记信息**，同样不构成对具体岗位真伪的判断。");
+        return response;
+    }
+
+    @Override
+    public CredibilityStatsResponse credibilityStats() {
+        // T92：任务1 已经把 1142ms 压到"一次全表扫描"，这一层缓存是第二道保险 ——
+        // 统计页同时被多个人打开时不必每次都扫全表。TTL 5min，入库时失效。
+        CredibilityStatsResponse cached =
+                jobCache.get(JobCacheService.K_CREDIBILITY_STATS, CredibilityStatsResponse.class);
+        if (cached != null) {
+            return cached;
+        }
+
+        // T92：走带 signals 列的那条查询（见 activeJobsForCredibilityStats 的说明）
+        List<Job> all = activeJobsForCredibilityStats();
+
+        CredibilityStatsResponse response = new CredibilityStatsResponse();
+        response.setTotalJobs(all.size());
+
+        Map<String, Long> levelCounts = new LinkedHashMap<>();
+        for (String level : CredibilityConstants.FILTER_LEVELS) {
+            levelCounts.put(level, 0L);
+        }
+        for (Job job : all) {
+            String level = job.getCredibilityLevel() == null
+                    ? CredibilityConstants.L5 : job.getCredibilityLevel();
+            levelCounts.merge(level, 1L, Long::sum);
+        }
+
+        List<Map<String, Object>> levels = new ArrayList<>();
+        levelCounts.forEach((level, count) -> levels.add(Map.of(
+                "level", level,
+                "label", levelLabel(level),
+                "count", count
+        )));
+        response.setLevelCounts(levels);
+
+        // T92：信号命中数读库里已经算好的清单，不再逐条重跑评估器。
+        //
+        // 这是本次提速的主体：原来这里对 892 条各跑一次 parse + classify + evaluate，
+        // 实测整接口 1142ms（同样分布用 SQL 只要 219ms）。
+        // decorate 已经把每条的 signals 反序列化进 job，这里只是数一遍。
+        // ⚠️ 没回填（signals 为 NULL）的岗位，decorate 里已经走了实时计算分支，
+        //    所以统计不会因为它们而少算 —— 只是那部分仍然慢，回填完才全快。
+        Map<String, Long> signalCounts = new LinkedHashMap<>();
+        Map<String, String> signalLabels = new LinkedHashMap<>();
+        Map<String, String> signalRisks = new LinkedHashMap<>();
+        for (Job job : all) {
+            List<CredibilitySignal> signals = job.getCredibilitySignals();
+            if (signals == null) {
+                continue;
+            }
+            for (CredibilitySignal signal : signals) {
+                signalCounts.merge(signal.getCode(), 1L, Long::sum);
+                signalLabels.putIfAbsent(signal.getCode(), signal.getCodeLabel());
+                signalRisks.putIfAbsent(signal.getCode(), signal.getRiskLevel());
+            }
+        }
+
+        List<Map<String, Object>> signals = new ArrayList<>();
+        // 按命中数倒序：哪类问题最多排最前，这才是这个统计该回答的问题
+        signalCounts.entrySet().stream()
+                .sorted((a, b) -> Long.compare(b.getValue(), a.getValue()))
+                .forEach(entry -> signals.add(Map.of(
+                        "code", entry.getKey(),
+                        "codeLabel", signalLabels.getOrDefault(entry.getKey(), entry.getKey()),
+                        "riskLevel", signalRisks.getOrDefault(entry.getKey(), ""),
+                        "count", entry.getValue()
+                )));
+        response.setSignalCounts(signals);
+        response.setNote("等级由 100 分起扣的规则累加得出，同一岗位任意时刻评估结果一致。"
+                + "L4/L5 表示可复核的负面信号较多，不代表该岗位是虚假招聘。");
+        jobCache.set(JobCacheService.K_CREDIBILITY_STATS, response, JobCacheService.TTL_CREDIBILITY_STATS);
+        return response;
+    }
+
+    /**
+     * T92：一次性回填存量岗位的可信度结论。
+     *
+     * <p>选"端点"不选"启动时检测 NULL 自动跑"的理由写在 Controller 的注释里，
+     * 核心是：不把"服务能不能起来"和"这批数据算没算完"绑在一起。
+     */
+    @Override
+    public int backfillCredibility(int limit) {
+        return credibilityPersistence.backfill(limit);
+    }
+
+    @Override
+    public long pendingCredibilityBackfill() {
+        return credibilityPersistence.pendingBackfillCount();
+    }
+
+    // ==================== T29：工商主体核验（用户主动触发） ====================
+
+    /**
+     * 核验某个岗位所属公司的工商主体。<b>这是会消耗额度的动作</b>，
+     * 只在用户点了"用天眼AI核验"时才该被调用。
+     *
+     * <p>拿的是 {@code job.company_name}，也就是库里的名字（可能是简称）——
+     * 锚定成工商全名是核验器内部的事，调用方不需要先知道全名。
+     */
+    @Override
+    public CompanyVerification verifyCompany(Long jobId, boolean force) {
+        Job job = jobMapper.selectById(jobId);
+        if (job == null) {
+            throw new RuntimeException(ResultCode.JOB_NOT_FOUND.getMessage());
+        }
+        return companyVerifyService.verify(job.getCompanyName(), force);
+    }
+
+    /** 批量核验（≤10 家，超限 400）。 */
+    @Override
+    public CompanyVerifyBatchResponse verifyCompanies(CompanyVerifyRequest request) {
+        CompanyVerifyRequest body = request != null ? request : new CompanyVerifyRequest();
+        return companyVerifyService.verifyBatch(body.getNames(), body.isForce());
+    }
+
+    /** 额度说明文案。 */
+    @Override
+    public CompanyVerifyQuotaResponse verifyQuotaNote() {
+        return companyVerifyService.quotaNote();
+    }
+
+    @Override
+    public List<Map<String, Object>> refreshCandidates(String reason, int limit) {
+        String normalized = normalizeReason(reason);
+        int max = limit <= 0 ? RefreshConstants.DEFAULT_BATCH : Math.min(limit, RefreshConstants.MAX_BATCH);
+
+        List<Job> all = jobMapper.selectAllMatching(null, null, null, null, null, null, null, null);
+        LocalDateTime now = LocalDateTime.now();
+
+        List<Map<String, Object>> result = new ArrayList<>();
+        for (Job job : all) {
+            List<String> missing = missingFieldsOf(job, now, normalized);
+            if (missing.isEmpty()) {
+                continue;
+            }
+            RefreshKeywordExtractor.Keyword keyword = RefreshKeywordExtractor.extract(job.getTitle());
+            // T43：采集时间口径（同名 key 也从 daysSinceUpdate 改成 daysSinceCollect，名字要说实话）
+            Integer days = FreshnessUtils.daysSinceCollected(job.getCreatedAt(), now);
+
+            // 用 LinkedHashMap 保序：字段顺序稳定，前端与报告里不会出现字段乱跳。
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("jobId", job.getId());
+            row.put("title", job.getTitle());
+            row.put("companyName", job.getCompanyName());
+            row.put("city", job.getCity());
+            row.put("keyword", keyword.getValue());
+            row.put("keywordSource", keyword.getSource());
+            row.put("keywordNote", keyword.getNote());
+            row.put("missingFields", missing);
+            row.put("daysSinceCollect", days);
+            result.add(row);
+
+            if (result.size() >= max) {
+                break;
+            }
+        }
+        return result;
+    }
+
+    @Override
+    public List<Map<String, Object>> buildRefreshPlan(String reason, List<Long> jobIds, Integer limit) {
+        String normalized = normalizeReason(reason);
+
+        List<Job> targets;
+        if (jobIds != null && !jobIds.isEmpty()) {
+            // 指定了 jobIds：数量卡上限，且按传入顺序取，保证幂等（同样的输入给同样的输出）。
+            if (jobIds.size() > RefreshConstants.MAX_BATCH) {
+                throw new IllegalArgumentException(
+                        "单次刷新最多 " + RefreshConstants.MAX_BATCH + " 条，本次传了 " + jobIds.size() + " 条");
+            }
+            targets = new ArrayList<>();
+            for (Long id : jobIds) {
+                Job job = jobMapper.selectById(id);
+                if (job != null) {
+                    targets.add(job);
+                }
+            }
+        } else {
+            int max = (limit == null || limit <= 0)
+                    ? RefreshConstants.DEFAULT_BATCH
+                    : limit;
+            if (max > RefreshConstants.MAX_BATCH) {
+                throw new IllegalArgumentException(
+                        "单次刷新最多 " + RefreshConstants.MAX_BATCH + " 条，limit 传了 " + max);
+            }
+            // 复用候选列表的口径，保证"看到的候选"与"生成的计划"是同一批岗位。
+            List<Map<String, Object>> candidates = refreshCandidates(normalized, max);
+            targets = new ArrayList<>();
+            for (Map<String, Object> candidate : candidates) {
+                Job job = jobMapper.selectById(((Number) candidate.get("jobId")).longValue());
+                if (job != null) {
+                    targets.add(job);
+                }
+            }
+        }
+
+        List<Map<String, Object>> plan = new ArrayList<>();
+        for (Job job : targets) {
+            RefreshKeywordExtractor.Keyword keyword = RefreshKeywordExtractor.extract(job.getTitle());
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("jobId", job.getId());
+            row.put("keyword", keyword.getValue());
+            row.put("keywordSource", keyword.getSource());
+            row.put("city", job.getCity());
+            row.put("action", RefreshConstants.ACTION_REFRESH);
+            plan.add(row);
+        }
+        return plan;
+    }
+
+    @Override
+    public Map<String, Object> statusSyncInfo(Long jobId) {
+        Job job = jobMapper.selectById(jobId);
+        if (job == null) {
+            throw new RuntimeException(ResultCode.JOB_NOT_FOUND.getMessage());
+        }
+        RefreshKeywordExtractor.Keyword keyword = RefreshKeywordExtractor.extract(job.getTitle());
+
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("jobId", job.getId());
+        payload.put("currentStatus", job.getStatus());
+        payload.put("sourceUrl", job.getSourceUrl());
+        payload.put("keyword", keyword.getValue());
+        payload.put("keywordSource", keyword.getSource());
+        payload.put("syncPerformed", false);
+        payload.put("reason", "真实同步需要去平台重新抓取该 URL，本轮禁止发起真实采集（风控刚解封）。"
+                + "拿到上面的 sourceUrl + keyword 后，走 drip-collect.ps1 链路人工执行。");
+        return payload;
+    }
+
+    /** reason 归一化：不认识的 reason 直接报错，而不是默默退化成"全量"。 */
+    private static String normalizeReason(String reason) {
+        if (reason == null || reason.isBlank()) {
+            throw new IllegalArgumentException("reason 必填，可选值：" + String.join(" / ", RefreshConstants.REASONS));
+        }
+        String trimmed = reason.trim();
+        if (!RefreshConstants.REASONS.contains(trimmed)) {
+            throw new IllegalArgumentException(
+                    "不支持的 reason：" + trimmed + "，可选值：" + String.join(" / ", RefreshConstants.REASONS));
+        }
+        return trimmed;
+    }
+
+    /**
+     * 这条岗位在给定 reason 下"缺什么"。返回空表示不缺 → 不是刷新候选。
+     */
+    private static List<String> missingFieldsOf(Job job, LocalDateTime now, String reason) {
+        List<String> missing = new ArrayList<>();
+        switch (reason) {
+            case RefreshConstants.REASON_MISSING_INDUSTRY -> {
+                if (isBlank(job.getIndustry())) {
+                    missing.add("industry");
+                }
+            }
+            case RefreshConstants.REASON_MISSING_SCALE -> {
+                if (isBlank(job.getCompanyScale())) {
+                    missing.add("company_scale");
+                }
+            }
+            case RefreshConstants.REASON_STALE -> {
+                // T43：与新鲜度同口径 —— 看采集时间，不看 updated_at。
+                Integer days = FreshnessUtils.daysSinceCollected(job.getCreatedAt(), now);
+                if (FreshnessUtils.needsRefresh(days)) {
+                    missing.add("created_at(days=" + days + ")");
+                }
+            }
+            default -> {
+            }
+        }
+        return missing;
+    }
+
+    private static boolean isBlank(String value) {
+        return value == null || value.isBlank();
+    }
+
+    @Override
+    public FreshnessStatsResponse freshnessStats() {
+        List<Job> all = jobMapper.selectAllMatching(null, null, null, null, null, null, null, null);
+        LocalDateTime now = LocalDateTime.now();
+
+        FreshnessStatsResponse response = new FreshnessStatsResponse();
+        response.setTotal(all.size());
+
+        int fresh = 0;
+        int aging = 0;
+        int stale = 0;
+        int veryStale = 0;
+        int unknown = 0;
+
+        // 按来源分组：T23/P3 引入智联后这里会多出一行。
+        // 用 LinkedHashMap + 保序，保证输出的顺序稳定（每次请求返回同样的顺序）。
+        Map<String, List<Job>> bySource = new LinkedHashMap<>();
+        // T43：这两个是"最早/最新的采集时间"，取 created_at（不是 updated_at —— 见下）。
+        LocalDateTime oldest = null;
+        LocalDateTime latest = null;
+
+        for (Job job : all) {
+            Integer days = FreshnessUtils.daysSinceCollected(job.getCreatedAt(), now);
+            String level = FreshnessUtils.levelOf(days);
+            switch (level) {
+                case FreshnessUtils.FRESH -> fresh++;
+                case FreshnessUtils.AGING -> aging++;
+                case FreshnessUtils.STALE -> stale++;
+                case FreshnessUtils.VERY_STALE -> veryStale++;
+                default -> unknown++;
+            }
+
+            String source = (job.getSource() == null || job.getSource().isBlank()) ? "未知" : job.getSource();
+            bySource.computeIfAbsent(source, k -> new ArrayList<>()).add(job);
+
+            LocalDateTime collected = job.getCreatedAt();
+            if (collected != null) {
+                oldest = (oldest == null || collected.isBefore(oldest)) ? collected : oldest;
+                latest = (latest == null || collected.isAfter(latest)) ? collected : latest;
+            }
+        }
+
+        response.setFresh(fresh);
+        response.setAging(aging);
+        response.setStale(stale);
+        response.setVeryStale(veryStale);
+        response.setUnknown(unknown);
+        response.setOldestCollectedAt(oldest);
+        response.setLatestCollectedAt(latest);
+
+        List<FreshnessStatsResponse.SourceFreshness> sources = new ArrayList<>();
+        for (Map.Entry<String, List<Job>> entry : bySource.entrySet()) {
+            FreshnessStatsResponse.SourceFreshness item = new FreshnessStatsResponse.SourceFreshness();
+            item.setSource(entry.getKey());
+            item.setCount(entry.getValue().size());
+            LocalDateTime srcOldest = null;
+            LocalDateTime srcLatest = null;
+            for (Job job : entry.getValue()) {
+                LocalDateTime collected = job.getCreatedAt();
+                if (collected == null) {
+                    continue;
+                }
+                srcOldest = (srcOldest == null || collected.isBefore(srcOldest)) ? collected : srcOldest;
+                srcLatest = (srcLatest == null || collected.isAfter(srcLatest)) ? collected : srcLatest;
+            }
+            item.setOldestCollectedAt(srcOldest);
+            item.setLatestCollectedAt(srcLatest);
+            sources.add(item);
+        }
+        response.setBySource(sources);
+        return response;
+    }
+
+    /** 取回全部在招岗位并补上计算字段（统计接口的公共前置步骤）。 */
+    private List<Job> activeJobsWithComputedFields() {
+        List<Job> all = jobMapper.selectAllMatching(null, null, null, null, null, null, null, null);
+        decorate(all, buildContext());
+        return all;
+    }
+
+    /**
+     * T92：可信度统计专用 —— 与上面同口径，但走 {@code selectAllMatchingForStats}
+     * 带上 {@code credibility_signals} 列（信号命中数要靠它，不再逐条重跑评估器）。
+     *
+     * <p>不复用 {@link #activeJobsWithComputedFields()} 是为了不让"列表"这条路径
+     * 白背一份 1~2KB/条 的 JSON。
+     */
+    private List<Job> activeJobsForCredibilityStats() {
+        List<Job> all = jobMapper.selectAllMatchingForStats(null, null, null, null, null, null, null, null);
+        decorate(all, buildContext());
+        return all;
+    }
+
+    private static String levelLabel(String level) {
+        return switch (level) {
+            case CredibilityConstants.L1 -> CredibilityConstants.L1_LABEL;
+            case CredibilityConstants.L2 -> CredibilityConstants.L2_LABEL;
+            case CredibilityConstants.L3 -> CredibilityConstants.L3_LABEL;
+            case CredibilityConstants.L4 -> CredibilityConstants.L4_LABEL;
+            default -> CredibilityConstants.L5_LABEL;
+        };
+    }
+}

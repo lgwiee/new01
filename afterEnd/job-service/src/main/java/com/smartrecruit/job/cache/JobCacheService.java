@@ -1,0 +1,135 @@
+package com.smartrecruit.job.cache;
+
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.stereotype.Service;
+
+import java.time.Duration;
+import java.util.concurrent.TimeUnit;
+
+/**
+ * T92 任务2：job-service 侧的 Redis 缓存。
+ *
+ * <p>项目里 4 个服务都引了 {@code spring-boot-starter-data-redis}，但代码<b>零使用</b> ——
+ * 本类是第一次真正用上它（没有新增任何依赖）。
+ *
+ * <p><b>三条铁律</b>：
+ * <ol>
+ *   <li><b>缓存只能加速，不能改变结论。</b>所有读写都包在 try/catch 里，
+ *       Redis 挂了就退化成"没缓存"，绝不能让接口 500 或返回半截数据。
+ *       拿不到的时候一律返回 null，调用方按"未命中"处理。</li>
+ *   <li><b>写库必须配失效。</b>岗位入库/上下线后要删 {@code job:*} 并 bump
+ *       {@code job:pool:version}（推荐缓存在 match-service，靠这个版本号失效）。
+ *       只删一半、或者忘了 bump，就会出现"库里岗位变了、页面还是老结果"。</li>
+ *   <li><b>key 必须区分口径。</b>推荐缓存的 key 里带 limit 与 perSourceLimit ——
+ *       T90 之后"20 条"与"每源 20 条（最多 60）"是两种完全不同的结果，
+ *       混在一个 key 下会串。</li>
+ * </ol>
+ */
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class JobCacheService {
+
+    /** 筛选项：字典类数据，几乎不变（实测 145ms/次）。 */
+    public static final String K_FILTER_OPTIONS = "job:filter-options";
+    /** 可信度统计：任务1 之后已经很快，这层只是给"多人同时刷统计页"兜底。 */
+    public static final String K_CREDIBILITY_STATS = "job:credibility-stats";
+    /**
+     * 岗位池版本号。推荐结果依赖"库里有哪些岗位"，
+     * 岗位一变就 INCR —— match-service 把它拼进自己的缓存 key，
+     * 版本一变旧 key 自然读不到（不需要跨服务通知，也不需要遍历删 key）。
+     */
+    public static final String K_POOL_VERSION = "job:pool:version";
+
+    public static final Duration TTL_FILTER_OPTIONS = Duration.ofMinutes(30);
+    public static final Duration TTL_CREDIBILITY_STATS = Duration.ofMinutes(5);
+
+    private final StringRedisTemplate redis;
+    private final ObjectMapper objectMapper;
+
+    /** 读缓存。未命中 / Redis 异常 / 反序列化失败 一律返回 null（= 当作没缓存）。 */
+    public <T> T get(String key, Class<T> type) {
+        try {
+            String json = redis.opsForValue().get(key);
+            if (json == null || json.isBlank()) {
+                return null;
+            }
+            return objectMapper.readValue(json, type);
+        } catch (Exception e) {
+            log.warn("读缓存失败，按未命中处理：key={}, {}", key, e.getMessage());
+            return null;
+        }
+    }
+
+    /** 泛型读（List/Map 这类带参数类型的结构用）。 */
+    public <T> T get(String key, TypeReference<T> ref) {
+        try {
+            String json = redis.opsForValue().get(key);
+            if (json == null || json.isBlank()) {
+                return null;
+            }
+            return objectMapper.readValue(json, ref);
+        } catch (Exception e) {
+            log.warn("读缓存失败，按未命中处理：key={}, {}", key, e.getMessage());
+            return null;
+        }
+    }
+
+    public void set(String key, Object value, Duration ttl) {
+        try {
+            redis.opsForValue().set(key, objectMapper.writeValueAsString(value), ttl);
+        } catch (Exception e) {
+            // 写不进去无所谓：下次照常回源。绝不能因为这个让请求失败。
+            log.warn("写缓存失败（不影响本次结果）：key={}, {}", key, e.getMessage());
+        }
+    }
+
+    /** 岗位数据变了：筛选项与统计一起失效。 */
+    public void evictOnJobChange() {
+        try {
+            redis.delete(K_FILTER_OPTIONS);
+            redis.delete(K_CREDIBILITY_STATS);
+        } catch (Exception e) {
+            log.warn("失效缓存失败（下次回源）：{}", e.getMessage());
+        }
+    }
+
+    /**
+     * 岗位池版本号 +1，返回新值。
+     *
+     * @return 新版本号；Redis 不可用时返回 {@code null}，调用方据此跳过缓存
+     */
+    public String bumpPoolVersion() {
+        try {
+            Long v = redis.opsForValue().increment(K_POOL_VERSION);
+            return String.valueOf(v == null ? System.currentTimeMillis() : v);
+        } catch (Exception e) {
+            log.warn("bump 岗位池版本失败：{}", e.getMessage());
+            return null;
+        }
+    }
+
+    /** 当前版本号（给运维/验收看用）。 */
+    public String poolVersion() {
+        try {
+            String v = redis.opsForValue().get(K_POOL_VERSION);
+            return v == null ? "0" : v;
+        } catch (Exception e) {
+            return "unavailable";
+        }
+    }
+
+    /** 剩余 TTL（秒），验收时用来确认键真的带过期时间而不是永久驻留。 */
+    public Long ttlSeconds(String key) {
+        try {
+            Long ttl = redis.getExpire(key, TimeUnit.SECONDS);
+            return ttl;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+}
