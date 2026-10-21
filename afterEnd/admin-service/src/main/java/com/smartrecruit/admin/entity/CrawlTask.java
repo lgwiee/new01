@@ -37,6 +37,14 @@ public class CrawlTask {
 
     private String city;
 
+    /**
+     * 采集平台（zhipin / zhilian / liepin）。
+     *
+     * <p>2026-10-21 新增：原来任务表不记平台，采集记录里看不出这条任务是抓哪个站的，
+     * 出问题也没法按平台排查。DB 列同时补了 platform（默认 zhipin，旧数据不炸）。
+     */
+    private String platform;
+
     /** 计划采集页数 */
     private Integer pages;
 

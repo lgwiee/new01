@@ -35,6 +35,9 @@ const STATUS_MAP = {
 
 const statusOf = (status) => STATUS_MAP[status] || { text: '未知', type: 'info' }
 
+/** 平台文案（2026-10-21：任务列表要能看出抓的是哪个站）。 */
+const platformLabel = (p) => ({ zhipin: 'BOSS', zhilian: '智联', liepin: '猎聘' }[p] || p || '-')
+
 const fmtTime = (value) => (value ? String(value).replace('T', ' ').substring(0, 19) : '-')
 
 const pickError = (e, fallback) => e?.response?.data?.message || e?.message || fallback
@@ -236,12 +239,24 @@ onBeforeUnmount(() => {
         <el-table-column prop="city" label="城市" width="110">
           <template #default="{ row }">{{ row.city || '-' }}</template>
         </el-table-column>
+        <!-- 2026-10-21：任务列表区分平台（原来看不出这条任务抓的是哪个站） -->
+        <el-table-column label="平台" width="100" align="center">
+          <template #default="{ row }">{{ platformLabel(row.platform) }}</template>
+        </el-table-column>
         <el-table-column prop="pages" label="页数" width="80" align="center" />
         <el-table-column label="状态" width="100" align="center">
           <template #default="{ row }">
-            <el-tag size="small" :type="statusOf(row.status).type" effect="light">
-              {{ statusOf(row.status).text }}
-            </el-tag>
+            <!-- 2026-10-21：失败任务必须能看原因（悬停显示 errorMessage），
+                 之前只显示一个"失败"红标，用户完全不知道为什么失败 -->
+            <el-tooltip
+              :disabled="row.status !== 2 || !row.errorMessage"
+              :content="row.errorMessage || ''"
+              placement="top"
+            >
+              <el-tag size="small" :type="statusOf(row.status).type" effect="light">
+                {{ statusOf(row.status).text }}
+              </el-tag>
+            </el-tooltip>
           </template>
         </el-table-column>
         <el-table-column label="抓取" width="80" align="center">

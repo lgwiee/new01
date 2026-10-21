@@ -87,6 +87,7 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
         CrawlTask task = new CrawlTask();
         task.setQuery(request.getQuery().trim());
         task.setCity(request.getCity());
+        task.setPlatform(platform);
         task.setPages(pages);
         task.setStatus(CrawlTask.STATUS_RUNNING);
         task.setFetched(0);
