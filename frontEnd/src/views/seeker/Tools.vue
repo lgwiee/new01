@@ -2,7 +2,12 @@
 // T86-P1/P2：采集工具下载页（极简）。
 // 内容全部复用 T85-P3 的 ToolDownloadPanel（是什么 / 下载 / sha256 校验 / 三步安装），
 // 这里只提供一个"一眼看到、一键下载"的落地页，不新增任何复杂逻辑。
+//
+// 2026-10-21（用户要求）：把「链接安全检查」也收进本页，做成**工具聚合页** ——
+// 原来它散在「我的 → 链接安全检查」，同一类"自查工具"分成两处没有道理。
+// 同时「我的」里的「下载采集工具」入口删掉，避免三处重复入口。
 import ToolDownloadPanel from '@/components/business/ToolDownloadPanel.vue'
+import LinkCheckPanel from '@/components/business/LinkCheckPanel.vue'
 </script>
 
 <template>
@@ -10,14 +15,20 @@ import ToolDownloadPanel from '@/components/business/ToolDownloadPanel.vue'
     <section class="page-header">
       <div class="container">
         <div class="page-header__content">
-          <h1 class="page-title">采集工具</h1>
-          <p class="page-subtitle">数据不够？自己采 —— 下载一键安装包，把招聘网站的岗位补进平台。</p>
+          <h1 class="page-title">工具</h1>
+          <p class="page-subtitle">
+            数据不够？自己采 —— 下载一键安装包把岗位补进平台；投递之前，先用链接安全检查核一下来源。
+          </p>
         </div>
       </div>
     </section>
 
     <section class="container tools-page__body">
       <ToolDownloadPanel />
+
+      <!-- 链接安全检查：与岗位详情页/投稿面板共用同一个组件，零额度、本地比对、不外发 -->
+      <div class="tools-page__separator"></div>
+      <LinkCheckPanel />
     </section>
   </div>
 </template>
@@ -52,6 +63,12 @@ import ToolDownloadPanel from '@/components/business/ToolDownloadPanel.vue'
   color: #78716c;
   margin: 0;
   line-height: 1.5;
+}
+
+.tools-page__separator {
+  height: 1px;
+  background: #e7e5e4;
+  margin: 40px 0;
 }
 
 .tools-page__body {

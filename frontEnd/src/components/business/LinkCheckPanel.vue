@@ -1,7 +1,8 @@
 <script setup>
 import { ref, computed, watch, onMounted } from 'vue'
 import { ElMessage } from 'element-plus'
-import { checkLink, getLinkCheckStatus } from '@/api/job'
+import { checkLink, getLinkCheckStatus, refreshLinkBlocklist } from '@/api/job'
+import { useUserStore } from '@/store/user'
 
 /**
  * 链接危险调查面板（T76 ③）。两个入口共用同一个组件：
@@ -50,6 +51,43 @@ async function loadStatus() {
     status.value = res?.data || null
   } catch {
     status.value = null
+  }
+}
+
+// ── 刷新黑名单（2026-10-21 用户要求）────────────────────────────────────
+// 后端 POST /job/link-check/refresh 是**管理员**权限（会出网下载 feed），
+// 所以：管理员点了真刷新；普通用户点了给一句明确原因，不静默失败。
+const userStore = useUserStore()
+const isAdmin = computed(() => Number(userStore.userInfo?.role) === 1)
+const refreshing = ref(false)
+const refreshMsg = ref('')
+
+async function refresh() {
+  if (refreshing.value) return
+  if (!isAdmin.value) {
+    refreshMsg.value = '刷新黑名单需要管理员权限（该动作会出网下载两份公开 feed）'
+    ElMessage.warning('当前账号没有刷新权限，用管理员账号登录后再试')
+    return
+  }
+  refreshing.value = true
+  refreshMsg.value = ''
+  try {
+    const res = await refreshLinkBlocklist()
+    if (res?.code === 200) {
+      const v = res.data?.blocklistVersion || res.data?.version || ''
+      refreshMsg.value = '已刷新' + (v ? '（新版本 ' + v + '）' : '') + '，已重新读取数据状态'
+      ElMessage.success('黑名单已刷新')
+      await loadStatus()
+    } else {
+      refreshMsg.value = res?.message || '刷新失败'
+    }
+  } catch (e) {
+    const code = e?.response?.status
+    refreshMsg.value = code === 403
+      ? '刷新需要管理员权限（后端返回 403）'
+      : ('刷新失败：' + (e?.response?.data?.message || e?.message || '未知错误'))
+  } finally {
+    refreshing.value = false
   }
 }
 
@@ -136,7 +174,13 @@ function formatDateTime(v) {
       <h2 class="lc__title">链接安全检查</h2>
       <span class="lc__badge lc__badge--free">零额度</span>
       <span class="lc__badge lc__badge--local">本地比对 · 不外发</span>
+      <!-- 2026-10-21：黑名单会过期（>48h 就变橙），给一个显式刷新入口 -->
+      <button class="lc__refresh" :disabled="refreshing" @click="refresh">
+        {{ refreshing ? '刷新中…' : '刷新黑名单' }}
+      </button>
     </div>
+
+    <p v-if="refreshMsg" class="lc__refreshMsg">{{ refreshMsg }}</p>
 
     <p class="lc__lead">
       把链接与我们本地的两份公开黑名单（URLhaus 恶意链接库 + StevenBlack 域名黑名单）做比对，
@@ -285,6 +329,39 @@ function formatDateTime(v) {
   gap: 10px;
   flex-wrap: wrap;
   margin-bottom: 10px;
+}
+
+/* 2026-10-21：刷新黑名单按钮（靠右） */
+.lc__refresh {
+  margin-left: auto;
+  padding: 5px 12px;
+  font-size: 0.8125rem;
+  color: #0f766e;
+  background: #fff;
+  border: 1px solid #99f6e4;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s;
+}
+
+.lc__refresh:hover:not(:disabled) {
+  background: #f0fdfa;
+  border-color: #2dd4bf;
+}
+
+.lc__refresh:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.lc__refreshMsg {
+  margin: 0 0 10px;
+  font-size: 0.8125rem;
+  color: #0f766e;
+  background: #f0fdfa;
+  border: 1px solid #ccfbf1;
+  border-radius: 8px;
+  padding: 6px 10px;
 }
 
 .lc__title {

@@ -12,13 +12,10 @@ import {
   Download
 } from '@element-plus/icons-vue'
 import { useUserStore } from '@/store/user'
-import LinkCheckPanel from '@/components/business/LinkCheckPanel.vue'
 // T78：两个用户自助面板 —— 投稿岗位（④）与问题反馈（②）。
-// 与 T76 ③ 的 LinkCheckPanel 同一种落法（Profile tab），理由见各自组件顶部注释。
+// 链接安全检查 / 下载采集工具已收进「工具」页（2026-10-21），这里不再引入。
 import JobSubmitPanel from '@/components/business/JobSubmitPanel.vue'
 import FeedbackPanel from '@/components/business/FeedbackPanel.vue'
-// T85-P3：下载采集工具（安装包直链 + sha256 校验 + 安装三步说明）
-import ToolDownloadPanel from '@/components/business/ToolDownloadPanel.vue'
 import {
   checkOauthStatus,
   updateEmail,
@@ -43,14 +40,12 @@ const tabs = computed(() => {
     { id: 'profile', label: '基本信息', icon: User },
     { id: 'security', label: '账号安全', icon: Lock },
     { id: 'ai', label: 'AI 设置', icon: MagicStick },
-    // T76 ③：独立入口 —— 粘贴任意链接做危险调查（零额度、本地比对、不外发）
-    { id: 'linkcheck', label: '链接安全检查', icon: Link },
+    // 2026-10-21：链接安全检查 / 下载采集工具 两个入口都收进「工具」页（/seeker/tools），
+    // 这里不再重复放，避免三处入口指向同一件事。
     // T78 ④：投稿岗位（登录即可，落 source=user_submit / status=0，审核后再上线）
     { id: 'jobsubmit', label: '投稿岗位', icon: Promotion },
     // T78 ②：问题反馈（写进管理员的站内通知）
-    { id: 'feedback', label: '问题反馈', icon: ChatLineSquare },
-    // T85-P3：下载采集工具（Windows 一键安装包 + sha256 校验说明）
-    { id: 'tooldownload', label: '下载采集工具', icon: Download }
+    { id: 'feedback', label: '问题反馈', icon: ChatLineSquare }
   ]
   return isOauthUser.value ? allTabs.filter(t => t.id !== 'security') : allTabs
 })
@@ -522,12 +517,6 @@ const clearAiKey = async () => {
             </div>
           </div>
 
-          <!-- T76 ③：链接安全检查（独立入口）。复用岗位详情页同一个组件，
-               只是这里不预填 URL —— 用户自己粘贴任意链接。 -->
-          <div v-else-if="activeTab === 'linkcheck'" class="tab-content" key="linkcheck">
-            <LinkCheckPanel />
-          </div>
-
           <!-- T78 ④：投稿岗位。审核通过前不会出现在公开列表里。 -->
           <div v-else-if="activeTab === 'jobsubmit'" class="tab-content" key="jobsubmit">
             <JobSubmitPanel />
@@ -536,11 +525,6 @@ const clearAiKey = async () => {
           <!-- T78 ②：问题反馈。提交后进的是管理员的站内通知。 -->
           <div v-else-if="activeTab === 'feedback'" class="tab-content" key="feedback">
             <FeedbackPanel />
-          </div>
-
-          <!-- T85-P3：下载采集工具。静态直链走 nginx /downloads/，不经后端。 -->
-          <div v-else-if="activeTab === 'tooldownload'" class="tab-content" key="tooldownload">
-            <ToolDownloadPanel />
           </div>
         </transition>
       </main>
