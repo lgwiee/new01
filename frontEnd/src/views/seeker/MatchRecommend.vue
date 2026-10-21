@@ -55,42 +55,19 @@ const onlyNamedCompany = ref(false)
 const SOURCE_LABEL = { boss: 'BOSS', zhilian: '智联', liepin: '猎聘' }
 const sourceLabel = (s) => SOURCE_LABEL[s] || (s || '未知来源')
 
-// T89（2026-10-21）任务2：「全部」tab 下按平台轮转交错 —— **只换展示顺序**，
-// 分数、召回都不动。背景：技能维改 F1 后分源仍不均衡（猎聘无 JD 岗位标题级
-// 技能少、分容易偏低是老问题，反向的 boss 扎堆也一样），按纯分数排一屏
-// 可能全是同一个来源。交错后 boss → zhilian → liepin 各出一条轮流来，
-// 每个平台内部仍按分数降序；未知来源/老数据排在已知平台之后，不丢。
-// 单独选中某平台 tab 时保持原样（纯分数序）。
+// T90（2026-10-21）：平台覆盖不再靠前端交错（T89 的 interleave 已删），
+// 改由后端分源限额保证 —— getRecommend 传 perSourceLimit=20，
+// 每个来源各返回自己的分数头部 20 条；「全部」视图 = 三份合并后按分数取前 20
+// （用户口径：「全部是 3 个合并后的前 20」）。
 const PLATFORM_ORDER = ['boss', 'zhilian', 'liepin']
 
-function interleaveByPlatform(list) {
-  const buckets = new Map()
-  for (const m of list) {
-    const key = m.source || ''
-    if (!buckets.has(key)) buckets.set(key, [])
-    buckets.get(key).push(m)
-  }
-  // 已知平台按固定顺序在前，未知/老数据来源垫后
-  const keys = PLATFORM_ORDER.filter((k) => buckets.has(k))
-  for (const k of buckets.keys()) if (!keys.includes(k)) keys.push(k)
+// 「全部」视图的展示条数上限。与后端单源限额（20）一致 —— 合并池最多 60 条，
+// 这里切 20 是产品口径不是性能兜底，不能改成"全部展示"。
+const ALL_VIEW_LIMIT = 20
 
-  const out = []
-  // 每一轮从每个非空桶各取一条；全部取空即结束。入参本身已按分数降序，
-  // 桶内 shift 出来的顺序就是该平台的分数序，不需要再排。
-  for (let progressed = true; progressed;) {
-    progressed = false
-    for (const k of keys) {
-      const bucket = buckets.get(k)
-      if (bucket.length) {
-        out.push(bucket.shift())
-        progressed = true
-      }
-    }
-  }
-  return out
-}
-
-const displayedMatches = computed(() => {
+// 先筛后切拆成两层：「已隐藏 N」标签只统计被**筛选条件**藏掉的条数 ——
+// 「全部」视图的 20 条上限不是"隐藏"，混进去会把标签变成永远的"已隐藏 40+"。
+const filteredMatches = computed(() => {
   let list = sortedMatches.value
   // 平台筛选（2026-10-21）
   if (sourceFilter.value !== 'all') {
@@ -103,13 +80,19 @@ const displayedMatches = computed(() => {
   if (excludeFavorite.value) {
     list = list.filter((m) => !favJobIds.value.has(Number(m.jobId)))
   }
-  // T89 任务2：仅「全部」视图做交错；单平台视图保持纯分数序
-  if (sourceFilter.value === 'all') {
-    list = interleaveByPlatform(list)
-  }
   return list
 })
-const hiddenByFilter = computed(() => sortedMatches.value.length - displayedMatches.value.length)
+
+const displayedMatches = computed(() => {
+  // T90：「全部」= 合并池（按分数降序）取前 20；先筛后切 ——
+  // 开着"只看具体公司"时被滤掉的位置由后续名次补上，页面不至于只剩十几条。
+  // 单平台 tab 不切：后端已保证每源 ≤20，有多少显示多少（不凑数）。
+  if (sourceFilter.value === 'all') {
+    return filteredMatches.value.slice(0, ALL_VIEW_LIMIT)
+  }
+  return filteredMatches.value
+})
+const hiddenByFilter = computed(() => sortedMatches.value.length - filteredMatches.value.length)
 
 // -- 数据加载 --
 async function loadRecommend() {
@@ -292,7 +275,9 @@ function animateRings() {
     gsap.to(start, {
       val: match.matchScore,
       duration: 1.4,
-      delay: i * 0.1,
+      // T90：合并池最多 60 条（分源各 20），错峰不封顶的话第 60 张要等 6s
+      // 才动 —— 切到平台 tab 看起来就像环坏了。封顶 1.5s，视觉上仍是瀑布感。
+      delay: Math.min(i * 0.1, 1.5),
       ease: 'power2.out',
       onUpdate() {
         ringProgresses.value[match.jobId] = Math.round(start.val)
@@ -853,14 +838,16 @@ onUnmounted(() => {
               </div>
               <div class="history-card__action">
                 <!-- 2026-10-21：后端早就有 /favorite、/ignore 两个接口，但界面只有徽标没有按钮。
-                     现在把按钮接上（徽标仍由接口返回的字段驱动）。 -->
+                     现在把按钮接上（徽标仍由接口返回的字段驱动）。
+                     T90：三个按钮统一白底黑边胶囊（原来 --ghost 类挂了但样式区从没定义过，
+                     三个全是纯黑实心块）。 -->
                 <button
-                  class="action-btn action-btn--ghost"
+                  class="action-btn"
                   :class="{ 'is-on': h.isFavorite === 1 }"
                   @click="toggleHistory(h, 'favorite')"
                 >{{ h.isFavorite === 1 ? '取消收藏' : '收藏' }}</button>
                 <button
-                  class="action-btn action-btn--ghost"
+                  class="action-btn"
                   :class="{ 'is-on': h.isIgnored === 1 }"
                   @click="toggleHistory(h, 'ignore')"
                 >{{ h.isIgnored === 1 ? '取消忽略' : '忽略' }}</button>
@@ -1356,26 +1343,44 @@ onUnmounted(() => {
   flex-shrink: 0;
 }
 
+/* Action —— T90：白底 + 黑描边 + 胶囊圆角 + 加粗（用户参考 SUBMIT 徽标定的调性），
+   收藏 / 忽略 / 查看详情三个按钮共用同一套，不再有"谁比谁更黑"。 */
 .action-btn {
-  padding: 10px 24px;
-  background: #18181b;
-  color: #ffffff;
-  border: none;
-  border-radius: 8px;
+  padding: 8px 22px;
+  background: #ffffff;
+  color: #18181b;
+  border: 1.5px solid #18181b;
+  border-radius: 999px;
   font-size: 14px;
-  font-weight: 500;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  line-height: 1.2;
   cursor: pointer;
-  transition: all 0.2s ease;
+  transition: background 0.18s ease, color 0.18s ease, transform 0.18s ease;
   font-family: inherit;
   white-space: nowrap;
 }
 
 .action-btn:hover {
-  background: #27272a;
+  background: #18181b;
+  color: #ffffff;
+  transform: translateY(-1px);
 }
 
 .action-btn:active {
   transform: scale(0.97);
+}
+
+/* 选中态（已收藏/已忽略）：浅色底 + 深色字，黑边保留 ——
+   与白底统一，hover 时同样轻微反色。 */
+.action-btn.is-on {
+  background: #fff7ed;
+  color: #c2410c;
+}
+
+.action-btn.is-on:hover {
+  background: #18181b;
+  color: #ffffff;
 }
 
 /* Responsive */
@@ -1552,5 +1557,11 @@ onUnmounted(() => {
 }
 .history-card__action {
   flex: 0 0 auto;
+  /* T90：三个胶囊按钮统一间距（原来靠模板里的空白字符分隔，宽窄不一） */
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 </style>

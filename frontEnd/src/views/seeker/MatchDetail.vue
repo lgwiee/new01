@@ -795,19 +795,24 @@ onMounted(loadDetail)
   gap: 8px;
 }
 
+/* T90：与匹配页 .action-btn 同调性 —— 白底 + 黑描边 + 胶囊 + 加粗（尺寸维持本页原有大小） */
 .fav-btn {
   padding: 6px 14px;
   font-size: 0.875rem;
-  color: #57534e;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: #18181b;
   background: #fff;
-  border: 1px solid #e7e5e4;
+  border: 1.5px solid #18181b;
   border-radius: 999px;
   cursor: pointer;
   transition: all 0.15s;
 }
 
-.fav-btn:hover { border-color: #f97316; color: #f97316; }
-.fav-btn.is-on { background: #fff7ed; border-color: #fdba74; color: #c2410c; font-weight: 600; }
+.fav-btn:hover { background: #18181b; color: #fff; }
+/* 选中态：浅底深字，黑边保留（与白底统一） */
+.fav-btn.is-on { background: #fff7ed; color: #c2410c; }
+.fav-btn.is-on:hover { background: #18181b; color: #fff; }
 
 .back-btn:hover {
   background: #f5f5f4;

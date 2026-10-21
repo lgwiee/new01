@@ -1,10 +1,13 @@
 import request from './request'
 
 /**
- * 智能推荐：对指定简历与所有在招岗位批量匹配
+ * 智能推荐：对指定简历与所有在招岗位批量匹配。
+ * T90：perSourceLimit=20 —— 每个来源平台各返回自己的分数头部 20 条（不足 20 有多少给多少），
+ * 智能匹配页的平台 tab 才不会出现「智联 0」；「全部」视图由前端在合并结果上取前 20。
+ * （后端默认 0 = 全局前 20 的旧行为，评测口径不受影响。）
  */
 export const getRecommend = (userId, resumeId) =>
-  request.post('/match/recommend', { userId, resumeId })
+  request.post('/match/recommend', { userId, resumeId, perSourceLimit: 20 })
 
 /** 单次匹配计算（不保存） */
 export const calculateMatch = (resumeId, jobId) =>

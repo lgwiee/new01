@@ -219,7 +219,44 @@ public class MatchServiceImpl implements MatchService {
         // 排序稳定性依赖底层集合顺序而出现顺序抖动，违背"可复现"要求。
         items.sort(Comparator.comparing(RecommendItem::getMatchScore).reversed()
                 .thenComparing(RecommendItem::getJobId));
+
+        // ---- T90：分源限额。默认（null / 0）走下面的全局截断，行为与改前逐字节一致；
+        //      评测口径（RecallEvaluator.productionTopK 不设该字段）只会落进默认分支。 ----
+        int perSourceLimit = request.getPerSourceLimit() == null ? 0 : request.getPerSourceLimit();
+        if (perSourceLimit > 0) {
+            return limitBySource(items, perSourceLimit);
+        }
+
         return items.size() > limit ? new ArrayList<>(items.subList(0, limit)) : items;
+    }
+
+    /**
+     * T90：按来源平台各取前 N 条后合并（组内即全局分数序 —— 入参已按分数降序排好，
+     * 分组时保持遍历顺序，每组取前 N 个自然就是该源的分数头部）。
+     *
+     * <p>合并结果再整体按分数排一次：分组-拼接的过程不保证跨源有序，
+     * 而「全部」视图要的是合并后的全局分数序（前端在那之上自己取前 20）。
+     * 某个源库存不足 N 条时有多少给多少，不凑数、不重复（工单验收口径）。
+     *
+     * <p>source 为 null（历史数据没写来源）归入空串组一并限额，不会绕过闸门。
+     * 这里**不套全局 limit**：套了会把弱势来源重新挤掉，分源限额就白做了；
+     * 返回条数上界 = 来源数 × N，量级与原 20 同阶，不存在放大风险。
+     */
+    private List<RecommendItem> limitBySource(List<RecommendItem> sortedItems, int perSourceLimit) {
+        Map<String, List<RecommendItem>> bySource = new LinkedHashMap<>();
+        for (RecommendItem item : sortedItems) {
+            String source = item.getSource() == null ? "" : item.getSource();
+            bySource.computeIfAbsent(source, k -> new ArrayList<>()).add(item);
+        }
+
+        List<RecommendItem> merged = new ArrayList<>(Math.min(sortedItems.size(), bySource.size() * perSourceLimit));
+        for (List<RecommendItem> group : bySource.values()) {
+            merged.addAll(group.size() > perSourceLimit ? group.subList(0, perSourceLimit) : group);
+        }
+
+        merged.sort(Comparator.comparing(RecommendItem::getMatchScore).reversed()
+                .thenComparing(RecommendItem::getJobId));
+        return merged;
     }
 
     /**
