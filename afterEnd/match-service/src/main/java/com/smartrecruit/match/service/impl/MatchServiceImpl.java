@@ -557,6 +557,7 @@ public class MatchServiceImpl implements MatchService {
         item.setBand(scored.getBand());
         item.setBandLabel(scored.getBandLabel());
         item.setScoreDetail(JSON.toJSONString(scored));
+        item.setSource(job.getSource());
         return item;
     }
 

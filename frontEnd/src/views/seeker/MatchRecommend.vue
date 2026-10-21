@@ -4,9 +4,12 @@ import { useRouter } from 'vue-router'
 import gsap from 'gsap'
 import { ScrollTrigger } from 'gsap/ScrollTrigger'
 import { Location, Money, TrendCharts, RefreshRight } from '@element-plus/icons-vue'
+// 2026-10-21：收藏/忽略按钮的提示需要 ElMessage；本项目没配 unplugin 自动导入，
+// 必须显式 import（与 JobList.vue 同款写法）。
+import { ElMessage } from 'element-plus'
 import { useUserStore } from '@/store/user'
 import { getResumeList } from '@/api/resume'
-import { getRecommend, getMatchHistory } from '@/api/match'
+import { getRecommend, getMatchHistory, toggleFavorite, toggleIgnore } from '@/api/match'
 import { getJobCredibility } from '@/api/job'
 import { getAiQuota } from '@/api/user'
 import { parseScoreDetail, bandMeta, bandOfScore } from '@/utils/matchScore'
@@ -42,6 +45,23 @@ const stats = ref({ totalMatches: 0, avgScore: 0 })
 // 按分数降序
 const sortedMatches = computed(() =>
   [...matches.value].sort((a, b) => b.matchScore - a.matchScore)
+)
+
+// ── 2026-10-21 用户要求 ────────────────────────────────────────────────
+// ① 区分平台：卡片上标 BOSS / 智联 / 猎聘（source 由后端 RecommendItem 带过来）
+// ② 仅查看具体公司：猎头/匿名岗位的公司名是「某XX公司」，名字本身没信息量，
+//    给一个开关把它们从**列表视图**里过滤掉（不改数据、不改分数）
+const onlyNamedCompany = ref(false)
+const SOURCE_LABEL = { boss: 'BOSS', zhilian: '智联', liepin: '猎聘' }
+const sourceLabel = (s) => SOURCE_LABEL[s] || (s || '未知来源')
+
+const displayedMatches = computed(() =>
+  onlyNamedCompany.value
+    ? sortedMatches.value.filter((m) => !m.company.anonymous)
+    : sortedMatches.value
+)
+const hiddenByFilter = computed(() =>
+  onlyNamedCompany.value ? sortedMatches.value.length - displayedMatches.value.length : 0
 )
 
 // -- 数据加载 --
@@ -103,8 +123,12 @@ async function loadRecommend() {
         company: {
           name: m.companyName,
           logo: (m.companyName || '?').charAt(0),
-          color: '#f97316'
+          color: '#f97316',
+          // 猎头/匿名公司：列表里可以按"只看具体公司"过滤（2026-10-21）
+          anonymous: !m.companyName || /某|猎头/.test(m.companyName)
         },
+        // 来源平台（后端 2026-10-21 起带回）：boss / zhilian / liepin
+        source: m.source || '',
         location: m.city || '',
         salary: m.salaryRange || '',
         welfare: m.welfare || '',
@@ -247,6 +271,27 @@ function initAnimation() {
 // 跳转匹配详情
 function goJobDetail(jobId, resumeId) {
   router.push(`/seeker/match/${resumeId}/${jobId}`)
+}
+
+/**
+ * 收藏 / 忽略（2026-10-21）：后端 PUT /api/match/favorite/{matchId} 与 /ignore/{matchId}
+ * 早就存在，但界面只有徽标没有按钮。这里把按钮接上：成功后就地更新徽标，不重拉整表。
+ */
+async function toggleHistory(h, kind) {
+  const id = h.matchId
+  if (!id) return
+  const field = kind === 'favorite' ? 'isFavorite' : 'isIgnored'
+  try {
+    const res = kind === 'favorite' ? await toggleFavorite(id) : await toggleIgnore(id)
+    if (res && res.code === 200) {
+      h[field] = h[field] === 1 ? 0 : 1
+      ElMessage.success(h[field] === 1 ? (kind === 'favorite' ? '已收藏' : '已忽略') : '已取消')
+    } else {
+      ElMessage.warning((res && res.message) || '操作失败')
+    }
+  } catch (e) {
+    ElMessage.error((e && e.response && e.response.data && e.response.data.message) || '操作失败')
+  }
 }
 
 // ==================== T33：我的匹配历史 ====================
@@ -456,6 +501,12 @@ onUnmounted(() => {
               <div class="stat-label">推荐优先查看</div>
             </div>
             <div class="stat-right">
+              <!-- 2026-10-21：仅查看具体公司（猎头/匿名岗位公司名是「某XX公司」） -->
+              <label class="only-named-toggle" title="猎头/匿名岗位的公司名是「某XX公司」，打开后只在列表里隐藏它们">
+                <input v-model="onlyNamedCompany" type="checkbox" />
+                <span>只看具体公司</span>
+                <span v-if="hiddenByFilter > 0" class="only-named-toggle__count">已隐藏 {{ hiddenByFilter }}</span>
+              </label>
               <button class="refresh-btn" @click="loadRecommend">
                 <el-icon><RefreshRight /></el-icon>
                 刷新
@@ -470,7 +521,7 @@ onUnmounted(() => {
         <div class="container">
           <div ref="listRef" class="match-list">
             <article
-              v-for="(match, index) in sortedMatches"
+              v-for="(match, index) in displayedMatches"
               :key="match.jobId"
               class="match-card"
             >
@@ -518,6 +569,10 @@ onUnmounted(() => {
                       borderColor: match.bandBorder
                     }"
                   >{{ match.bandLabel }}</div>
+                  <!-- 2026-10-21：来源平台（boss / zhilian / liepin） -->
+                  <div v-if="match.source" class="match-source" :class="'match-source--' + match.source">
+                    {{ sourceLabel(match.source) }}
+                  </div>
                   <div
                     v-if="match.detail.promptInjectionDetected"
                     class="match-warn"
@@ -625,6 +680,18 @@ onUnmounted(() => {
                 </p>
               </div>
               <div class="history-card__action">
+                <!-- 2026-10-21：后端早就有 /favorite、/ignore 两个接口，但界面只有徽标没有按钮。
+                     现在把按钮接上（徽标仍由接口返回的字段驱动）。 -->
+                <button
+                  class="action-btn action-btn--ghost"
+                  :class="{ 'is-on': h.isFavorite === 1 }"
+                  @click="toggleHistory(h, 'favorite')"
+                >{{ h.isFavorite === 1 ? '取消收藏' : '收藏' }}</button>
+                <button
+                  class="action-btn action-btn--ghost"
+                  :class="{ 'is-on': h.isIgnored === 1 }"
+                  @click="toggleHistory(h, 'ignore')"
+                >{{ h.isIgnored === 1 ? '取消忽略' : '忽略' }}</button>
                 <button class="action-btn" @click="goJobDetail(h.jobId, h.resumeId)">查看详情</button>
               </div>
             </article>
@@ -890,6 +957,39 @@ onUnmounted(() => {
   padding: 2px 8px;
   border-radius: 4px;
   letter-spacing: 0.05em;
+}
+
+.match-source {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  border-radius: 6px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  background: #f5f5f4;
+  color: #57534e;
+  border: 1px solid #e7e5e4;
+}
+
+.match-source--liepin { background: #f5f3ff; color: #6d28d9; border-color: #ddd6fe; }
+.match-source--zhilian { background: #eff6ff; color: #1d4ed8; border-color: #dbeafe; }
+.match-source--boss { background: #f0fdf4; color: #15803d; border-color: #dcfce7; }
+
+.only-named-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.8125rem;
+  color: #57534e;
+  cursor: pointer;
+  user-select: none;
+}
+
+.only-named-toggle input { cursor: pointer; }
+
+.only-named-toggle__count {
+  color: #a8a29e;
+  font-size: 0.75rem;
 }
 
 .match-badge {

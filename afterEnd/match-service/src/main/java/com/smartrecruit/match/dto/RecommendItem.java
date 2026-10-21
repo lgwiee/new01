@@ -44,4 +44,12 @@ public class RecommendItem {
 
     /** 评分明细，JSON 字符串，与 match_record.score_detail 同结构。 */
     private String scoreDetail;
+
+    /**
+     * 岗位来源平台（boss / zhilian / liepin）。
+     *
+     * <p>2026-10-21 新增：匹配列表要能区分平台 —— 同一份"Java工程师"可能来自三个源，
+     * 不标注的话用户分不清是哪个平台抓的，也没法判断"这个公司是不是猎头代招"。
+     */
+    private String source;
 }
