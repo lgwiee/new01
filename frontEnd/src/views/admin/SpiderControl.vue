@@ -1,8 +1,8 @@
 <script setup>
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Promotion, VideoPause, RefreshRight } from '@element-plus/icons-vue'
-import { startSpider, stopSpider, getTaskList } from '@/api/admin'
+import { Promotion, VideoPause, RefreshRight, Monitor, VideoPlay } from '@element-plus/icons-vue'
+import { startSpider, stopSpider, getTaskList, checkCollectorHealth, startCollector } from '@/api/admin'
 
 const form = ref({
   query: 'Java开发',
@@ -41,6 +41,68 @@ const platformLabel = (p) => ({ zhipin: 'BOSS', zhilian: '智联', liepin: '猎�
 const fmtTime = (value) => (value ? String(value).replace('T', ' ').substring(0, 19) : '-')
 
 const pickError = (e, fallback) => e?.response?.data?.message || e?.message || fallback
+
+// ── T89：采集端环境检查 / 启动采集端 ──────────────────────────────────
+// 背景：task 47 因采集端 8000 没起而失败，页面上只有一个"失败"红标，
+// 管理员无从知道该先把采集端拉起来。这两个按钮把"探测 + 拉起"搬进页面。
+const healthLoading = ref(false)
+const startLoading = ref(false)
+/** 最近一次探测/启动的结果：{up, version, platforms, reason, note, logFile...} */
+const collectorHealth = ref(null)
+
+const PLATFORM_CN = { zhipin: 'BOSS', zhilian: '智联', liepin: '猎聘', boss: 'BOSS' }
+
+const healthPlatformsText = computed(() => {
+  const list = collectorHealth.value?.platforms
+  if (!Array.isArray(list) || !list.length) return ''
+  return list.map((p) => PLATFORM_CN[p] || p).join(' / ')
+})
+
+const handleHealthCheck = async () => {
+  healthLoading.value = true
+  try {
+    const res = await checkCollectorHealth()
+    if (res.code === 200) {
+      collectorHealth.value = res.data
+    } else {
+      ElMessage.error(res.message || '环境检查失败')
+    }
+  } catch (e) {
+    ElMessage.error(pickError(e, '环境检查失败'))
+  } finally {
+    healthLoading.value = false
+  }
+}
+
+const handleStartCollector = async () => {
+  startLoading.value = true
+  try {
+    // 后端最长轮询 60s（admin.js 里这个请求的超时已放大到 90s），按钮全程 loading
+    const res = await startCollector()
+    if (res.code === 200) {
+      collectorHealth.value = res.data
+      if (res.data?.up) {
+        ElMessage.success('采集端已上线')
+      } else {
+        ElMessage.warning(res.data?.note || '采集端未能上线，请检查启动日志')
+      }
+    } else {
+      ElMessage.error(res.message || '启动采集端失败')
+    }
+  } catch (e) {
+    ElMessage.error(pickError(e, '启动采集端失败'))
+  } finally {
+    startLoading.value = false
+  }
+}
+
+/**
+ * T89：失败原因是"采集端根本没起"时，在列表里直接给行动指引，
+ * 而不是只留一个悬停才能看到原因的红"失败"。
+ * 采集端未启动时错误信息里带 "Connection refused" 或指向 8000 端口。
+ */
+const looksLikeCollectorDown = (row) =>
+  row.status === 2 && /connection refused|:8000|\b8000\b/i.test(row.errorMessage || '')
 
 const loadTasks = async () => {
   loading.value = true
@@ -125,9 +187,43 @@ onBeforeUnmount(() => {
         <h1 class="spider-control__title">采集控制台</h1>
         <p class="spider-control__subtitle">调度招聘平台岗位采集（BOSS 直聘 / 智联招聘 / 猎聘），实时查看抓取进度</p>
       </div>
-      <div class="spider-control__stat">
-        运行中 <strong>{{ runningTasks.length }}</strong> 个任务
+      <div class="spider-control__headerRight">
+        <!-- T89：环境检查 / 启动采集端。采集端没起时采集任务只会"失败"，
+             这两个按钮把"先看状态、再拉起来"变成页面上的显式操作。 -->
+        <div class="spider-control__opsBtns">
+          <el-button size="small" :icon="Monitor" :loading="healthLoading" @click="handleHealthCheck">
+            环境检查
+          </el-button>
+          <el-button
+            size="small"
+            type="primary"
+            plain
+            :icon="VideoPlay"
+            :loading="startLoading"
+            @click="handleStartCollector"
+          >
+            启动采集端
+          </el-button>
+        </div>
+        <div class="spider-control__stat">
+          运行中 <strong>{{ runningTasks.length }}</strong> 个任务
+        </div>
       </div>
+    </div>
+
+    <!-- T89：最近一次环境检查 / 启动的结果。没点过按钮就不显示，不占位。 -->
+    <div
+      v-if="collectorHealth"
+      class="spider-control__healthBar"
+      :class="collectorHealth.up ? 'is-up' : 'is-down'"
+    >
+      <span class="healthBar-dot" />
+      <template v-if="collectorHealth.up">
+        采集端运行中<template v-if="collectorHealth.version"> · 版本 {{ collectorHealth.version }}</template><template v-if="healthPlatformsText"> · 平台：{{ healthPlatformsText }}</template>
+      </template>
+      <template v-else>
+        采集端未启动<template v-if="collectorHealth.reason">（{{ collectorHealth.reason }}）</template>，点上方「启动采集端」拉起后再发起采集<template v-if="collectorHealth.note"> · {{ collectorHealth.note }}</template>
+      </template>
     </div>
 
     <!-- 控制卡 -->
@@ -257,6 +353,11 @@ onBeforeUnmount(() => {
                 {{ statusOf(row.status).text }}
               </el-tag>
             </el-tooltip>
+            <!-- T89：失败原因是采集端没起时，直接给行动指引（错误信息含
+                 Connection refused / 8000 即判定），不用悬停也能看懂。 -->
+            <div v-if="looksLikeCollectorDown(row)" class="collector-down-hint">
+              采集端未启动，点上方「启动采集端」
+            </div>
           </template>
         </el-table-column>
         <el-table-column label="抓取" width="80" align="center">
@@ -335,6 +436,68 @@ onBeforeUnmount(() => {
   font-size: 14px;
   color: #78716c;
   padding-top: 4px;
+}
+
+/* T89：标题行右侧 = 运维按钮 + 运行中统计 */
+.spider-control__headerRight {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.spider-control__opsBtns {
+  display: flex;
+  gap: 8px;
+}
+
+/* T89：环境检查 / 启动结果条。UP 用绿色、DOWN 用红色 ——
+   这是"服务在不在"的客观状态，不是采集业务成败。 */
+.spider-control__healthBar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  line-height: 1.6;
+  border-radius: 8px;
+  padding: 10px 14px;
+  margin-bottom: 20px;
+}
+
+.spider-control__healthBar.is-up {
+  background: #f0fdf4;
+  border: 1px solid #bbf7d0;
+  color: #166534;
+}
+
+.spider-control__healthBar.is-down {
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  color: #991b1b;
+}
+
+.healthBar-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.is-up .healthBar-dot {
+  background: #16a34a;
+  box-shadow: 0 0 0 3px rgba(22, 163, 74, 0.15);
+}
+
+.is-down .healthBar-dot {
+  background: #ef4444;
+  box-shadow: 0 0 0 3px rgba(239, 68, 68, 0.15);
+}
+
+/* T89：状态列里"采集端没起"的行动指引 */
+.collector-down-hint {
+  margin-top: 4px;
+  font-size: 12px;
+  color: #ef4444;
+  line-height: 1.4;
 }
 
 .spider-control__stat strong {

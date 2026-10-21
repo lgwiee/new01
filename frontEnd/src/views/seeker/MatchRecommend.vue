@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, onMounted, onUnmounted, nextTick } from 'vue'
+import { ref, computed, onMounted, onUnmounted, nextTick, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import gsap from 'gsap'
 import { ScrollTrigger } from 'gsap/ScrollTrigger'
@@ -55,6 +55,41 @@ const onlyNamedCompany = ref(false)
 const SOURCE_LABEL = { boss: 'BOSS', zhilian: '智联', liepin: '猎聘' }
 const sourceLabel = (s) => SOURCE_LABEL[s] || (s || '未知来源')
 
+// T89（2026-10-21）任务2：「全部」tab 下按平台轮转交错 —— **只换展示顺序**，
+// 分数、召回都不动。背景：技能维改 F1 后分源仍不均衡（猎聘无 JD 岗位标题级
+// 技能少、分容易偏低是老问题，反向的 boss 扎堆也一样），按纯分数排一屏
+// 可能全是同一个来源。交错后 boss → zhilian → liepin 各出一条轮流来，
+// 每个平台内部仍按分数降序；未知来源/老数据排在已知平台之后，不丢。
+// 单独选中某平台 tab 时保持原样（纯分数序）。
+const PLATFORM_ORDER = ['boss', 'zhilian', 'liepin']
+
+function interleaveByPlatform(list) {
+  const buckets = new Map()
+  for (const m of list) {
+    const key = m.source || ''
+    if (!buckets.has(key)) buckets.set(key, [])
+    buckets.get(key).push(m)
+  }
+  // 已知平台按固定顺序在前，未知/老数据来源垫后
+  const keys = PLATFORM_ORDER.filter((k) => buckets.has(k))
+  for (const k of buckets.keys()) if (!keys.includes(k)) keys.push(k)
+
+  const out = []
+  // 每一轮从每个非空桶各取一条；全部取空即结束。入参本身已按分数降序，
+  // 桶内 shift 出来的顺序就是该平台的分数序，不需要再排。
+  for (let progressed = true; progressed;) {
+    progressed = false
+    for (const k of keys) {
+      const bucket = buckets.get(k)
+      if (bucket.length) {
+        out.push(bucket.shift())
+        progressed = true
+      }
+    }
+  }
+  return out
+}
+
 const displayedMatches = computed(() => {
   let list = sortedMatches.value
   // 平台筛选（2026-10-21）
@@ -67,6 +102,10 @@ const displayedMatches = computed(() => {
   // 排除已收藏（2026-10-21）
   if (excludeFavorite.value) {
     list = list.filter((m) => !favJobIds.value.has(Number(m.jobId)))
+  }
+  // T89 任务2：仅「全部」视图做交错；单平台视图保持纯分数序
+  if (sourceFilter.value === 'all') {
+    list = interleaveByPlatform(list)
   }
   return list
 })
@@ -160,7 +199,10 @@ async function loadRecommend() {
     // 不参与五维总分，也不该拖慢匹配的出结果速度 —— 拉不到就整行不显示。
     loadCredibility()
 
-    // 动画
+    // 动画。T89：刷新路径也要 resetRings —— 上一次动画把 ringAnimated 置成了 true，
+    // 不重置的话 animateRings 会 early-return，刷新后的新数据（尤其新 jobId）
+    // 环会停在 0% 或残留旧值（8bce154 的遗留问题，与缓存恢复同根因）。
+    resetRings()
     nextTick(initAnimation)
     nextTick(animateRings)
   } catch (e) {
@@ -221,18 +263,24 @@ function dashOffset(radius, percent) {
   return circumference - (percent / 100) * circumference
 }
 
-const ringProgresses = ref([])
+// T89（2026-10-21）：进度环改按 jobId 索引。原实现按「列表序号」索引，
+// 但动画按 matches 的序号填、模板按 displayedMatches 的序号读 —— 只要开了
+// 任何筛选（平台 tab / 只看具体公司 / 排除已收藏），两张序号就对不上，
+// 环里显示的会是「另一张卡」的分数。按 jobId 一对一，筛选怎么变都不会串卡。
+const ringProgresses = ref({})
 const ringAnimated = ref(false)
 
 function resetRings() {
-  ringProgresses.value = matches.value.map(() => 0)
+  ringProgresses.value = {}
   ringAnimated.value = false
 }
 
 function animateRings() {
   const prefersReduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches
   if (prefersReduced) {
-    ringProgresses.value = matches.value.map(m => m.matchScore)
+    const target = {}
+    matches.value.forEach(m => { target[m.jobId] = m.matchScore })
+    ringProgresses.value = target
     ringAnimated.value = true
     return
   }
@@ -247,7 +295,7 @@ function animateRings() {
       delay: i * 0.1,
       ease: 'power2.out',
       onUpdate() {
-        ringProgresses.value[i] = Math.round(start.val)
+        ringProgresses.value[match.jobId] = Math.round(start.val)
       }
     })
   })
@@ -394,6 +442,14 @@ function restoreCache() {
     matches.value = c.matches
     if (c.stats) stats.value = c.stats
     if (Array.isArray(c.favJobIds)) favJobIds.value = new Set(c.favJobIds)
+    // T89 任务1：筛选状态一并恢复（平台 tab / 只看具体公司 / 排除已收藏），
+    // 否则从详情页返回后选择会被打回默认值。取值做校验，脏缓存不采纳。
+    if (c.filters) {
+      const validSources = ['all', ...PLATFORM_ORDER]
+      if (validSources.includes(c.filters.sourceFilter)) sourceFilter.value = c.filters.sourceFilter
+      onlyNamedCompany.value = c.filters.onlyNamedCompany === true
+      excludeFavorite.value = c.filters.excludeFavorite === true
+    }
     return true
   } catch {
     return false
@@ -405,7 +461,13 @@ function saveCache() {
     sessionStorage.setItem(CACHE_KEY(), JSON.stringify({
       matches: matches.value,
       stats: stats.value,
-      favJobIds: Array.from(favJobIds.value || [])
+      favJobIds: Array.from(favJobIds.value || []),
+      // T89 任务1：筛选状态入缓存，返回时原样恢复
+      filters: {
+        sourceFilter: sourceFilter.value,
+        onlyNamedCompany: onlyNamedCompany.value,
+        excludeFavorite: excludeFavorite.value
+      }
     }))
   } catch {
     /* 超配额/隐私模式：缓存失败不影响功能 */
@@ -427,6 +489,11 @@ const sourceFilter = ref('all')
 const excludeFavorite = ref(false)
 const favJobIds = ref(new Set())
 
+// T89 任务1：筛选状态一变就落缓存 —— saveCache 只在 loadRecommend /
+// loadFavoriteIds 里调用的话，用户改完筛选再进详情页，返回时就被打回默认值了。
+// （watch 在 setup 期立即求值，必须放在上面三个 ref 声明之后，否则 TDZ 报错）
+watch([sourceFilter, onlyNamedCompany, excludeFavorite], () => saveCache())
+
 async function loadFavoriteIds() {
   try {
     const uid = useUserStore().userInfo?.id
@@ -444,10 +511,26 @@ onMounted(() => {
   resetRings()
   // 2026-10-21（用户要求）：从匹配详情页返回时**不要**自动重新算一遍（几千个岗位打分很重，
   // 而且结果通常没变）。优先用本会话缓存恢复；要最新数据点「刷新」按钮。
-  if (!restoreCache()) {
+  if (restoreCache()) {
+    // T89 任务1（bug 修复根因在这）：restoreCache 只填了 matches，
+    // ringProgresses 没人填充 → 环全部停在 0%。这里补上：先重置，
+    // 再在 DOM 渲染后（nextTick）动画到各自的 matchScore。
+    // initAnimation 也一并补上，否则返回后卡片入场动画缺失。
+    nextTick(() => {
+      initAnimation()
+      animateRings()
+    })
+    // 可信度不进缓存（体积大、时效性强），恢复后单独补拉，卡片提示行才不会消失
+    loadCredibility()
+  } else {
     loadRecommend()
   }
   loadAiQuota()
+  // T89 任务1：「排除已收藏」依赖的 favJobIds 在 8bce154 里从没被加载过
+  // （loadFavoriteIds 定义了但零调用点，勾了也不起作用）。恢复路径先用
+  // 缓存值顶着（避免首帧闪动），这里再拉一次最新收藏 —— 用户刚在详情页
+  // 收藏过的岗位，返回后就能被「排除已收藏」正确过滤。
+  loadFavoriteIds()
 })
 
 onUnmounted(() => {
@@ -630,7 +713,7 @@ onUnmounted(() => {
                     stroke-width="8"
                     stroke-linecap="round"
                     :stroke-dasharray="2 * Math.PI * 40"
-                    :stroke-dashoffset="dashOffset(40, ringProgresses[index] || 0)"
+                    :stroke-dashoffset="dashOffset(40, ringProgresses[match.jobId] || 0)"
                     transform="rotate(-90 50 50)"
                     style="transition: stroke-dashoffset 0.05s linear;"
                   />
@@ -640,7 +723,7 @@ onUnmounted(() => {
                     <span
                       class="match-ring__score"
                       :style="{ color: match.bandColor }"
-                    >{{ ringProgresses[index] || 0 }}</span>
+                    >{{ ringProgresses[match.jobId] || 0 }}</span>
                     <span class="match-ring__pct">%</span>
                   </div>
                 </div>

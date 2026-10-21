@@ -1,0 +1,54 @@
+package com.smartrecruit.admin.controller;
+
+import com.smartrecruit.admin.service.CollectorOpsService;
+import com.smartrecruit.common.result.Result;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+import java.util.Map;
+
+/**
+ * 采集端运维端点（T89）：环境检查 / 启动采集端。
+ *
+ * <p>背景：task 47 因采集端 8000 未启动而失败（Connection refused），
+ * 采集台页面上却只显示"失败"，管理员无从知道要先拉起采集端。
+ * 这两个端点把「探测 + 拉起」暴露给管理台页面。
+ *
+ * <p><b>安全</b>：两个端点都挂在 {@code /api/admin/**} 下，
+ * 由 {@code SecurityConfig} 注册的 {@code AdminOnlyAuthFilter} 统一拦截
+ * （无 token → 401；role≠1 → 403），无需也不应在这里再写一层判定。
+ * {@code /start} 只执行服务内写死的白名单脚本，不接受任何外部命令。
+ *
+ * <p><b>超时提醒</b>：{@code /start} 在采集端需要冷启动时最长阻塞约 60s，
+ * 前端调用必须单独放大 axios 超时（全局默认 10s 会把它掐死）。
+ */
+@Slf4j
+@RestController
+@RequestMapping("/api/admin/collector")
+@RequiredArgsConstructor
+public class CollectorOpsController {
+
+    private final CollectorOpsService collectorOpsService;
+
+    /**
+     * 环境检查：探测 {@code http://127.0.0.1:8000/health}。
+     * DOWN 是正常答案（200 + up:false），不是接口错误 —— 页面要的是状态。
+     */
+    @GetMapping("/health")
+    public Result<Map<String, Object>> health() {
+        return Result.success(collectorOpsService.health());
+    }
+
+    /**
+     * 启动采集端：未运行时执行白名单脚本 {@code E:\ds\start-collector.ps1}
+     * 并轮询健康检查最多 60s；已在运行则直接返回（幂等）。
+     */
+    @PostMapping("/start")
+    public Result<Map<String, Object>> start() {
+        return Result.success(collectorOpsService.start());
+    }
+}

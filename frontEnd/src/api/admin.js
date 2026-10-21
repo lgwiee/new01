@@ -41,3 +41,9 @@ export const getApplicationFunnelTrend = (params) =>
   request.get('/admin/application-funnel/trend', { params })
 
 export const getApplicationWeeklyDigest = () => request.get('/admin/application-funnel/weekly-digest')
+
+// ── 采集端运维（T89）：环境检查 / 启动采集端 ─────────────────────────
+// start 在采集端冷启动时后端要轮询 /health 最多 60s，
+// axios 全局默认 10s 超时会把这个请求掐死 —— 这里单独放大到 90s。
+export const checkCollectorHealth = () => request.get('/admin/collector/health')
+export const startCollector = () => request.post('/admin/collector/start', {}, { timeout: 90000 })
