@@ -3,7 +3,8 @@ import { ref, onMounted, computed, watch, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { Location, Money, ArrowLeft, TopRight } from '@element-plus/icons-vue'
-import { getRecommendDetail, explainMatch } from '@/api/match'
+import { getRecommendDetail, explainMatch, getMatchHistory, saveMatch, toggleFavorite, toggleIgnore } from '@/api/match'
+import { useUserStore } from '@/store/user'
 import { getJobCredibility } from '@/api/job'
 import { createApplication } from '@/api/application'
 import {
@@ -139,11 +140,75 @@ async function loadDetail() {
     // T19：可信度单独拉，与匹配详情并行失败互不影响。
     // 它不参与五维总分，也不该因为拿不到就阻断匹配详情的展示。
     loadCredibility()
+    // 2026-10-21：同步收藏/忽略状态（按 jobId 在匹配历史里找这条记录）
+    loadFavoriteState()
   } catch (e) {
     console.error('加载匹配详情失败:', e)
     errorMsg.value = '加载失败，请稍后重试'
   } finally {
     loading.value = false
+  }
+}
+
+// ==================== 收藏 / 忽略（2026-10-21 用户要求）====================
+// 后端 PUT /api/match/favorite|ignore/{matchId} 要 matchId，而详情页只有 resumeId+jobId。
+// 做法：先在「匹配历史」里按 jobId 找已有记录；找不到就 POST /api/match/save 落一条
+// （saveOrUpdate 幂等，已有会复用），再用返回的 id 切换。
+const userStore = useUserStore()
+const matchId = ref(null)
+const isFavorite = ref(0)
+const isIgnored = ref(0)
+
+async function loadFavoriteState() {
+  try {
+    const uid = userStore.userInfo?.id
+    if (!uid) return
+    const res = await getMatchHistory(uid)
+    const hit = (res?.data || []).find((r) => Number(r.jobId) === jobId)
+    if (hit) {
+      matchId.value = hit.id
+      isFavorite.value = hit.isFavorite ?? 0
+      isIgnored.value = hit.isIgnored ?? 0
+    }
+  } catch {
+    /* 拿不到状态不影响详情展示 */
+  }
+}
+
+async function ensureMatchId() {
+  if (matchId.value) return matchId.value
+  const uid = userStore.userInfo?.id
+  if (!uid) {
+    ElMessage.warning('请先登录')
+    return null
+  }
+  try {
+    const saved = await saveMatch(uid, resumeId, jobId)
+    matchId.value = saved?.data?.id || null
+    if (matchId.value) {
+      isFavorite.value = saved?.data?.isFavorite ?? 0
+      isIgnored.value = saved?.data?.isIgnored ?? 0
+    }
+  } catch (e) {
+    ElMessage.error(e?.response?.data?.message || '保存匹配记录失败')
+  }
+  return matchId.value
+}
+
+async function toggleMatchState(kind) {
+  const id = await ensureMatchId()
+  if (!id) return
+  try {
+    const res = kind === 'favorite' ? await toggleFavorite(id) : await toggleIgnore(id)
+    if (res?.code === 200) {
+      const field = kind === 'favorite' ? isFavorite : isIgnored
+      field.value = field.value === 1 ? 0 : 1
+      ElMessage.success(field.value === 1 ? (kind === 'favorite' ? '已收藏' : '已忽略') : '已取消')
+    } else {
+      ElMessage.warning(res?.message || '操作失败')
+    }
+  } catch (e) {
+    ElMessage.error(e?.response?.data?.message || '操作失败')
   }
 }
 
@@ -388,6 +453,16 @@ onMounted(loadDetail)
         <el-icon><ArrowLeft /></el-icon>
         返回
       </button>
+
+      <!-- 2026-10-21：详情页也能收藏/忽略（原来只有匹配历史的行有徽标，没有入口） -->
+      <div class="top-bar__actions">
+        <button class="fav-btn" :class="{ 'is-on': isFavorite === 1 }" @click="toggleMatchState('favorite')">
+          {{ isFavorite === 1 ? '已收藏' : '收藏' }}
+        </button>
+        <button class="fav-btn" :class="{ 'is-on': isIgnored === 1 }" @click="toggleMatchState('ignore')">
+          {{ isIgnored === 1 ? '已忽略' : '忽略' }}
+        </button>
+      </div>
     </div>
 
     <!-- Loading -->
@@ -714,6 +789,25 @@ onMounted(loadDetail)
   font-family: inherit;
   transition: all 0.2s;
 }
+
+.top-bar__actions {
+  display: flex;
+  gap: 8px;
+}
+
+.fav-btn {
+  padding: 6px 14px;
+  font-size: 0.875rem;
+  color: #57534e;
+  background: #fff;
+  border: 1px solid #e7e5e4;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+
+.fav-btn:hover { border-color: #f97316; color: #f97316; }
+.fav-btn.is-on { background: #fff7ed; border-color: #fdba74; color: #c2410c; font-weight: 600; }
 
 .back-btn:hover {
   background: #f5f5f4;

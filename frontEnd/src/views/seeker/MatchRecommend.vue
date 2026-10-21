@@ -55,14 +55,22 @@ const onlyNamedCompany = ref(false)
 const SOURCE_LABEL = { boss: 'BOSS', zhilian: '智联', liepin: '猎聘' }
 const sourceLabel = (s) => SOURCE_LABEL[s] || (s || '未知来源')
 
-const displayedMatches = computed(() =>
-  onlyNamedCompany.value
-    ? sortedMatches.value.filter((m) => !m.company.anonymous)
-    : sortedMatches.value
-)
-const hiddenByFilter = computed(() =>
-  onlyNamedCompany.value ? sortedMatches.value.length - displayedMatches.value.length : 0
-)
+const displayedMatches = computed(() => {
+  let list = sortedMatches.value
+  // 平台筛选（2026-10-21）
+  if (sourceFilter.value !== 'all') {
+    list = list.filter((m) => (m.source || '') === sourceFilter.value)
+  }
+  if (onlyNamedCompany.value) {
+    list = list.filter((m) => !m.company.anonymous)
+  }
+  // 排除已收藏（2026-10-21）
+  if (excludeFavorite.value) {
+    list = list.filter((m) => !favJobIds.value.has(Number(m.jobId)))
+  }
+  return list
+})
+const hiddenByFilter = computed(() => sortedMatches.value.length - displayedMatches.value.length)
 
 // -- 数据加载 --
 async function loadRecommend() {
@@ -144,6 +152,8 @@ async function loadRecommend() {
       ? Math.round(matches.value.reduce((s, m) => s + m.matchScore, 0) / total)
       : 0
     stats.value = { totalMatches: total, avgScore: avg }
+    // 2026-10-21：把结果写进 sessionStorage —— 从详情页返回时直接复用，不再重算
+    saveCache()
 
     // T19：补拉岗位可信度。刻意**放在匹配结果之后**单独拉：
     // 可信度是"岗位 vs 真实性"，与匹配分（岗位 vs 简历）是两件事，
@@ -370,9 +380,73 @@ function switchTab(tab) {
   }
 }
 
+// ── 结果缓存（2026-10-21）────────────────────────────────────────────
+// 目的：从详情页返回时不自动重算（用户要求「复用刷新按钮」）。
+// 只放 sessionStorage：关标签页即失效，不会让"昨天的结果"冒充今天。
+const CACHE_KEY = () => 'match-cache:' + (useUserStore().userInfo?.id || 'anon')
+
+function restoreCache() {
+  try {
+    const raw = sessionStorage.getItem(CACHE_KEY())
+    if (!raw) return false
+    const c = JSON.parse(raw)
+    if (!c || !Array.isArray(c.matches) || c.matches.length === 0) return false
+    matches.value = c.matches
+    if (c.stats) stats.value = c.stats
+    if (Array.isArray(c.favJobIds)) favJobIds.value = new Set(c.favJobIds)
+    return true
+  } catch {
+    return false
+  }
+}
+
+function saveCache() {
+  try {
+    sessionStorage.setItem(CACHE_KEY(), JSON.stringify({
+      matches: matches.value,
+      stats: stats.value,
+      favJobIds: Array.from(favJobIds.value || [])
+    }))
+  } catch {
+    /* 超配额/隐私模式：缓存失败不影响功能 */
+  }
+}
+
+// ── 平台筛选 + 排除已收藏（2026-10-21 用户要求）──────────────────────
+// 平台：全部 / BOSS / 智联 / 猎聘（数据来自后端 RecommendItem.source）
+// 排除已收藏：按 jobId 与「我的匹配历史」里 isFavorite=1 的记录比对
+/** 平台筛选按钮（2026-10-21 用户要求：平台区分按钮放在智能匹配页）。 */
+const platformOptions = [
+  { label: '全部', value: 'all' },
+  { label: 'BOSS', value: 'boss' },
+  { label: '智联', value: 'zhilian' },
+  { label: '猎聘', value: 'liepin' }
+]
+const sourceCount = (src) => matches.value.filter((m) => (m.source || '') === src).length
+const sourceFilter = ref('all')
+const excludeFavorite = ref(false)
+const favJobIds = ref(new Set())
+
+async function loadFavoriteIds() {
+  try {
+    const uid = useUserStore().userInfo?.id
+    if (!uid) return
+    const res = await getMatchHistory(uid)
+    const ids = (res?.data || []).filter((r) => r.isFavorite === 1).map((r) => Number(r.jobId))
+    favJobIds.value = new Set(ids)
+    saveCache()
+  } catch {
+    /* 拿不到就当作没有收藏 */
+  }
+}
+
 onMounted(() => {
   resetRings()
-  loadRecommend()
+  // 2026-10-21（用户要求）：从匹配详情页返回时**不要**自动重新算一遍（几千个岗位打分很重，
+  // 而且结果通常没变）。优先用本会话缓存恢复；要最新数据点「刷新」按钮。
+  if (!restoreCache()) {
+    loadRecommend()
+  }
   loadAiQuota()
 })
 
@@ -501,12 +575,27 @@ onUnmounted(() => {
               <div class="stat-label">推荐优先查看</div>
             </div>
             <div class="stat-right">
+              <!-- 2026-10-21：平台筛选（用户要的「平台区分按钮」） -->
+              <div class="platform-tabs">
+                <button
+                  v-for="opt in platformOptions"
+                  :key="opt.value"
+                  class="platform-tabs__item"
+                  :class="{ 'is-active': sourceFilter === opt.value }"
+                  @click="sourceFilter = opt.value"
+                >{{ opt.label }}<span v-if="opt.value !== 'all'" class="platform-tabs__count">{{ sourceCount(opt.value) }}</span></button>
+              </div>
               <!-- 2026-10-21：仅查看具体公司（猎头/匿名岗位公司名是「某XX公司」） -->
               <label class="only-named-toggle" title="猎头/匿名岗位的公司名是「某XX公司」，打开后只在列表里隐藏它们">
                 <input v-model="onlyNamedCompany" type="checkbox" />
                 <span>只看具体公司</span>
-                <span v-if="hiddenByFilter > 0" class="only-named-toggle__count">已隐藏 {{ hiddenByFilter }}</span>
               </label>
+              <!-- 2026-10-21：排除已收藏 -->
+              <label class="only-named-toggle" title="隐藏你在「匹配历史」里已收藏的岗位">
+                <input v-model="excludeFavorite" type="checkbox" />
+                <span>排除已收藏</span>
+              </label>
+              <span v-if="hiddenByFilter > 0" class="only-named-toggle__count">已隐藏 {{ hiddenByFilter }}</span>
               <button class="refresh-btn" @click="loadRecommend">
                 <el-icon><RefreshRight /></el-icon>
                 刷新
@@ -974,6 +1063,37 @@ onUnmounted(() => {
 .match-source--liepin { background: #f5f3ff; color: #6d28d9; border-color: #ddd6fe; }
 .match-source--zhilian { background: #eff6ff; color: #1d4ed8; border-color: #dbeafe; }
 .match-source--boss { background: #f0fdf4; color: #15803d; border-color: #dcfce7; }
+
+.platform-tabs {
+  display: inline-flex;
+  gap: 4px;
+  padding: 3px;
+  background: #f5f5f4;
+  border-radius: 999px;
+}
+
+.platform-tabs__item {
+  padding: 4px 12px;
+  font-size: 0.8125rem;
+  color: #57534e;
+  background: transparent;
+  border: none;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.platform-tabs__item.is-active {
+  background: #fff;
+  color: #c2410c;
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0,0,0,.06);
+}
+
+.platform-tabs__count {
+  margin-left: 4px;
+  color: #a8a29e;
+  font-size: 0.75rem;
+}
 
 .only-named-toggle {
   display: inline-flex;
