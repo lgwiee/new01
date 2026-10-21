@@ -47,8 +47,10 @@ import java.util.List;
  * 避开了预热线程无 token 导致的 Feign 401），并把结果用与线上<b>完全一致</b>的 key
  * （{@code match:rec:{resumeId}:{poolVersion}:{limit}:{perSourceLimit}}）写进 Redis。
  * 覆盖前端两种口径：{@code perSourceLimit=0}（全局前 20）与 {@code perSourceLimit=20}（每源前 20）。
- * 验收：重启后<b>第一条</b> {@code /recommend} 直接命中缓存（&lt;300ms），且
- * {@code redis-cli KEYS 'match:*'} 在<b>没有任何用户请求前</b>就能看到这 2 个键。
+ * 验收（T94 原始口径，T95 扩展）：重启后<b>第一条</b> {@code /recommend} 直接命中缓存（&lt;300ms），
+ * 且 {@code redis-cli KEYS 'match:*'} 在<b>没有任何用户请求前</b>就能看到
+ * <b>所有</b>已解析简历的键（每个简历 2 个：perSourceLimit=0 与 20；
+ * 当前 parse_status=1 共 2 份 ⇒ 4 个键）。
  */
 @Slf4j
 @Component
@@ -70,11 +72,20 @@ public class MatchWarmupListener implements ApplicationListener<ApplicationReady
     private void warmup() {
         long start = System.currentTimeMillis();
         try {
-            // 1) 第一份已解析简历（真实数据）。查不到就跳过并记录原因（INFO 级即可）。
-            ResumeDTO resume = resumeWarmupMapper.firstParsedResume();
-            if (resume == null) {
+            // 1) 全部已解析简历（真实数据）。T95 起不再只取第一份 —— demo 用户用的是
+            //    resumeId=20，T94 只预热 resumeId=1 导致它的首个 recommend 仍冷算。
+            //    最多取「最近创建的 5 份」(ORDER BY created_at DESC)，超出部分日志提示跳过，
+            //    避免以后简历多了把启动拖慢。
+            int totalParsed = resumeWarmupMapper.countParsedResumes();
+            List<ResumeDTO> resumes = resumeWarmupMapper.recentParsedResumes(5);
+            if (resumes == null || resumes.isEmpty()) {
                 log.info("WARMUP skipped: 库里没有已解析简历 (parse_status=1)");
                 return;
+            }
+            int skipped = Math.max(0, totalParsed - resumes.size());
+            if (skipped > 0) {
+                log.info("WARMUP 已解析简历共 {} 份，超出 5 份上限，仅预热最近创建的 5 份，跳过 {} 份",
+                        totalParsed, skipped);
             }
 
             // 2) 在招岗位（真实数据，与 /list 的 status=1 口径一致）。
@@ -88,32 +99,36 @@ public class MatchWarmupListener implements ApplicationListener<ApplicationReady
             //    Redis 不可用时为 null，这时只热 JIT、不写缓存（与线上降级一致）。
             String poolVersion = recommendCache.poolVersion();
 
-            // 4) T94：复用与线上逐字节一致的推荐核心（召回→重排→排序→截断），
-            //    既把 JIT / 关系图 / 岗位技能 / 打分链路都热起来，
-            //    又把结果按线上相同的 key 写进 Redis —— 用户第一条请求直接命中，不再重算。
-            //    前端两种口径都在用：perSourceLimit=0（全局前 20）与 perSourceLimit=20（每源前 20）。
+            // 4) T94→T95：逐份简历预热推荐缓存。每份写两个 key（perSourceLimit=0 与 20），
+            //    覆盖前端两种口径，确保<b>任意</b>已解析简历的首个 recommend 都命中缓存、不再重算。
+            //    复用与线上逐字节一致的推荐核心（召回→重排→排序→截断），JIT / 关系图 /
+            //    岗位技能 / 打分链路也都热起来。单份失败不影响其他份 / 不影响服务可用。
             int[][] specs = {{20, 0}, {20, 20}};
-            for (int[] spec : specs) {
-                int limit = spec[0];
-                int perSourceLimit = spec[1];
-                String key = recommendCache.buildKey(resume.getId(), poolVersion, limit, perSourceLimit);
-                try {
-                    List<RecommendItem> items = matchService.doRecommend(resume, jobs, limit, perSourceLimit);
-                    // 已经命中（理论上首启不会）则不覆盖；poolVersion 为 null 时不写（Redis 不可用）。
-                    if (poolVersion != null && recommendCache.get(key) == null) {
-                        recommendCache.set(key, items);
+            int warmed = 0;
+            for (ResumeDTO resume : resumes) {
+                for (int[] spec : specs) {
+                    int limit = spec[0];
+                    int perSourceLimit = spec[1];
+                    String key = recommendCache.buildKey(resume.getId(), poolVersion, limit, perSourceLimit);
+                    try {
+                        List<RecommendItem> items = matchService.doRecommend(resume, jobs, limit, perSourceLimit);
+                        // 已经命中（理论上首启不会）则不覆盖；poolVersion 为 null 时不写（Redis 不可用）。
+                        if (poolVersion != null && recommendCache.get(key) == null) {
+                            recommendCache.set(key, items);
+                        }
+                        warmed++;
+                        log.info("WARMUP 预热推荐缓存：resumeId={} key={} ({} 条, limit={}, perSourceLimit={})",
+                                resume.getId(), key, items.size(), limit, perSourceLimit);
+                    } catch (Exception e) {
+                        // 单组失败不影响该简历的另一组 / 其他简历 / 服务可用。
+                        log.warn("WARMUP 预热单组失败 resumeId={} key={}: {}", resume.getId(), key, e.getMessage());
                     }
-                    log.info("WARMUP 预热推荐缓存：key={} ({} 条, limit={}, perSourceLimit={})",
-                            key, items.size(), limit, perSourceLimit);
-                } catch (Exception e) {
-                    // 单组失败不影响另一组 / 不影响服务可用。
-                    log.warn("WARMUP 预热单组失败 key={}: {}", key, e.getMessage());
                 }
             }
 
             long elapsed = System.currentTimeMillis() - start;
-            log.info("WARMUP done in {}ms (resumeId={}, poolVersion={}, onSaleJobs={})",
-                    elapsed, resume.getId(), poolVersion, jobs.size());
+            log.info("WARMUP done in {}ms (resumes={}, skipped={}, warmedKeys={}, poolVersion={}, onSaleJobs={})",
+                    elapsed, resumes.size(), skipped, warmed, poolVersion, jobs.size());
         } catch (Exception e) {
             // 预热失败绝不能影响服务可用：降级为 WARN，不抛、不阻断。
             log.warn("WARMUP 预热失败（不影响服务可用）：{}", e.getMessage(), e);

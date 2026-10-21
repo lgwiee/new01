@@ -1,6 +1,7 @@
 package com.smartrecruit.admin.controller;
 
 import com.smartrecruit.admin.service.CollectorOpsService;
+import com.smartrecruit.admin.task.CollectorWatchdog;
 import com.smartrecruit.common.result.Result;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -9,6 +10,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
@@ -33,14 +35,21 @@ import java.util.Map;
 public class CollectorOpsController {
 
     private final CollectorOpsService collectorOpsService;
+    /** T95 任务3：看门狗，用于把自愈状态挂到 /health 响应里。 */
+    private final CollectorWatchdog collectorWatchdog;
 
     /**
      * 环境检查：探测 {@code http://127.0.0.1:8000/health}。
      * DOWN 是正常答案（200 + up:false），不是接口错误 —— 页面要的是状态。
+     *
+     * <p>T95 任务3：响应里<b>只新增</b> {@code watchdog} 字段（lastProbeAt / lastStartAt /
+     * startCount），原有字段结构完全不变。
      */
     @GetMapping("/health")
     public Result<Map<String, Object>> health() {
-        return Result.success(collectorOpsService.health());
+        Map<String, Object> h = collectorOpsService.health();
+        h.put("watchdog", collectorWatchdog.status());
+        return Result.success(h);
     }
 
     /**
@@ -50,5 +59,18 @@ public class CollectorOpsController {
     @PostMapping("/start")
     public Result<Map<String, Object>> start() {
         return Result.success(collectorOpsService.start());
+    }
+
+    /**
+     * T95 任务3：记录「人工停止」标记。看门狗在标记后 10 分钟内不会自动拉起采集端，
+     * 便于维护 / 排错时临时关掉采集端而不被看门狗立刻拉起。
+     */
+    @PostMapping("/stop")
+    public Result<Map<String, Object>> stop() {
+        collectorOpsService.markManualStop();
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("marked", true);
+        data.put("note", "已记录人工停止标记，看门狗 10 分钟内不会自动拉起采集端");
+        return Result.success(data);
     }
 }

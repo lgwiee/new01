@@ -3,6 +3,7 @@ package com.smartrecruit.job.credibility;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.smartrecruit.job.cache.JobCacheService;
 import com.smartrecruit.job.company.CompanyVerification;
 import com.smartrecruit.job.company.CompanyVerifyService;
 import com.smartrecruit.job.entity.Job;
@@ -55,6 +56,8 @@ public class CredibilityPersistenceService {
     private final SpiderLogMapper spiderLogMapper;
     private final CompanyVerifyService companyVerifyService;
     private final ObjectMapper objectMapper;
+    /** T95 任务2：读路径缓存 buildContext 用。岗位数据一变 poolVersion 必 bump，缓存自动失效。 */
+    private final JobCacheService jobCache;
 
     /** 回填一次最多处理多少条。留上限是为了让端点能在超时前返回、可分多次跑完。 */
     public static final int BACKFILL_MAX_BATCH = 500;
@@ -74,6 +77,54 @@ public class CredibilityPersistenceService {
                 jobMapper.countDuplicatePosts(CredibilityConstants.DUP_POSTS_THRESHOLD),
                 spiderLogMapper.selectAllUrlHashes()
         );
+    }
+
+    // ==================== 读路径上下文缓存（T95 任务2） ====================
+
+    /**
+     * T95 任务2：读路径（列表 / 详情 / 统计）用的「跨岗位上下文」。
+     *
+     * <p>原实现每次列表请求都重算 3 条 SQL（countSkillsByJob 全表扫描 +
+     * countDuplicatePosts 全表扫描 + selectAllUrlHashes），这是 size=20 这类小页
+     * 固定开销的主要来源。上下文只随岗位数据变化，而变化时 {@code job:pool:version}
+     * 必然 bump（入库 / 上下线 / 投稿都会 bump），所以按 poolVersion 缓存即可：
+     * 数据不变 → 复用；数据一变 → 缓存键变 → 重新构建。评分结论与 GT 口径逐字不变。
+     *
+     * <p>缓存只放一条（当前版本），用 synchronized 保护读写；池版本变化即换键，
+     * 不会读到上一个版本的过期上下文。Redis 不可用时 poolVersion 取不到 → 退化为实时构建，
+     * 绝不因为缓存组件不可用让接口 500。
+     */
+    private final Object ctxLock = new Object();
+    private String ctxCacheKey;
+    private CredibilityContext ctxCacheValue;
+
+    public CredibilityContext buildContextForRead() {
+        String v = safePoolVersion();
+        if (v != null) {
+            synchronized (ctxLock) {
+                if (v.equals(ctxCacheKey) && ctxCacheValue != null) {
+                    return ctxCacheValue;
+                }
+            }
+        }
+        CredibilityContext ctx = buildContext();
+        if (v != null) {
+            synchronized (ctxLock) {
+                ctxCacheKey = v;
+                ctxCacheValue = ctx;
+            }
+        }
+        return ctx;
+    }
+
+    private String safePoolVersion() {
+        try {
+            String v = jobCache.poolVersion();
+            // poolVersion() 在 Redis 异常时返回 "unavailable"，这种 sentinel 不应作为缓存键。
+            return (v == null || "unavailable".equals(v)) ? null : v;
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     // ==================== 写入路径 ====================

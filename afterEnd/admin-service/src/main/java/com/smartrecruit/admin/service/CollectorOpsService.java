@@ -57,6 +57,9 @@ public class CollectorOpsService {
      */
     private final AtomicBoolean starting = new AtomicBoolean(false);
 
+    /** T95 任务3：人工停止标记时间戳；看门狗在标记后 10 分钟内不自动拉起。由 {@link #markManualStop()} 设置。 */
+    private volatile long manualStopAtMs = 0;
+
     public CollectorOpsService(@Value("${collector.base-url}") String baseUrl) {
         this.baseUrl = baseUrl;
 
@@ -155,6 +158,23 @@ public class CollectorOpsService {
         } finally {
             starting.set(false);
         }
+    }
+
+    /**
+     * T95 任务3：记录「人工停止」标记。管理台在主动停掉采集端（维护 / 排错）后调用，
+     * 看门狗在标记后 10 分钟内不会自动把它拉起，避免"刚停就被看门狗拉起来"。
+     */
+    public void markManualStop() {
+        manualStopAtMs = System.currentTimeMillis();
+        log.info("已记录采集端人工停止标记，看门狗 10 分钟内不会自动拉起");
+    }
+
+    /**
+     * T95 任务3：是否在最近的 {@code d} 内被人工停止过。看门狗据此跳过自动拉起。
+     */
+    public boolean isManualStopWithin(Duration d) {
+        return manualStopAtMs != 0
+                && (System.currentTimeMillis() - manualStopAtMs) < d.toMillis();
     }
 
     /** 采一次 /health：通 = up:true + 版本/平台；不通 = up:false + 原因。 */

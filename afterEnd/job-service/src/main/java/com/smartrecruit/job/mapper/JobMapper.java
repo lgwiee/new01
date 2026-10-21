@@ -25,6 +25,21 @@ public interface JobMapper extends BaseMapper<Job> {
                           @Param("source") String source);
 
     /**
+     * T95 任务2：与 {@link #searchJobs} 同条件（复用同一个 {@code <sql>} 片段）的 COUNT(*)，
+     * 单独拆出来是为了把"count 耗时"从"主查询耗时"里分离，便于定位小页固定开销。
+     *
+     * @return 在招岗位总数（status=1 + 各筛选条件）
+     */
+    long countSearchJobs(@Param("keyword") String keyword,
+                         @Param("city") String city,
+                         @Param("district") String district,
+                         @Param("experience") String experience,
+                         @Param("education") String education,
+                         @Param("industry") String industry,
+                         @Param("companyScale") String companyScale,
+                         @Param("source") String source);
+
+    /**
      * T72 §3：城市筛选的**原始数据源** —— {@code job.city} 的全部原值 + 各自岗位数。
      *
      * <p>返回 {@code [{city: "广州天河区", cnt: 9}, …]}（属性名与 SQL 的列别名一致）。

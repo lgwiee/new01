@@ -103,7 +103,26 @@ public class JobServiceImpl implements JobService {
         // 让旧路径完全不经过新代码，是满足这条要求最可靠的办法。
         if (!needComputedFilter) {
             long t0 = System.currentTimeMillis();
+
+            // T95 任务2：把 COUNT(*) 与主查询拆开计时（MP 默认把两者绑在一次 searchJobs 里）。
+            // 自己算 count，再关掉分页插件的自动 count，只取数据，段与段互不干扰。
+            long tCount0 = System.currentTimeMillis();
+            long total = jobMapper.countSearchJobs(
+                    request.getKeyword(),
+                    request.getCity(),
+                    districtParam,
+                    request.getExperience(),
+                    request.getEducation(),
+                    request.getIndustry(),
+                    request.getCompanyScale(),
+                    request.getSource()
+            );
+            long tCount = System.currentTimeMillis() - tCount0;
+
+            long tMain0 = System.currentTimeMillis();
             Page<Job> page = new Page<>(pageNo, size);
+            page.setSearchCount(false);   // 自己已算过 count，别让 MP 再发一次
+            page.setTotal(total);
             IPage<Job> result = jobMapper.searchJobs(
                     page,
                     request.getKeyword(),
@@ -115,8 +134,10 @@ public class JobServiceImpl implements JobService {
                     request.getCompanyScale(),
                     request.getSource()
             );
-            // T94 分段计时：这一段时间 = MyBatis-Plus 自动发的 COUNT(*) + 数据查询（含 ORDER BY 文件排序）。
-            long tSql = System.currentTimeMillis() - t0;
+            long tMain = System.currentTimeMillis() - tMain0;
+
+            // T95：buildContext() 现在走 buildContextForRead()（按 poolVersion 缓存，
+            // 免去每请求 3 条 SQL 的固定开销），这正是 size=20 慢的主因之一。
             long tDec0 = System.currentTimeMillis();
             decorate(result.getRecords(), buildContext());
             long tDec = System.currentTimeMillis() - tDec0;
@@ -124,10 +145,10 @@ public class JobServiceImpl implements JobService {
             IPage<JobListItemVO> voPage = toListItemPage(result);
             long tConv = System.currentTimeMillis() - tConv0;
             long tTotal = System.currentTimeMillis() - t0;
-            // 序列化（Jackson 把 voPage 写成 342KB JSON）发生在 Controller 返回之后，
-            // 本方法夹不到；它的耗时 = curl 实测总耗时 − 这里的 total。
-            log.info("[LIST-TIMING] default size={} total={} sql(含count)={}ms decorate={}ms convert={}ms total={}ms",
-                    size, result.getTotal(), tSql, tDec, tConv, tTotal);
+            // 序列化（Jackson 把 voPage 写成 JSON）发生在 Controller 返回之后，本方法夹不到；
+            // 它 ≈ curl 实测总耗时 − 下面 controller 段的 service 耗时，由 DSH 实测相减得到。
+            log.info("[LIST-TIMING] default size={} total={} count={}ms main={}ms decorate={}ms convert={}ms subtotal={}ms",
+                    size, total, tCount, tMain, tDec, tConv, (tCount + tMain + tDec + tConv));
             return voPage;
         }
 
@@ -319,8 +340,11 @@ public class JobServiceImpl implements JobService {
      * 这里只做委托 —— 入库时算与列表时算必须用同一份构建逻辑，
      * 两处各写一遍迟早漂移（表现为"新采进来的岗位和老岗位等级对不上"）。
      */
+    // T95 任务2：读路径走 buildContextForRead()（按 poolVersion 缓存 buildContext，
+    // 砍掉每请求 3 条 SQL 的固定开销，这正是 size=20 这种小页慢的主因之一）。
+    // 写入/回填路径仍用 credibilityPersistence.buildContext() 实时构建，保证 ingest 时结论正确。
     private CredibilityContext buildContext() {
-        return credibilityPersistence.buildContext();
+        return credibilityPersistence.buildContextForRead();
     }
 
     /** 手工切页：内存过滤后的结果没有分页插件可用，只能自己切。 */

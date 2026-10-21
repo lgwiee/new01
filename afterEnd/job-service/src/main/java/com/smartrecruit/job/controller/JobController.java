@@ -58,7 +58,13 @@ public class JobController {
      */
     @GetMapping("/list")
     public Result<IPage<JobListItemVO>> searchJobs(JobQueryRequest request) {
+        long t0 = System.currentTimeMillis();
         IPage<JobListItemVO> jobs = jobService.searchJobs(request);
+        long elapsed = System.currentTimeMillis() - t0;
+        // T95 任务2：controller 段 = service 耗时；序列化（Jackson 写 JSON）在返回之后发生，
+        // 其耗时 = curl 实测总耗时 − 这里的 elapsed，由 DSH 实测相减得到。
+        log.info("[LIST-CTRL] size={} service={}ms (序列化在返回之后，= curl总耗时 - 该值)",
+                request.getSize(), elapsed);
         return Result.success(jobs);
     }
 

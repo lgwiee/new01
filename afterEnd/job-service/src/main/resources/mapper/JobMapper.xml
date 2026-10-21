@@ -94,6 +94,12 @@
         ORDER BY published_at DESC, id DESC
     </select>
 
+    <!-- T95 任务2：与 searchJobs 同口径的 COUNT(*)，用于把 count 与主查询拆开计时。 -->
+    <select id="countSearchJobs" resultType="long">
+        SELECT COUNT(*) FROM job
+        <include refid="jobMatchConditions"/>
+    </select>
+
     <!-- T19：与 searchJobs 同条件，但**不分页**（没有 Page 参数，分页插件不会拦截），
          供 service 在内存里算出 employerType / credibilityLevel 后再过滤、再手动切页。
          T92：这条同时被列表（needComputedFilter 分支）与统计两个调用方使用，
