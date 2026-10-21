@@ -20,6 +20,9 @@ const router = useRouter()
 // 数据状态
 const jobs = ref([])
 const loading = ref(false)
+// T91 任务2：请求失败的原因。非空 → 渲染错误态（带重试），
+// 不再和"库里真的没岗位"共用一张空状态卡。
+const loadError = ref('')
 const total = ref(0)
 const currentPage = ref(1)
 const pageSize = ref(10)
@@ -78,7 +81,8 @@ const filterOptions = ref({
 // 获取筛选选项
 async function fetchFilterOptions() {
   try {
-    const res = await getFilterOptions()
+    // T91 任务3：3s 不回来就先放弃等它（页面主体是列表，不能让选项卡住整页）
+    const res = await withTimeout(getFilterOptions(), 3000, '筛选选项')
     filterOptions.value = res.data || {
       industry: [], city: [], districtsByCity: {}, experience: [], education: [],
       companyScale: [], employerType: [], credibilityLevel: [], source: []
@@ -226,8 +230,34 @@ function applyCustomFilter(key) {
 }
 
 // 获取职位列表
+/**
+ * T91 任务3：非主内容请求的超时兜底。
+ *
+ * ⚠️ 只给「筛选项 / 全局总数」这类配角用，**主列表 fetchJobs 不加**——
+ * 列表超时了用户就只能看到错误态，等于把一次慢请求变成一次白等。
+ * 配角超时的后果可控：筛选栏少几个标签、空态里少一个数字，页面照常能用。
+ *
+ * 注意这里只是"不等了"，不是真的取消请求；迟到的数据回来照样会赋值，
+ * 对配角来说那是加分（晚一点多几个选项），不会有状态错乱。
+ */
+function withTimeout(promise, ms, label) {
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => setTimeout(() => reject(new Error(`${label} 超时（${ms}ms）`)), ms))
+  ])
+}
+
+/** 当前是否挂了任何筛选/关键词 —— 决定 list 返回的 total 能不能当"库里总数"用。 */
+function hasAnyFilter() {
+  return Object.values(activeFilters.value).some(Boolean) || !!searchKeyword.value.trim()
+}
+
 async function fetchJobs() {
   loading.value = true
+  // T91 任务2：失败态必须和"真的没有岗位"分开。原来 catch 里 jobs.value = [] 之后，
+  // 401/500/超时/后端没起 全都渲染成"没有找到匹配的职位"——库里有 892 条也照样显示空，
+  // 用户根本分不清是"没数据"还是"没拿到数据"。现在失败只置 loadError，由模板分流。
+  loadError.value = ''
   try {
     const res = await getJobList({
       page: currentPage.value,
@@ -246,12 +276,35 @@ async function fetchJobs() {
     })
     jobs.value = res.data.records || []
     total.value = res.data.total || 0
+    // T91 任务3：无筛选时 list 返回的 total 就是库里在招总数 —— 直接拿来用，
+    // 省掉开局那条 size=1 的"专门求 total"请求。带着筛选时才需要单独取一次。
+    if (!hasAnyFilter()) globalJobTotal.value = total.value
   } catch (e) {
     console.error('获取职位列表失败', e)
     jobs.value = []
+    total.value = 0
+    loadError.value = pickListError(e)
   } finally {
     loading.value = false
   }
+}
+
+/**
+ * 把异常翻译成用户看得懂的一句话。
+ *
+ * T91 任务2：不区分的话，用户只会看到"加载失败"，既不知道要不要等重试，
+ * 也不知道该找谁。401 是登录过期（重试没用，得重新登录），
+ * Connection refused / 超时 才是"后端没起/网不好，可以重试"。
+ */
+function pickListError(e) {
+  const status = e?.response?.status
+  const msg = e?.response?.data?.message || e?.message || ''
+  if (status === 401 || status === 403) return '登录状态已失效，请重新登录后查看'
+  if (status >= 500) return `服务暂时不可用（${status}），请稍后重试`
+  if (/Connection refused|ECONNREFUSED|Network Error|timeout/i.test(msg)) {
+    return '无法连接到岗位服务，请确认后端已启动后再重试'
+  }
+  return msg || '加载失败，请重试'
 }
 
 // 激活的筛选器数量
@@ -333,9 +386,11 @@ function goTools() {
   router.push({ name: 'Tools' })
 }
 // 开局无筛选取一次全局在招总数，供 0 结果时写"库里有 N 条"（取不到就 null，不编数字）。
+// T91 任务3：无筛选时 fetchJobs 已经能从 list 的 total 拿到这个数，只有"开局就带着
+// 条件进来"（比如从首页带 ?q= 跳过来）才需要这一条；同样加 3s 超时，不拖累首屏。
 async function fetchGlobalTotal() {
   try {
-    const res = await getJobList({ page: 1, size: 1 })
+    const res = await withTimeout(getJobList({ page: 1, size: 1 }), 3000, '全局总数')
     globalJobTotal.value = res.data?.total ?? null
   } catch (e) {
     globalJobTotal.value = null
@@ -515,7 +570,9 @@ onMounted(() => {
   if (route.query.q) searchKeyword.value = route.query.q
   fetchFilterOptions()
   fetchJobs()
-  fetchGlobalTotal()
+  // T91 任务3：开局就带条件（首页带 ?q= 跳过来等）才需要单独求总数；
+  // 无筛选时 fetchJobs 已经顺手把 total 写进 globalJobTotal 了。
+  if (hasAnyFilter()) fetchGlobalTotal()
 })
 </script>
 
@@ -738,10 +795,41 @@ onMounted(() => {
     <!-- Job List -->
     <section class="job-list-section">
       <div class="container">
-        <!-- Loading -->
-        <div v-if="loading" class="loading-state">
-          <el-icon class="loading-icon" :size="32"><Loading /></el-icon>
-          <p>加载中...</p>
+        <!-- Loading：T91 任务2 骨架屏。
+             原来是「转圈 + 加载中...」——列表区高度瞬间塌成一小块，数据回来又撑开，
+             整页抖一下。骨架屏用跟卡片一样的网格占位，高度不跳。 -->
+        <div v-if="loading" class="job-grid" aria-busy="true">
+          <div v-for="n in 4" :key="n" class="skeleton-card">
+            <div class="skeleton-card__header">
+              <div class="skeleton-block skeleton-logo"></div>
+              <div class="skeleton-card__metaLines">
+                <div class="skeleton-block skeleton-line" style="width: 40%"></div>
+                <div class="skeleton-block skeleton-line" style="width: 25%"></div>
+              </div>
+            </div>
+            <div class="skeleton-block skeleton-line skeleton-line--title"></div>
+            <div class="skeleton-block skeleton-line" style="width: 55%"></div>
+            <div class="skeleton-block skeleton-line" style="width: 35%"></div>
+            <div class="skeleton-card__tags">
+              <div class="skeleton-block skeleton-tag"></div>
+              <div class="skeleton-block skeleton-tag"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 错误态：T91 任务2 —— 只有"请求没拿到"才走这里，和空态彻底分开 -->
+        <div v-else-if="loadError" class="load-error-state">
+          <div class="empty-state__icon">
+            <svg width="64" height="64" viewBox="0 0 64 64" fill="none">
+              <circle cx="32" cy="32" r="30" stroke="#fecaca" stroke-width="2"/>
+              <path d="M32 20v16M32 42h.01" stroke="#ef4444" stroke-width="2.5" stroke-linecap="round"/>
+            </svg>
+          </div>
+          <h3 class="empty-state__title">岗位列表加载失败</h3>
+          <p class="empty-state__desc">{{ loadError }}</p>
+          <div class="empty-state__actions">
+            <button class="empty-state__btn empty-state__btn--primary" @click="fetchJobs">↻ 重试</button>
+          </div>
         </div>
 
         <!-- Job Grid -->
@@ -803,14 +891,18 @@ onMounted(() => {
             </div>
 
             <!-- Card Tags -->
+            <!-- T91 任务2：文字单独包一层 —— inline-flex 里的文字是匿名 flex item，
+                 直接在 .job-tag 上写 text-overflow 是无效的（不会出省略号）。 -->
             <div class="job-card__tags">
               <span class="job-tag job-tag--location">
-                <el-icon><Location /></el-icon>{{ job.city }}
+                <el-icon><Location /></el-icon><span class="job-tag__text">{{ job.city }}</span>
               </span>
               <span v-if="job.experienceRequired" class="job-tag job-tag--type">
-                <el-icon><Briefcase /></el-icon>{{ job.experienceRequired }}
+                <el-icon><Briefcase /></el-icon><span class="job-tag__text">{{ job.experienceRequired }}</span>
               </span>
-              <span v-if="job.educationRequired" class="job-tag job-tag--industry">{{ job.educationRequired }}</span>
+              <span v-if="job.educationRequired" class="job-tag job-tag--industry">
+                <span class="job-tag__text">{{ job.educationRequired }}</span>
+              </span>
             </div>
 
             <!-- Card Footer -->
@@ -841,8 +933,10 @@ onMounted(() => {
           />
         </div>
 
-        <!-- Empty State（T86-P1：碰壁处出口 —— 两条自己补数据的路） -->
-        <div v-if="!loading && jobs.length === 0" class="empty-state">
+        <!-- Empty State（T86-P1：碰壁处出口 —— 两条自己补数据的路）
+             T91 任务2：加 !loadError —— 请求失败时不能落到这里，
+             否则"后端没起"会被显示成"没有找到匹配的职位"。 -->
+        <div v-if="!loading && !loadError && jobs.length === 0" class="empty-state">
           <div class="empty-state__icon">
             <svg width="64" height="64" viewBox="0 0 64 64" fill="none">
               <circle cx="32" cy="32" r="30" stroke="#e7e5e4" stroke-width="2"/>
@@ -1449,6 +1543,72 @@ onMounted(() => {
   color: #a8a29e;
 }
 
+/* ---------- T91 任务2：骨架屏 ---------- */
+/* 占位块按真实卡片的结构排：header(logo+两行) / 标题 / 两行文本 / 两个 tag，
+   这样数据回来时高度基本不跳。动画只做 opacity 呼吸——
+   几十个占位块一起做位移动画，低端机上比请求本身还卡。 */
+@keyframes skeleton-breath {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
+}
+.skeleton-card {
+  background: #ffffff;
+  border: 1px solid #f5f5f4;
+  border-radius: 14px;
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  animation: skeleton-breath 1.4s ease-in-out infinite;
+}
+.skeleton-block {
+  background: #f0efee;
+  border-radius: 6px;
+}
+.skeleton-card__header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 4px;
+}
+.skeleton-logo {
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  flex-shrink: 0;
+}
+.skeleton-card__metaLines {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.skeleton-line { height: 10px; }
+.skeleton-line--title { height: 16px; width: 70%; }
+.skeleton-card__tags {
+  display: flex;
+  gap: 8px;
+  margin-top: auto;
+  padding-top: 12px;
+  border-top: 1px solid #f5f5f4;
+}
+.skeleton-tag {
+  width: 72px;
+  height: 24px;
+  border-radius: 6px;
+}
+
+/* ---------- T91 任务2：错误态 ---------- */
+.load-error-state {
+  text-align: center;
+  padding: 80px 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+
 .loading-icon {
   animation: spin 0.8s linear infinite;
 }
@@ -1529,6 +1689,9 @@ onMounted(() => {
   flex-direction: column;
   align-items: flex-end;
   gap: 4px;
+  /* T91 任务2：不给 min-width:0 的话，右侧这列会被长内容顶宽，把标题挤变形 */
+  min-width: 0;
+  overflow: hidden;
 }
 
 .job-card__posted {
@@ -1571,6 +1734,10 @@ onMounted(() => {
   gap: 4px;
 }
 
+/* T91 任务2：卡片是定宽网格，超长标题/公司名会把格子撑破（用户说的"溢出"）。
+   标题截 2 行（纯单行会让长职位名看不出是什么岗位），公司名/薪资单行省略。
+   ⚠️ flex 子项必须给 min-width: 0，否则 flex 默认 min-width:auto 会把 ellipsis 顶掉，
+   加了 overflow:hidden 也不生效——这是单行省略最常见的失效原因。 */
 .job-card__title {
   font-size: 1.0625rem;
   font-weight: 600;
@@ -1578,12 +1745,21 @@ onMounted(() => {
   letter-spacing: -0.01em;
   margin: 0;
   line-height: 1.3;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
 }
 
 .job-card__company {
   font-size: 14px;
   color: #78716c;
   font-weight: 500;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .job-card__salary {
@@ -1595,6 +1771,10 @@ onMounted(() => {
   color: #f97316;
   margin-top: 4px;
   letter-spacing: -0.01em;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .job-card__tags {
@@ -1602,17 +1782,33 @@ onMounted(() => {
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+  /* T91 任务2：城市/经验/学历三个 tag 遇到长值（"东莞南城街道"）换行后会把卡片撑高。
+     改成不换行 + 超长截断，高度稳定；完整值在详情弹窗里看。 */
+  flex-wrap: nowrap;
+  overflow: hidden;
+  min-width: 0;
 }
 
 .job-tag {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  /* T91 任务2：单个 tag 最多占 40%，三个 tag 加起来不会把卡片撑破 */
+  max-width: 40%;
+  min-width: 0;
   padding: 4px 10px;
   border-radius: 6px;
   font-size: 12px;
   font-weight: 500;
   line-height: 1;
+}
+
+/* 文字单包一层才能出省略号（见模板注释） */
+.job-tag__text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .job-tag--location {
@@ -1963,6 +2159,12 @@ onMounted(() => {
   color: #44403c;
   line-height: 1.6;
   margin: 0;
+  /* T91 任务2：福利是从平台原样抓的长串（"五险一金,年底双薪,..."），
+     中间没有空格时浏览器不会断行，会把弹窗撑出横向滚动条。
+     ⚠️ 这里**不做单行省略** —— 用户点开详情就是想看完整福利，
+     截掉等于白点；改成允许任意位置断行，既不溢出也不丢信息。 */
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 /* Transition */

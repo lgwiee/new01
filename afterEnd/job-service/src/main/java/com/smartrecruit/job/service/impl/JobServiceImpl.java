@@ -22,6 +22,7 @@ import com.smartrecruit.job.dto.EmployerStatsResponse;
 import com.smartrecruit.job.dto.FilterOptionsResponse;
 import com.smartrecruit.job.dto.FreshnessStatsResponse;
 import com.smartrecruit.job.dto.JobDetailResponse;
+import com.smartrecruit.job.dto.JobListItemVO;
 import com.smartrecruit.job.dto.JobQueryRequest;
 import com.smartrecruit.job.employer.EmployerTypeClassifier;
 import com.smartrecruit.job.employer.EmployerTypeConstants;
@@ -73,7 +74,7 @@ public class JobServiceImpl implements JobService {
     private final NotificationMapper notificationMapper;
 
     @Override
-    public IPage<Job> searchJobs(JobQueryRequest request) {
+    public IPage<JobListItemVO> searchJobs(JobQueryRequest request) {
         int pageNo = Math.max(1, request.getPage() != null ? request.getPage() : 1);
         int size = Math.max(1, request.getSize() != null ? request.getSize() : 10);
 
@@ -105,7 +106,7 @@ public class JobServiceImpl implements JobService {
                     request.getSource()
             );
             decorate(result.getRecords(), buildContext());
-            return result;
+            return toListItemPage(result);
         }
 
         // 新参数路径：employerType / credibilityLevel 都是算出来的，SQL 无法 WHERE，
@@ -134,7 +135,52 @@ public class JobServiceImpl implements JobService {
             }
             filtered.add(job);
         }
-        return manualPage(filtered, pageNo, size);
+        return toListItemPage(manualPage(filtered, pageNo, size));
+    }
+
+    // ==================== T91：求职端列表瘦身 ====================
+
+    /**
+     * {@code IPage<Job>} → {@code IPage<JobListItemVO>}，保留分页元数据（total/size/current）。
+     *
+     * <p>转换必须放在 <b>decorate 之后</b>：计算字段（employerType / credibility /
+     * freshness）是 decorate 填在 Job 上的，先转再装饰 VO 里就永远是 null。
+     */
+    private IPage<JobListItemVO> toListItemPage(IPage<Job> page) {
+        Page<JobListItemVO> out = new Page<>(page.getCurrent(), page.getSize(), page.getTotal());
+        List<JobListItemVO> records = new ArrayList<>(page.getRecords().size());
+        for (Job job : page.getRecords()) {
+            records.add(toListItem(job));
+        }
+        out.setRecords(records);
+        return out;
+    }
+
+    /** 单条 Job → 列表 VO。rawText 在这一步被丢弃 —— 这是 T91 瘦身的核心。 */
+    private JobListItemVO toListItem(Job job) {
+        JobListItemVO vo = new JobListItemVO();
+        vo.setId(job.getId());
+        vo.setSource(job.getSource());
+        vo.setSourceUrl(job.getSourceUrl());
+        vo.setTitle(job.getTitle());
+        vo.setCompanyName(job.getCompanyName());
+        vo.setCity(job.getCity());
+        vo.setSalaryRange(job.getSalaryRange());
+        vo.setExperienceRequired(job.getExperienceRequired());
+        vo.setEducationRequired(job.getEducationRequired());
+        vo.setIndustry(job.getIndustry());
+        vo.setCompanyScale(job.getCompanyScale());
+        vo.setWelfare(job.getWelfare());
+        vo.setDescription(job.getDescription());
+        vo.setStatus(job.getStatus());
+        vo.setPublishedAt(job.getPublishedAt());
+        vo.setCreatedAt(job.getCreatedAt());
+        vo.setEmployerType(job.getEmployerType());
+        vo.setEmployerTypeLabel(job.getEmployerTypeLabel());
+        vo.setCredibilityLevel(job.getCredibilityLevel());
+        vo.setFreshnessDays(job.getFreshnessDays());
+        vo.setFreshnessLevel(job.getFreshnessLevel());
+        return vo;
     }
 
     /**

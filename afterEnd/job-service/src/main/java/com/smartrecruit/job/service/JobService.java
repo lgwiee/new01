@@ -11,6 +11,7 @@ import com.smartrecruit.job.dto.EmployerStatsResponse;
 import com.smartrecruit.job.dto.FilterOptionsResponse;
 import com.smartrecruit.job.dto.FreshnessStatsResponse;
 import com.smartrecruit.job.dto.JobDetailResponse;
+import com.smartrecruit.job.dto.JobListItemVO;
 import com.smartrecruit.job.dto.JobQueryRequest;
 import com.smartrecruit.job.entity.Job;
 
@@ -19,7 +20,11 @@ import java.util.Map;
 
 public interface JobService {
 
-    IPage<Job> searchJobs(JobQueryRequest request);
+    /**
+     * 求职端岗位列表（T91 起返回瘦身 VO，不含 rawText —— 详见 {@link JobListItemVO}）。
+     * 分页字段（total/current/size）与原先的 {@code IPage<Job>} 完全一致。
+     */
+    IPage<JobListItemVO> searchJobs(JobQueryRequest request);
 
     /**
      * 岗位详情。

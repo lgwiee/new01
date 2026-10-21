@@ -16,6 +16,7 @@ import com.smartrecruit.job.dto.FilterOptionsResponse;
 import com.smartrecruit.job.dto.IngestRequest;
 import com.smartrecruit.job.dto.IngestResponse;
 import com.smartrecruit.job.dto.JobDetailResponse;
+import com.smartrecruit.job.dto.JobListItemVO;
 import com.smartrecruit.job.dto.FreshnessStatsResponse;
 import com.smartrecruit.job.dto.JobQueryRequest;
 import com.smartrecruit.job.dto.JobStatusRequest;
@@ -47,9 +48,17 @@ public class JobController {
     /** T78 ④：用户投稿（与采集入库是两件事，见 JobSubmitService 的类注释）。 */
     private final JobSubmitService jobSubmitService;
 
+    /**
+     * 求职端岗位列表（T91 起瘦身：返回 {@link JobListItemVO}，不含 rawText ——
+     * 原先返回 IPage&lt;Job&gt; 全字段，size=50 的响应有 463KB，其中约 2/3 是列表
+     * 用不到的原始平台 JSON，导致本地加载都困难）。
+     *
+     * <p>分页元数据（total/current/size）与改前完全一致；详情接口
+     * {@code /detail/{id}} 仍返回全量（含 rawText / skills），不受影响。
+     */
     @GetMapping("/list")
-    public Result<IPage<Job>> searchJobs(JobQueryRequest request) {
-        IPage<Job> jobs = jobService.searchJobs(request);
+    public Result<IPage<JobListItemVO>> searchJobs(JobQueryRequest request) {
+        IPage<JobListItemVO> jobs = jobService.searchJobs(request);
         return Result.success(jobs);
     }
 
