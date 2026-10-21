@@ -129,17 +129,42 @@ public class CredibilityPersistenceService {
     // ==================== 读取路径 ====================
 
     /**
-     * 读取路径：能用库值就用，不能用就现算并顺手写回。
+     * 读取路径（默认：需要 signals）。保留旧签名，语义不变。
      *
-     * @param verification 该岗位所属公司的核验缓存（null 视为未核验）
-     * @return true = 命中库值（没跑评估器）；false = 现算并已回写
+     * @see #fillFromCacheOrCompute(Job, CredibilityContext, CompanyVerification, boolean)
      */
     public boolean fillFromCacheOrCompute(Job job, CredibilityContext ctx, CompanyVerification verification) {
+        return fillFromCacheOrCompute(job, ctx, verification, true);
+    }
+
+    /**
+     * 读取路径：能用库值就用，不能用就现算并顺手写回。
+     *
+     * <p><b>T94 修正</b>：列表路径（{@code JobServiceImpl#decorate}）走的是
+     * {@code jobListColumns}——它<b>故意不 SELECT {@code credibility_signals}</b>
+     * （那列平均 1~2KB/条，列在列表响应里用不到，T92 优化掉的）。
+     * 旧实现里 {@code usable()} 要求 {@code credibility_signals_json != null}，
+     * 于是列表每行都拿不到 signals → 判定"没缓存" → 每行都走
+     * {@code evaluateAndPersist()}：500 行 = 500 次全量评估 + 500 次 UPDATE。
+     * 这正是 {@code /api/job/list?size=500} 实测 3379ms 的元凶。</p>
+     *
+     * <p>列表 VO（{@code JobListItemVO}）只消费 {@code credibilityLevel}，根本不读 signals，
+     * 所以列表路径传 {@code needSignals=false}：只要 {@code credibility_level} +
+     * {@code credibility_computed_at} 在（T92 已全量回填），就直接命中缓存、<b>零重算、零回写</b>。
+     * 详情/统计等需要 signals 的调用仍传 {@code true}，行为与改前逐字一致。</p>
+     *
+     * @param needSignals 是否要求 signals 列也命中才算缓存有效；列表路径传 false
+     * @return true = 命中库值（没跑评估器）；false = 现算并已回写
+     */
+    public boolean fillFromCacheOrCompute(Job job, CredibilityContext ctx, CompanyVerification verification, boolean needSignals) {
         if (job == null) {
             return false;
         }
-        if (usable(job, verification)) {
-            job.setCredibilitySignals(parseSignals(job.getCredibilitySignalsJson()));
+        if (usable(job, verification, needSignals)) {
+            // 只有需要 signals 时才反序列化；列表路径不需要，跳过（省一次 Jackson 解析/行）。
+            if (needSignals) {
+                job.setCredibilitySignals(parseSignals(job.getCredibilitySignalsJson()));
+            }
             return true;
         }
         evaluateAndPersist(job, ctx, verification);
@@ -149,13 +174,19 @@ public class CredibilityPersistenceService {
     /**
      * 库里的这份结论还能不能用。
      *
-     * <p>三条判据，缺一不可：
-     * 列为空（老数据 / 还没回填）、没有计算时刻（无法判断新旧）、
-     * 核验结论比计算时刻新（核验改写了评估的输入）。
+     * <p>判据（{@code needSignals=false} 时的列表口径）：
+     * 等级或计算时刻为空（老数据 / 还没回填）→ 不能用；
+     * 否则若工商核验比计算时刻新 → 不能用（输入变了，等级要重算）；
+     * 其余都算可用。</p>
+     *
+     * <p>{@code needSignals=true} 时额外要求 {@code credibility_signals_json} 非空——
+     * 那是 signals 的序列化源，详情/统计路径需要它，但列表路径不需要。</p>
      */
-    private boolean usable(Job job, CompanyVerification verification) {
-        if (job.getCredibilityLevel() == null || job.getCredibilitySignalsJson() == null
-                || job.getCredibilityComputedAt() == null) {
+    private boolean usable(Job job, CompanyVerification verification, boolean needSignals) {
+        if (job.getCredibilityLevel() == null || job.getCredibilityComputedAt() == null) {
+            return false;
+        }
+        if (needSignals && job.getCredibilitySignalsJson() == null) {
             return false;
         }
         if (verification == null || verification.getCheckedAt() == null) {

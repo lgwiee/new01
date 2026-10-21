@@ -84,7 +84,7 @@
     <sql id="jobListColumns">
         id, source, source_url, title, company_name, city, salary_range,
         experience_required, education_required, industry, company_scale, welfare,
-        description, raw_text, status, published_at, created_at, updated_at,
+        description, status, published_at, created_at, updated_at,
         credibility_level, credibility_computed_at
     </sql>
 

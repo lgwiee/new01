@@ -9,6 +9,7 @@ import com.smartrecruit.match.dto.RecommendDetailResponse;
 import com.smartrecruit.match.dto.RecommendItem;
 import com.smartrecruit.match.dto.RecommendRequest;
 import com.smartrecruit.match.entity.MatchRecord;
+import com.smartrecruit.match.feign.dto.JobDetailDTO;
 import com.smartrecruit.match.feign.dto.ResumeDTO;
 
 import java.util.List;
@@ -41,6 +42,21 @@ public interface MatchService {
      * @param resume 已判定可见的简历（非 null）
      */
     List<RecommendItem> recommend(RecommendRequest request, ResumeDTO resume);
+
+    /**
+     * 推荐核心计算（不含缓存读写），供 {@link #recommend} 与预热监听器共用。
+     *
+     * <p>与线上 {@link #recommend} 逐字节一致：召回 → 重排 → 排序 → 截断 全部复用同一套逻辑，
+     * 区别只在"岗位从哪来"——recommend 走 Feign 拉全量在招岗位，
+     * 预热线程无 token 走直查库（见 MatchWarmupListener）。两者岗位池都是 {@code status=1}，
+     * 输入相同则输出相同，因此预热写出的缓存键能被真实请求直接命中。
+     *
+     * @param resume         已判定可见的简历（非 null）
+     * @param jobs           在招岗位全集（调用方按各自口径取好）
+     * @param limit          返回条数上限（全局截断用）
+     * @param perSourceLimit 分源限额；0/负数表示不分源
+     */
+    List<RecommendItem> doRecommend(ResumeDTO resume, List<JobDetailDTO> jobs, int limit, int perSourceLimit);
 
     /**
      * 读一份简历，并把「下游怎么答的」<b>原样</b>交回调用方（T62）。

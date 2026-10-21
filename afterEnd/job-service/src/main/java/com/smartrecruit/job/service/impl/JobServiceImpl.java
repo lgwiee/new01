@@ -102,6 +102,7 @@ public class JobServiceImpl implements JobService {
         // 这不是偷懒 —— 需求书铁律要求"不传 employerType 时行为与现在完全一致"，
         // 让旧路径完全不经过新代码，是满足这条要求最可靠的办法。
         if (!needComputedFilter) {
+            long t0 = System.currentTimeMillis();
             Page<Job> page = new Page<>(pageNo, size);
             IPage<Job> result = jobMapper.searchJobs(
                     page,
@@ -114,13 +115,26 @@ public class JobServiceImpl implements JobService {
                     request.getCompanyScale(),
                     request.getSource()
             );
+            // T94 分段计时：这一段时间 = MyBatis-Plus 自动发的 COUNT(*) + 数据查询（含 ORDER BY 文件排序）。
+            long tSql = System.currentTimeMillis() - t0;
+            long tDec0 = System.currentTimeMillis();
             decorate(result.getRecords(), buildContext());
-            return toListItemPage(result);
+            long tDec = System.currentTimeMillis() - tDec0;
+            long tConv0 = System.currentTimeMillis();
+            IPage<JobListItemVO> voPage = toListItemPage(result);
+            long tConv = System.currentTimeMillis() - tConv0;
+            long tTotal = System.currentTimeMillis() - t0;
+            // 序列化（Jackson 把 voPage 写成 342KB JSON）发生在 Controller 返回之后，
+            // 本方法夹不到；它的耗时 = curl 实测总耗时 − 这里的 total。
+            log.info("[LIST-TIMING] default size={} total={} sql(含count)={}ms decorate={}ms convert={}ms total={}ms",
+                    size, result.getTotal(), tSql, tDec, tConv, tTotal);
+            return voPage;
         }
 
         // 新参数路径：employerType / credibilityLevel 都是算出来的，SQL 无法 WHERE，
         // 只能取回全量在内存里算完再过滤再切页（当前 249 行，开销可忽略）。
         // 筛选条件与 searchJobs 共用同一个 <sql> 片段，口径不会漂。
+        long t0 = System.currentTimeMillis();
         List<Job> all = jobMapper.selectAllMatching(
                 request.getKeyword(),
                 request.getCity(),
@@ -131,7 +145,10 @@ public class JobServiceImpl implements JobService {
                 request.getCompanyScale(),
                 request.getSource()
         );
+        long tSql = System.currentTimeMillis() - t0;
+        long tDec0 = System.currentTimeMillis();
         decorate(all, buildContext());
+        long tDec = System.currentTimeMillis() - tDec0;
 
         String targetType = EmployerTypeConstants.fromLabel(employerTypeParam);
         List<Job> filtered = new ArrayList<>();
@@ -144,7 +161,13 @@ public class JobServiceImpl implements JobService {
             }
             filtered.add(job);
         }
-        return toListItemPage(manualPage(filtered, pageNo, size));
+        long tConv0 = System.currentTimeMillis();
+        IPage<JobListItemVO> voPage = toListItemPage(manualPage(filtered, pageNo, size));
+        long tConv = System.currentTimeMillis() - tConv0;
+        long tTotal = System.currentTimeMillis() - t0;
+        log.info("[LIST-TIMING] filtered size={} matched={} sql={}ms decorate={}ms convert={}ms total={}ms",
+                size, all.size(), tSql, tDec, tConv, tTotal);
+        return voPage;
     }
 
     // ==================== T91：求职端列表瘦身 ====================
@@ -225,8 +248,13 @@ public class JobServiceImpl implements JobService {
             // 命中库值时 credibilityScore 不会被设置 —— 它只在现算路径产生，
             // 而 Job 上的这个分数没有任何消费方（详情与报告各自现算，
             // 见 getJobDetail / credibilityReport），所以这里留空是安全的。
+            //
+            // T94：列表 VO 只消费 credibilityLevel、完全不读 signals，而 jobListColumns
+            // 故意不 SELECT credibility_signals（省 1~2KB/行）。所以这里传 needSignals=false：
+            // 只要 credibility_level + credibility_computed_at 在（T92 已全量回填），
+            // 就直接命中缓存、零重算、零回写。详情/统计路径需要 signals，仍走默认 true。
             credibilityPersistence.fillFromCacheOrCompute(
-                    job, context, verifications.get(job.getCompanyName()));
+                    job, context, verifications.get(job.getCompanyName()), false);
         }
         // 新鲜度放循环外单独走一遍：它不依赖上面算出的任何东西，
         // 抽出来之后管理端列表也能复用（见 applyFreshness）。

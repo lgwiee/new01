@@ -192,6 +192,36 @@ public class MatchServiceImpl implements MatchService {
         }
 
         List<JobDetailDTO> jobs = listOnSaleJobs();
+        List<RecommendItem> result = doRecommend(resume, jobs, limit, perSourceLimit);
+
+        // T92：写缓存（仅默认口径 minScore=0 时 cacheKey 非 null）。
+        if (cacheKey != null) {
+            recommendCache.set(cacheKey, result);
+        }
+        return result;
+    }
+
+    /**
+     * 推荐核心计算（不含缓存读写），供 {@link #recommend} 与预热监听器共用。
+     *
+     * <p><b>与线上口径逐字节一致</b>：召回 → 重排 → 排序 → 截断 全部复用同一套逻辑，
+     * 区别只是"岗位从哪来"——recommend 走 Feign 拉全量在招岗位，
+     * 预热线程无 token 走直查库（见 MatchWarmupListener）。两者岗位池都是 {@code status=1}，
+     * 输入相同则输出相同，因此预热写出的缓存键能被真实请求直接命中。</p>
+     *
+     * <p><b>minScore 固定为 0</b>：缓存只服务于默认口径（见 {@link #recommend} 的 cacheKey 约束），
+     * 带阈值的评测调用不会依赖这条缓存，故这里不需要阈值参数。</p>
+     *
+     * @param resume         已判定可见的简历（非 null）
+     * @param jobs           在招岗位全集（已按调用方口径取好）
+     * @param limit          返回条数上限（全局截断用）
+     * @param perSourceLimit 分源限额；0/负数表示不分源
+     */
+    @Override
+    public List<RecommendItem> doRecommend(ResumeDTO resume, List<JobDetailDTO> jobs, int limit, int perSourceLimit) {
+        if (resume == null || jobs == null || jobs.isEmpty()) {
+            return Collections.emptyList();
+        }
 
         // 关系图与全库岗位技能只载入一次：43 个岗位逐个查会退化成 N+1，
         // 而关系图每次重建的成本远高于"复用同一份"。
@@ -230,10 +260,6 @@ public class MatchServiceImpl implements MatchService {
             // 重排：逐条复用同一套打分逻辑，保证"批量推荐"和"单次匹配 /api/match/calculate"
             // 两条路径对同一对简历-岗位给出的分数完全一致。
             MatchScoreResult scored = MatchScoringEngine.score(resumeProfile, jobProfile, graph);
-
-            if (scored.getTotal().compareTo(minScore) < 0) {
-                continue;
-            }
             items.add(buildRecommendItem(job, scored));
         }
 
@@ -242,21 +268,12 @@ public class MatchServiceImpl implements MatchService {
         items.sort(Comparator.comparing(RecommendItem::getMatchScore).reversed()
                 .thenComparing(RecommendItem::getJobId));
 
-        // ---- T90：分源限额。默认（null / 0）走下面的全局截断，行为与改前逐字节一致；
+        // ---- T90：分源限额。默认（0）走全局截断，行为与改前逐字节一致；
         //      评测口径（RecallEvaluator.productionTopK 不设该字段）只会落进默认分支。 ----
-        List<RecommendItem> result;
         if (perSourceLimit > 0) {
-            result = limitBySource(items, perSourceLimit);
-        } else {
-            result = items.size() > limit ? new ArrayList<>(items.subList(0, limit)) : items;
+            return limitBySource(items, perSourceLimit);
         }
-
-        // T92：写缓存放在最后，两条返回路径（分源限额 / 全局截断）都要覆盖到 ——
-        // 只在一个分支写，另一个分支就永远命中不了缓存。
-        if (cacheKey != null) {
-            recommendCache.set(cacheKey, result);
-        }
-        return result;
+        return items.size() > limit ? new ArrayList<>(items.subList(0, limit)) : items;
     }
 
     /**
