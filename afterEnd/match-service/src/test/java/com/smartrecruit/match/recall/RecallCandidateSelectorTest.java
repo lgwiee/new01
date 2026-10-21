@@ -44,17 +44,18 @@ class RecallCandidateSelectorTest {
         JSONArray cases = gt.getJSONArray("cases");
         assertFalse(cases == null || cases.isEmpty(), "cases 为空：ground truth 尚未盲标");
 
-        // jobId → 岗位真实城市（盲标时逐条记在 detail 里）
+        // jobId → 岗位真实城市。2026-10-21：GT 升到 v3 后 detail 搬进了 cases[i]，
+        // 顶层 resume/detail 不再保证存在（旧 v2 才有），这里两种结构都兼容。
         Map<Long, String> cityByJob = new HashMap<>();
-        JSONArray detail = gt.getJSONArray("detail");
-        if (detail != null) {
-            for (int i = 0; i < detail.size(); i++) {
-                JSONObject d = detail.getJSONObject(i);
+        JSONArray topDetail = gt.getJSONArray("detail");
+        if (topDetail != null) {
+            for (int i = 0; i < topDetail.size(); i++) {
+                JSONObject d = topDetail.getJSONObject(i);
                 cityByJob.put(d.getLong("jobId"), d.getString("city"));
             }
         }
-
-        String expectedCity = gt.getJSONObject("resume").getString("city");
+        JSONObject topResume = gt.getJSONObject("resume");
+        String fallbackCity = topResume == null ? null : topResume.getString("city");
 
         RecallCandidateSelector selector = new RecallCandidateSelector();
         int checked = 0;
@@ -62,6 +63,16 @@ class RecallCandidateSelectorTest {
 
         for (int i = 0; i < cases.size(); i++) {
             JSONObject c = cases.getJSONObject(i);
+
+            // v3：每条 case 自带 detail 与期望城市；缺了再退回顶层（v2 兼容）
+            JSONArray caseDetail = c.getJSONArray("detail");
+            if (caseDetail != null) {
+                for (int k = 0; k < caseDetail.size(); k++) {
+                    JSONObject d = caseDetail.getJSONObject(k);
+                    cityByJob.put(d.getLong("jobId"), d.getString("city"));
+                }
+            }
+            String expectedCity = c.containsKey("city") ? c.getString("city") : fallbackCity;
 
             // 最坏情况：简历没有任何技能 ID
             ResumeProfile resume = new ResumeProfile();

@@ -202,6 +202,12 @@ public final class MatchScoringEngine {
         BigDecimal coverage = BigDecimal.ZERO;
         BigDecimal jaccard = BigDecimal.ZERO;
         BigDecimal ratio = BigDecimal.ZERO;
+        /** 精确率 P = (精确命中 + 相近折算) / 岗位要求数（2026-10-21 起技能维改用 F1）。 */
+        BigDecimal precision = BigDecimal.ZERO;
+        /** 召回率 R = (精确命中 + 相近折算) / 简历技能数。 */
+        BigDecimal recall = BigDecimal.ZERO;
+        /** F1 = 2PR/(P+R)。 */
+        BigDecimal f1 = BigDecimal.ZERO;
     }
 
     private static SkillAnalysis analyzeSkills(ResumeProfile r, JobProfile j, SkillRelationGraph g) {
@@ -250,19 +256,45 @@ public final class MatchScoringEngine {
 
         relationCredit = relationCredit.min(MatchScoreConstants.MAX_TOTAL_RELATION_CREDIT);
 
-        // 覆盖率：岗位要的东西，简历（含相近技能部分分）覆盖了多少
-        BigDecimal coverageNum = new BigDecimal(a.exact.size()).add(relationCredit);
-        a.coverage = coverageNum
+        // ── 2026-10-21：技能维改用 F1（用户拍板）──────────────────────────────
+        //
+        // 旧公式 = 0.85×覆盖率 + 0.15×Jaccard，覆盖率的分母是"岗位自己写了几条技能"，
+        // 于是"JD 只写 1 条技能"的岗位命中 1 条就 100% ⇒ 技能分 34.86/40，
+        // 而"JD 写全 15 条"的岗位命中 6 条只有 56.6% ⇒ 20.36/40。
+        // 实测后果：猎聘 363 条没有 JD 的岗位（只有标题级 1 条技能）霸占推荐 top20，
+        // 真正匹配的岗位被挤出去。**数据越贫乏分越高**，这是错的。
+        //
+        // F1 = 2PR/(P+R)（调和平均）：
+        //   P（精确率）= 命中数 / 岗位要求数 —— 岗位要的我都有吗
+        //   R（召回率）= 命中数 / 简历技能数 —— 我会的它用得上吗
+        // 偏科会被低的那一侧拉下来：1条命中（P=1,R=1/7）→ F1=0.25 → 10 分；
+        // 15条命中6条（P=0.4,R=0.857）→ F1=0.545 → 21.8 分。顺序恢复正常。
+        //
+        // 相近技能仍复用现有关系图（skill_relation）折算进命中数，不另建体系。
+        BigDecimal hitCredit = new BigDecimal(a.exact.size()).add(relationCredit);
+        a.coverage = hitCredit
                 .divide(new BigDecimal(a.jobSkills.size()), 6, RoundingMode.HALF_UP)
                 .min(BigDecimal.ONE);
+        a.precision = a.coverage;
 
-        // Jaccard：简历技能面与岗位技能面的相似度
+        // 召回率的分母是**简历技能数**；简历没有技能时 R=0，F1 也就只能是 0
+        int resumeSkillCount = r.getSkillIds() == null ? 0 : r.getSkillIds().size();
+        a.recall = resumeSkillCount == 0
+                ? BigDecimal.ZERO
+                : hitCredit.divide(new BigDecimal(resumeSkillCount), 6, RoundingMode.HALF_UP)
+                        .min(BigDecimal.ONE);
+
+        BigDecimal prSum = a.precision.add(a.recall);
+        a.f1 = prSum.compareTo(BigDecimal.ZERO) == 0
+                ? BigDecimal.ZERO
+                : a.precision.multiply(a.recall).multiply(new BigDecimal("2"))
+                        .divide(prSum, 6, RoundingMode.HALF_UP);
+
+        // Jaccard 仍算出来，只为 reason 里保留可解释信息（不再参与打分）
         a.jaccard = new BigDecimal(a.exact.size())
                 .divide(new BigDecimal(union.size()), 6, RoundingMode.HALF_UP);
 
-        a.ratio = MatchScoreConstants.SKILL_COVERAGE_WEIGHT.multiply(a.coverage)
-                .add(MatchScoreConstants.SKILL_JACCARD_WEIGHT.multiply(a.jaccard))
-                .min(BigDecimal.ONE);
+        a.ratio = a.f1.min(BigDecimal.ONE);
         return a;
     }
 
@@ -301,9 +333,10 @@ public final class MatchScoringEngine {
             }
             sb.append("）");
         }
-        sb.append("；要求覆盖率 ").append(pct(a.coverage))
-                .append("，技能面 Jaccard ").append(pct(a.jaccard))
-                .append("，合成比例 ").append(pct(a.ratio));
+        sb.append("；精确率 P=").append(pct(a.precision))
+                .append("，召回率 R=").append(pct(a.recall))
+                .append("，F1=").append(pct(a.f1))
+                .append("（技能面 Jaccard ").append(pct(a.jaccard)).append(" 仅供参考）");
         dim.setReason(sb.toString());
         return dim;
     }
