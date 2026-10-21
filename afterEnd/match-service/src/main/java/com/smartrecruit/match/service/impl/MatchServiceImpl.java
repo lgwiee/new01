@@ -514,21 +514,33 @@ public class MatchServiceImpl implements MatchService {
      * "暂无在招岗位"，而不是整个页面 500。
      */
     private List<JobDetailDTO> listOnSaleJobs() {
+        // 2026-10-21 修复：原实现只取**第一页 500 条**；在招岗位涨到 835 后，
+        // 推荐只覆盖前 500 条，且顺序由 job-service 决定（猎聘把 BOSS 挤出去，
+        // 表现为"BOSS 应推岗进不了 top20"）。现在按页拉全量并去重，C4 回退判据不变。
+        Map<Long, JobDetailDTO> all = new LinkedHashMap<>();
         try {
-            Result<JobPageDTO> result = jobFeignClient.searchOnSaleJobs(1, ON_SALE_PAGE_SIZE);
-            JobPageDTO page = result == null ? null : result.getData();
-            if (page == null || page.getRecords() == null) {
-                return Collections.emptyList();
+            for (int pageNo = 1; pageNo <= 20; pageNo++) {
+                Result<JobPageDTO> result = jobFeignClient.searchOnSaleJobs(pageNo, ON_SALE_PAGE_SIZE);
+                JobPageDTO page = result == null ? null : result.getData();
+                if (page == null || page.getRecords() == null || page.getRecords().isEmpty()) {
+                    break;
+                }
+                for (JobDetailDTO j : page.getRecords()) {
+                    if (j != null && j.getId() != null) {
+                        all.putIfAbsent(j.getId(), j);
+                    }
+                }
+                if (page.getTotal() != null && all.size() >= page.getTotal()) {
+                    break;
+                }
+                if (page.getRecords().size() < ON_SALE_PAGE_SIZE) {
+                    break;
+                }
             }
-            if (page.getTotal() != null && page.getTotal() > page.getRecords().size()) {
-                log.warn("在招岗位共 {} 个，超过单页上限 {}，本次推荐未覆盖全部岗位",
-                        page.getTotal(), ON_SALE_PAGE_SIZE);
-            }
-            return page.getRecords();
         } catch (Exception e) {
             log.error("获取在招岗位列表失败", e);
-            return Collections.emptyList();
         }
+        return new ArrayList<>(all.values());
     }
 
     private RecommendItem buildRecommendItem(JobDetailDTO job, MatchScoreResult scored) {

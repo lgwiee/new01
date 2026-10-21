@@ -283,6 +283,39 @@ class RecallEvaluator {
             }
 
             int R = relevantSet.size();
+
+            // ⑤ 分源口径（GT v3 的 detail 带 source）：
+            //    "全池" = 在全部在招岗位里排序，看该源的应推进了前 k 几条；
+            //    "源内" = 只在该源岗位里排序（回答"如果只接这一个源，排序能命中几条"）。
+            Map<String, Set<Long>> relBySource = new LinkedHashMap<>();
+            JSONArray detailArr = c.getJSONArray("detail");
+            if (detailArr != null) {
+                for (int di = 0; di < detailArr.size(); di++) {
+                    JSONObject d = detailArr.getJSONObject(di);
+                    if (d.getBooleanValue("relevant")) {
+                        relBySource.computeIfAbsent(d.getString("source"), x -> new LinkedHashSet<>())
+                                .add(d.getLong("jobId"));
+                    }
+                }
+            }
+            for (Map.Entry<String, Set<Long>> e : relBySource.entrySet()) {
+                String src = e.getKey();
+                Set<Long> relSrc = e.getValue();
+                List<JobDetailDTO> srcJobs = allJobs.stream()
+                        .filter(j -> src.equals(j.getSource()))
+                        .collect(Collectors.toList());
+                List<Long> twoInSrc = scoreTwoStageTopK(srcJobs, resumeProfile, graph, jobSkillsByJob,
+                        K_VALUES[K_VALUES.length - 1]);
+                StringBuilder sb = new StringBuilder();
+                for (int ki = 0; ki < K_VALUES.length; ki++) {
+                    int k = K_VALUES[ki];
+                    sb.append(String.format(" @%d 全池%d/%d 源内%d/%d", k,
+                            intersectCount(topN(twoReconstructedTopK, k), relSrc), relSrc.size(),
+                            intersectCount(topN(twoInSrc, k), relSrc), relSrc.size()));
+                }
+                detail.append(String.format("分源 %s（岗位%d）:%s%n", src, srcJobs.size(), sb));
+            }
+
             detail.append(String.format(
                     "%s 单条 recall@k: 单段 %d/%d %d/%d %d/%d | 两段 %d/%d %d/%d %d/%d | 池内两段 %d/%d %d/%d %d/%d%n",
                     caseLabel,
@@ -406,12 +439,27 @@ class RecallEvaluator {
     }
 
     private List<JobDetailDTO> fetchOnSaleJobs() {
-        Result<JobPageDTO> result = jobFeignClient.searchOnSaleJobs(1, ON_SALE_PAGE_SIZE);
-        JobPageDTO page = result == null ? null : result.getData();
-        if (page == null || page.getRecords() == null) {
-            return Collections.emptyList();
+        // 2026-10-21 修复：原来只取**第一页 500 条**，而库里有 835 条在招岗位 ⇒
+        // job-service 的返回顺序决定了"哪 500 条"被评测，BOSS 只进来 49 条、猎聘占满 451 条，
+        // 导致「BOSS 应推 21 条里 20 条根本没进候选池」—— 分母被采样截断，指标不可信。
+        // 现在按页拉全量（去重），页数上限只做防御。
+        Map<Long, JobDetailDTO> all = new LinkedHashMap<>();
+        for (int pageNo = 1; pageNo <= 20; pageNo++) {
+            Result<JobPageDTO> result = jobFeignClient.searchOnSaleJobs(pageNo, ON_SALE_PAGE_SIZE);
+            JobPageDTO page = result == null ? null : result.getData();
+            if (page == null || page.getRecords() == null || page.getRecords().isEmpty()) {
+                break;
+            }
+            for (JobDetailDTO j : page.getRecords()) {
+                if (j != null && j.getId() != null) {
+                    all.putIfAbsent(j.getId(), j);
+                }
+            }
+            if (page.getRecords().size() < ON_SALE_PAGE_SIZE) {
+                break;
+            }
         }
-        return page.getRecords();
+        return new ArrayList<>(all.values());
     }
 
     private List<Long> scoreTopK(List<JobDetailDTO> jobs, ResumeProfile rp, SkillRelationGraph g,
