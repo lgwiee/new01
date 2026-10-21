@@ -57,6 +57,11 @@ public class SecurityConfig {
                 // 但它是"管理端才该用的接口"，求职者没有理由调用，顺手收掉。
                 // 使用方只有管理端页面 JobManage.vue（getJobManageList），求职端不用。
                 AdminOnlyAuthFilter.rule("GET", "/api/job/admin/list"),
+                // T96：管理端「数据质量」卡片。它统计的是全库岗位的完整度，
+                // 求职者没有任何理由调用它；调用方只有 admin-service 的
+                // GET /api/admin/data-quality（管理员 token 由
+                // FeignAuthPropagationInterceptor 在请求线程里透传过来）。
+                AdminOnlyAuthFilter.rule("GET", "/api/job/admin/data-quality"),
 
                 // ===== T56：三条此前完全不读 Authorization 的写操作 =====
                 // 它们的 Controller 方法签名里连 HttpServletRequest 都没有，

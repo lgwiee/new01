@@ -39,6 +39,11 @@ public class JobCacheService {
     /** 可信度统计：任务1 之后已经很快，这层只是给"多人同时刷统计页"兜底。 */
     public static final String K_CREDIBILITY_STATS = "job:credibility-stats";
     /**
+     * T96 任务2：管理端数据质量卡片。三条全库聚合（其中一条 JOIN job_skill），
+     * TTL 60 秒 —— 见 JobServiceImpl#dataQuality 的注释（为什么是 Redis 不是本地内存）。
+     */
+    public static final String K_DATA_QUALITY = "job:data-quality";
+    /**
      * 岗位池版本号。推荐结果依赖"库里有哪些岗位"，
      * 岗位一变就 INCR —— match-service 把它拼进自己的缓存 key，
      * 版本一变旧 key 自然读不到（不需要跨服务通知，也不需要遍历删 key）。
@@ -47,6 +52,8 @@ public class JobCacheService {
 
     public static final Duration TTL_FILTER_OPTIONS = Duration.ofMinutes(30);
     public static final Duration TTL_CREDIBILITY_STATS = Duration.ofMinutes(5);
+    /** T96：数据质量卡片。60 秒 —— 卡片看的是量级，不需要实时；入库会走 evictOnJobChange 失效。 */
+    public static final Duration TTL_DATA_QUALITY = Duration.ofSeconds(60);
 
     private final StringRedisTemplate redis;
     private final ObjectMapper objectMapper;
@@ -88,11 +95,15 @@ public class JobCacheService {
         }
     }
 
-    /** 岗位数据变了：筛选项与统计一起失效。 */
+    /** 岗位数据变了：筛选项、统计、数据质量卡片一起失效。 */
     public void evictOnJobChange() {
         try {
             redis.delete(K_FILTER_OPTIONS);
             redis.delete(K_CREDIBILITY_STATS);
+            // T96：新采进来一批岗位，卡片上的"1306 条 / JD 覆盖 34.6%"立刻就不对了，
+            // 60 秒 TTL 之外必须主动删 —— 否则管理员刚采完数据看到的还是旧数，
+            // 会以为采集没生效。
+            redis.delete(K_DATA_QUALITY);
         } catch (Exception e) {
             log.warn("失效缓存失败（下次回源）：{}", e.getMessage());
         }

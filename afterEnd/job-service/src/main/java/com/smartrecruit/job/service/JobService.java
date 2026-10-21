@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.smartrecruit.job.company.CompanyVerification;
 import com.smartrecruit.job.dto.CredibilityReportResponse;
 import com.smartrecruit.job.dto.CredibilityStatsResponse;
+import com.smartrecruit.job.dto.DataQualityResponse;
 import com.smartrecruit.job.dto.CompanyVerifyBatchResponse;
 import com.smartrecruit.job.dto.CompanyVerifyQuotaResponse;
 import com.smartrecruit.job.dto.CompanyVerifyRequest;
@@ -75,6 +76,30 @@ public interface JobService {
 
     /** 单条岗位的可信度报告：等级 + 全部信号（每条带原文引用）。 */
     CredibilityReportResponse credibilityReport(Long jobId);
+
+    /**
+     * T96 任务1：一批岗位的可信度报告，一次拿全。
+     *
+     * <p><b>为什么要有它</b>：打开一次「智能匹配」是 20 条推荐，前端就要并发 20 个
+     * {@code /api/job/{id}/credibility}。这不只是"请求多" —— 每个请求都要各自
+     * 跑一遍跨表上下文（3 条 SQL）、各自查一次核验缓存，20 份重复开销叠在网关和
+     * 数据库连接池上，而它们拿的是同一批上下文。
+     *
+     * <p><b>与单条的差别只有三处</b>（判级逻辑一行都不重写）：
+     * <ol>
+     *   <li>一次 SQL 取回全部岗位（{@code selectCredibilityInputs}，不含 raw_text）；</li>
+     *   <li>跨岗位上下文与工商核验缓存各构建一次，全批共用；</li>
+     *   <li>已落库的结论<b>直接读库</b>，只有库里没有的行才回退实时计算
+     *       （并顺手回写，下次就不用算了）。</li>
+     * </ol>
+     *
+     * <p><b>响应 key 是 jobId，不存在的 id 对应 {@code null} 而不是抛异常</b>：
+     * 推荐结果里偶尔夹着已下线的岗位，为一条缺失让整批失败，前端就一屏都刷不出来。
+     *
+     * @param jobIds 想去重后的岗位 id（上限由 Controller 把关）
+     * @return jobId → 报告；查不到的 id 值为 null。顺序与入参一致
+     */
+    Map<Long, CredibilityReportResponse> credibilityReportBatch(List<Long> jobIds);
 
     /** 全库可信度分布 + 每个信号的命中条数。 */
     CredibilityStatsResponse credibilityStats();
@@ -154,4 +179,16 @@ public interface JobService {
 
     /** 额度说明文案（前端展示，避免用户不知情地消耗额度）。 */
     CompanyVerifyQuotaResponse verifyQuotaNote();
+
+    /**
+     * T96 任务2：管理端「数据质量」概览。
+     *
+     * <p>按来源给出「有多少岗位 / 其中多少有 JD / 多少有技能标签」，
+     * 外加可信度等级分布与新鲜度三桶。
+     * <b>口径全部写在 {@link com.smartrecruit.job.dto.DataQualityResponse} 的类注释里</b>。
+     *
+     * <p>结果缓存 60 秒（Redis）。这是全库聚合，入库时会失效；
+     * 60 秒的窗口是为了让"多人同时打开管理端"不至于每人打一次全表扫描。
+     */
+    DataQualityResponse dataQuality();
 }

@@ -171,6 +171,68 @@ public interface JobMapper extends BaseMapper<Job> {
     List<Map<String, Object>> countSkillsByJob();
 
     /**
+     * T96 任务1：批量可信度专用 —— 一次取回 N 条岗位，<b>只取评估真正要读的列</b>。
+     *
+     * <p><b>为什么不用 {@code selectBatchIds}</b>：那会 SELECT *，把 {@code raw_text}
+     * （平均 2.6KB/条）一起拉回来，50 条就是 130KB 白传。批量接口的意义就是"一次拿全"，
+     * 若每次顺带搬一堆用不到的原始 JSON，省下的 19 次往返又会被传输吃掉。
+     *
+     * <p><b>列清单是照着 {@code CredibilityEvaluator#evaluate} 里实际读到的字段列的</b>
+     * （{@code companyName / companyScale / description / id / industry / salaryRange /
+     * sourceUrl / title}）加上报告要回显的 {@code credibility_*} 三列 ——
+     * 评估器将来若新增字段，这里必须同步加列，否则会静默按 null 评估
+     * （不报错，但结论偏了）。这一点写在这里就是为了让人知道该同步改哪里。
+     *
+     * @param ids 岗位 id（调用方已去重、已限流）
+     * @return 库里存在的那些岗位；查不到的 id 不出现在结果里（调用方补 null）
+     */
+    List<Job> selectCredibilityInputs(@Param("ids") List<Long> ids);
+
+    // ==================== T96 任务2：数据质量卡片 ====================
+
+    /**
+     * 按来源统计「岗位数 / 有 JD 数 / 有技能标签数」。
+     *
+     * <p><b>三个口径（答辩会被问，逐条写死在这里）</b>：
+     * <ol>
+     *   <li>{@code jobs}：{@code COUNT(DISTINCT j.id)} —— 用 DISTINCT 是因为下面
+     *       LEFT JOIN 了 {@code job_skill}，一条岗位有多个技能会被连成多行，
+     *       直接 {@code COUNT(*)} 会把岗位数算多。</li>
+     *   <li>{@code withJd}：{@code description} <b>非空</b> 且 <b>字符数 ≥ jdMinLen</b>
+     *       （字符数用 {@code CHAR_LENGTH}，不是 {@code LENGTH} —— 后者按字节算，
+     *       utf8mb4 下一个汉字 3 字节，会把"50 个汉字"当成 150，阈值形同虚设）。</li>
+     *   <li>{@code withSkills}：{@code COUNT(DISTINCT s.job_id)} —— 在 {@code job_skill}
+     *       里出现过的岗位数，与验收 SQL
+     *       {@code SELECT COUNT(DISTINCT job_id) FROM job_skill} 同口径（这里多一个来源过滤）。</li>
+     * </ol>
+     *
+     * <p><b>只统计 {@code status = 1}</b>：与 {@code /api/job/freshness-stats} 保持一致，
+     * 这样两个面板上的岗位总数能互相印证，不会出现"这边 1306、那边 1288"。
+     *
+     * @param jdMinLen 「有 JD」的字符数下界
+     * @return 每项形如 {source: "boss", jobs: 353, withJd: 122, withSkills: 302}
+     */
+    List<Map<String, Object>> selectDataQualityBySource(@Param("jdMinLen") int jdMinLen);
+
+    /**
+     * 可信度等级分布（只数等级，不读 signals —— 卡片只需要"L1 有多少条"）。
+     *
+     * @return 每项形如 {level: "L1", cnt: 767}；未回填的行 level 为 null
+     */
+    List<Map<String, Object>> selectCredibilityLevelCounts();
+
+    /**
+     * 新鲜度三桶（<b>互斥</b>）：≤7 天 / 8–30 天 / >30 天，按采集时间 {@code created_at}。
+     *
+     * <p>为什么按 {@code created_at} 而不是 {@code updated_at}：见
+     * {@code FreshnessUtils} 的类注释（S6 事故：回填两个字段把 159 行刷成当天，
+     * 43 条陈旧数据从面板上凭空消失）。口径与本类保持一致，不另立一套。
+     *
+     * @return {last7d, last30d, older, total}；三桶之和恒等于 total
+     */
+    Map<String, Object> selectFreshnessBuckets();
+
+    /**
      * 「同公司 + 同标题」的岗位数 ≥ {@code minCount} 的分组，用于 DUP_COMPANY_MANY_POSTS 信号。
      *
      * <p>只返回达到阈值的分组：不达标的分组对判定没有意义，没必要传回来。

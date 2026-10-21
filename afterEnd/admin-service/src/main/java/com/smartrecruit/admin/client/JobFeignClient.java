@@ -45,6 +45,19 @@ public interface JobFeignClient {
      * 所以由调用方在请求线程里把身份抓下来，显式传到这里。
      * 传 null 是允许的，效果与改之前一致（下游按匿名拦下），不会静默放过。
      */
+    /**
+     * T96 任务2：管理端「数据质量」卡片的数据源。
+     *
+     * <p>统计的是 job 表 + job_skill 表，两端都在 job-service 的领域里 ——
+     * 这里只做转发，不在 admin-service 另写一套 SQL
+     * （同一份口径写两遍，迟早变成两个对不上的数字）。
+     *
+     * <p>返回值用 {@code Map} 接收（本类注释里的惯例）：admin-service 只透传，
+     * 不需要理解内部结构，job-service 加字段也不会让它反序列化失败。
+     */
+    @GetMapping("/api/job/admin/data-quality")
+    Result<Map<String, Object>> dataQuality();
+
     @PostMapping("/api/job/ingest")
     Result<Map<String, Object>> ingest(@RequestHeader(value = JwtUtils.HEADER_NAME, required = false)
                                        String authorization,

@@ -589,8 +589,15 @@ public final class CredibilityEvaluator {
         return labelOfLevel(levelOf(score));
     }
 
-    /** 按等级取文案。硬闸门改过等级之后必须用它重取，否则档位与文案会对不上。 */
-    private static String labelOfLevel(String level) {
+    /**
+     * 按等级取文案。硬闸门改过等级之后必须用它重取，否则档位与文案会对不上。
+     *
+     * <p><b>T96：改为 public</b> —— 批量接口从库里读回 {@code credibility_level} 之后，
+     * 需要把等级翻回文案。这里<b>只改可见性，逻辑一字未动</b>：让批量路径复用同一个
+     * 映射，而不是在别处再写一份 switch（写两份 = 两份迟早漂移，
+     * 表现为"列表 L2·基本可信、批量 L2·信息完整可信"这种最难查的不一致）。
+     */
+    public static String labelOfLevel(String level) {
         switch (level) {
             case CredibilityConstants.L1:
                 return CredibilityConstants.L1_LABEL;

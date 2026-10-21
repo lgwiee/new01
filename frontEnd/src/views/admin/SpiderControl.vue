@@ -1,8 +1,8 @@
 <script setup>
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Promotion, VideoPause, RefreshRight, Monitor, VideoPlay } from '@element-plus/icons-vue'
-import { startSpider, stopSpider, getTaskList, checkCollectorHealth, startCollector } from '@/api/admin'
+import { Promotion, VideoPause, RefreshRight, Monitor, VideoPlay, DataAnalysis } from '@element-plus/icons-vue'
+import { startSpider, stopSpider, getTaskList, checkCollectorHealth, startCollector, getDataQuality } from '@/api/admin'
 
 const form = ref({
   query: 'Java开发',
@@ -167,8 +167,64 @@ const handleStop = async (task) => {
   }
 }
 
+// ==================== T96：数据质量卡片 ====================
+
+/**
+ * 库里这 1306 条岗位"有多完整"，此前只能靠人去查数据库。
+ * 这张卡把它变成一眼能读完的数字，并且**连缺口一起显示** ——
+ * 哪个来源的 JD 覆盖率低、多少条超过 30 天没重采，都摆在明面上。
+ */
+const quality = ref(null)
+const qualityLoading = ref(false)
+const qualityError = ref('')
+
+const loadQuality = async () => {
+  // 只在首次加载时显示 loading：任务是 3 秒一轮刷新的，
+  // 每轮闪一下"加载中"会让这块一直抖。
+  if (!quality.value) qualityLoading.value = true
+  try {
+    const res = await getDataQuality()
+    quality.value = res.data || null
+    qualityError.value = ''
+  } catch (e) {
+    // 卡片是"锦上添花"的信息，加载失败只在本卡内提示，
+    // 不弹全局消息、也不影响采集控制台的主流程。
+    qualityError.value = '数据质量加载失败'
+  } finally {
+    qualityLoading.value = false
+  }
+}
+
+/** 库里的 source 是 boss / zhilian / liepin，与企业微信无关，直接给中文名。 */
+const sourceLabel = (s) => ({ boss: 'BOSS 直聘', zhilian: '智联招聘', liepin: '猎聘' }[s] || s || '-')
+
+/** 整体覆盖率：后端只给了每个来源的分子分母，全库口径在这里按"总量"重算。 */
+const overallRate = (field) => {
+  const q = quality.value
+  if (!q || !q.total) return '0.0'
+  const sum = (q.bySource || []).reduce((acc, r) => acc + (Number(r[field]) || 0), 0)
+  return (sum * 100 / q.total).toFixed(1)
+}
+
+const jdRateOverall = computed(() => overallRate('withJd'))
+const skillRateOverall = computed(() => overallRate('withSkills'))
+
+/** 「7 天内采集」占比。三桶互斥，分母就是 total。 */
+const freshRateOverall = computed(() => {
+  const q = quality.value
+  if (!q || !q.total) return '0.0'
+  return ((Number(q.fresh?.last7d) || 0) * 100 / q.total).toFixed(1)
+})
+
+/** 等级分布拍平成一串 "L1 767" —— 卡片上只放一行，不占地方。 */
+const credibilityText = computed(() => {
+  const c = quality.value?.credibility || {}
+  return Object.keys(c).map(k => `${k} ${c[k]}`).join(' · ')
+})
+
 onMounted(() => {
   loadTasks()
+  loadQuality()
   timer = setInterval(loadTasks, 3000)
 })
 
@@ -223,6 +279,72 @@ onBeforeUnmount(() => {
       </template>
       <template v-else>
         采集端未启动<template v-if="collectorHealth.reason">（{{ collectorHealth.reason }}）</template>，点上方「启动采集端」拉起后再发起采集<template v-if="collectorHealth.note"> · {{ collectorHealth.note }}</template>
+      </template>
+    </div>
+
+    <!-- T96：数据质量 —— 库里的岗位「有多完整」。
+         放在最上面是因为它是"我该不该再采一批"的依据：
+         JD 覆盖率低说明采集源返回的字段不全，不是系统算错。 -->
+    <div class="spider-control__card">
+      <div class="spider-control__cardTitle">
+        <el-icon class="spider-control__cardIcon"><DataAnalysis /></el-icon>
+        数据质量
+        <span v-if="quality" class="quality-subtitle">
+          共 {{ quality.total }} 条在线岗位 · 「有 JD」按描述 ≥ {{ quality.jdMinLength }} 字计
+        </span>
+      </div>
+
+      <div v-if="qualityLoading" class="quality-hint">加载中…</div>
+      <div v-else-if="qualityError" class="quality-hint is-error">{{ qualityError }}</div>
+      <template v-else-if="quality">
+        <div class="quality-metrics">
+          <div class="quality-metric">
+            <span class="quality-metric__value">{{ quality.total }}</span>
+            <span class="quality-metric__label">在线岗位</span>
+          </div>
+          <div class="quality-metric">
+            <span class="quality-metric__value">{{ jdRateOverall }}%</span>
+            <span class="quality-metric__label">JD 覆盖率</span>
+          </div>
+          <div class="quality-metric">
+            <span class="quality-metric__value">{{ skillRateOverall }}%</span>
+            <span class="quality-metric__label">技能覆盖率</span>
+          </div>
+          <div class="quality-metric">
+            <span class="quality-metric__value">{{ freshRateOverall }}%</span>
+            <span class="quality-metric__label">7 天内采集</span>
+          </div>
+        </div>
+
+        <!-- 每源一行：JD / 技能两条覆盖率进度条 -->
+        <div class="quality-rows">
+          <div v-for="row in quality.bySource" :key="row.source" class="quality-row">
+            <span class="quality-row__name">{{ sourceLabel(row.source) }}</span>
+            <span class="quality-row__num">{{ row.jobs }} 条</span>
+            <span class="quality-row__bar">
+              <span class="quality-row__barTitle">JD</span>
+              <span class="quality-row__track">
+                <span class="quality-row__fill" :style="{ width: row.jdRate + '%' }" />
+              </span>
+              <span class="quality-row__pct">{{ row.jdRate }}%</span>
+            </span>
+            <span class="quality-row__bar">
+              <span class="quality-row__barTitle">技能</span>
+              <span class="quality-row__track">
+                <span class="quality-row__fill is-skill" :style="{ width: row.skillRate + '%' }" />
+              </span>
+              <span class="quality-row__pct">{{ row.skillRate }}%</span>
+            </span>
+          </div>
+        </div>
+
+        <div class="quality-foot">
+          <span>可信度：{{ credibilityText }}</span>
+          <span>
+            新鲜度：7 天内 {{ quality.fresh?.last7d }} · 8–30 天 {{ quality.fresh?.last30d }} · 30 天以上 {{ quality.fresh?.older }}
+          </span>
+        </div>
+        <p class="quality-note">{{ quality.note }}</p>
       </template>
     </div>
 
@@ -511,6 +633,134 @@ onBeforeUnmount(() => {
   border-radius: 12px;
   padding: 20px;
   margin-bottom: 20px;
+}
+
+/* T96：数据质量卡片。沿用现有卡片容器，只补这一块的内部排版 ——
+   没有新引组件，进度条就是两根 div（卡片上不需要交互）。 */
+.quality-subtitle {
+  margin-left: auto;
+  font-size: 12px;
+  font-weight: 400;
+  color: #a8a29e;
+}
+
+.quality-metrics {
+  display: flex;
+  gap: 12px;
+  margin-bottom: 16px;
+  flex-wrap: wrap;
+}
+
+.quality-metric {
+  flex: 1 1 120px;
+  background: #fafaf9;
+  border: 1px solid #f5f5f4;
+  border-radius: 8px;
+  padding: 10px 12px;
+}
+
+.quality-metric__value {
+  display: block;
+  font-size: 20px;
+  font-weight: 700;
+  color: #18181b;
+}
+
+.quality-metric__label {
+  display: block;
+  font-size: 12px;
+  color: #78716c;
+  margin-top: 2px;
+}
+
+.quality-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.quality-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 13px;
+  color: #44403c;
+  flex-wrap: wrap;
+}
+
+.quality-row__name {
+  width: 84px;
+  flex-shrink: 0;
+}
+
+.quality-row__num {
+  width: 56px;
+  flex-shrink: 0;
+  color: #78716c;
+}
+
+.quality-row__bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 180px;
+  min-width: 170px;
+}
+
+.quality-row__barTitle {
+  font-size: 12px;
+  color: #a8a29e;
+  width: 28px;
+}
+
+.quality-row__track {
+  flex: 1;
+  height: 6px;
+  background: #f5f5f4;
+  border-radius: 3px;
+  overflow: hidden;
+}
+
+.quality-row__fill {
+  display: block;
+  height: 100%;
+  background: #f97316;
+  border-radius: 3px;
+}
+
+.quality-row__fill.is-skill {
+  background: #0ea5e9;
+}
+
+.quality-row__pct {
+  width: 48px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.quality-foot {
+  display: flex;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+  font-size: 12px;
+  color: #78716c;
+}
+
+.quality-note {
+  margin: 8px 0 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: #a8a29e;
+}
+
+.quality-hint {
+  font-size: 13px;
+  color: #a8a29e;
+}
+
+.quality-hint.is-error {
+  color: #991b1b;
 }
 
 .spider-control__card--table {

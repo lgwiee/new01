@@ -65,6 +65,26 @@ public class AdminController {
         return Result.success(data);
     }
 
+    /**
+     * T96 任务2：管理端「数据质量」卡片。
+     *
+     * <p><b>这个接口的用处</b>：库里有 1306 条岗位，但"其中多少条是完整的"此前
+     * 只能靠人去查数据库。卡片把它变成一个一眼能读完的数字 —— 答辩被问
+     * "你的数据有多全"时，这就是答案，而且它<b>连缺口一起显示</b>
+     * （哪个来源的 JD 覆盖率低、多少条超过 30 天没重采）。
+     *
+     * <p><b>为什么转一层而不是让前端直接打 job-service</b>：管理端的所有接口都在
+     * {@code /api/admin/**} 下，由 {@code AdminOnlyAuthFilter} 统一收口；
+     * 让前端直连 {@code /api/job/admin/data-quality} 也拦得住（那边也加了 admin-only 规则），
+     * 但那样前端就要知道"这个数据其实住在 job-service"，管理端页面的取数路径会越来越乱。
+     *
+     * <p>数据本身由 job-service 计算并缓存 60 秒，这里没有第二次计算。
+     */
+    @GetMapping("/data-quality")
+    public Result<Map<String, Object>> dataQuality() {
+        return Result.success(unwrap(jobFeignClient.dataQuality()));
+    }
+
     // ==================== 采集任务 ====================
 
     /**

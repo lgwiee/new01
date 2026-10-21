@@ -10,7 +10,7 @@ import { ElMessage } from 'element-plus'
 import { useUserStore } from '@/store/user'
 import { getResumeList } from '@/api/resume'
 import { getRecommend, getMatchHistory, toggleFavorite, toggleIgnore } from '@/api/match'
-import { getJobCredibility } from '@/api/job'
+import { getJobCredibilityBatch } from '@/api/job'
 import { getAiQuota } from '@/api/user'
 import { parseScoreDetail, bandMeta, bandOfScore } from '@/utils/matchScore'
 
@@ -201,17 +201,37 @@ async function loadRecommend() {
 /** jobId -> 可信度报告（拉不到的记 null，模板里整行不渲染） */
 const credMap = ref({})
 
+/** 与后端 JobController#MAX_CREDIBILITY_BATCH 对齐：一次最多 50 条。 */
+const CRED_BATCH_LIMIT = 50
+
+/**
+ * T96：改前这里是 20 条推荐 = 20 个并发 /job/{id}/credibility，
+ * 每个都要在服务端跑一遍可信度评估。现在一次批量请求拿全。
+ *
+ * 仍然分批而不是无脑一把梭：后端对超过 50 条会回 400，
+ * 而"一屏推荐"理论上不会超过 20 条 —— 真超了也不能静默丢掉后面几条
+ * （那表现为"下面几张卡莫名其妙没有可信度提示"，比报错难查得多）。
+ */
 async function loadCredibility() {
   const ids = [...new Set(matches.value.map(m => m.jobId))]
     .filter(id => id && credMap.value[id] === undefined)
-  await Promise.all(ids.map(async id => {
+  for (let i = 0; i < ids.length; i += CRED_BATCH_LIMIT) {
+    const part = ids.slice(i, i + CRED_BATCH_LIMIT)
     try {
-      const res = await getJobCredibility(id)
-      credMap.value[id] = res.data
+      const res = await getJobCredibilityBatch(part)
+      const data = res.data || {}
+      for (const id of part) {
+        // 后端对不存在的 id 返回 null（不会为一条缺失让整批失败）；
+        // credMap 的结构与改前一致：jobId -> 报告 | null，模板不用动。
+        credMap.value[id] = data[id] ?? null
+      }
     } catch (e) {
-      credMap.value[id] = null
+      // 整批失败才走到这里：与改前逐条 catch 的行为一致 —— 拉不到就整行不渲染。
+      for (const id of part) {
+        credMap.value[id] = null
+      }
     }
-  }))
+  }
 }
 
 /**

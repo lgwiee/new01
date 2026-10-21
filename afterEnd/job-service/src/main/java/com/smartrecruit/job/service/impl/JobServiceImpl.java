@@ -17,6 +17,7 @@ import com.smartrecruit.job.credibility.CredibilityResult;
 import com.smartrecruit.job.credibility.CredibilitySignal;
 import com.smartrecruit.job.dto.CredibilityReportResponse;
 import com.smartrecruit.job.dto.CredibilityStatsResponse;
+import com.smartrecruit.job.dto.DataQualityResponse;
 import com.smartrecruit.job.dto.CompanyVerifyBatchResponse;
 import com.smartrecruit.job.dto.CompanyVerifyQuotaResponse;
 import com.smartrecruit.job.dto.CompanyVerifyRequest;
@@ -49,12 +50,15 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 @Slf4j
 @Service
@@ -872,23 +876,137 @@ public class JobServiceImpl implements JobService {
         CredibilityResult credibility =
                 CredibilityEvaluator.evaluate(job, employerType, parsed, buildContext(), verification);
 
+        // T96：组装过程抽到 toReport，与批量接口共用同一段 ——
+        // 单条与批量若各组装一遍，改免责说明这类文案时迟少改一处，
+        // 表现就是"同一个岗位在两个页面上的说明文字不一样"。
+        return toReport(job, employerType, verification,
+                credibility.getLevel(), credibility.getLevelLabel(),
+                credibility.getSignals(), credibility.getScore(), false);
+    }
+
+    @Override
+    public Map<Long, CredibilityReportResponse> credibilityReportBatch(List<Long> jobIds) {
+        List<Long> ids = distinctKeepOrder(jobIds);
+        Map<Long, CredibilityReportResponse> reports = new LinkedHashMap<>();
+        if (ids.isEmpty()) {
+            return reports;
+        }
+
+        // ① 一次 SQL 取回全部岗位（只取评估要读的列，不含 raw_text）。
+        Map<Long, Job> found = new LinkedHashMap<>();
+        for (Job job : jobMapper.selectCredibilityInputs(ids)) {
+            found.put(job.getId(), job);
+        }
+
+        // ② 跨岗位上下文与工商核验缓存各构建一次，全批共用。
+        //    这两步才是"批量"与"循环调 20 次单条"真正的差别：它们的开销与条数无关，
+        //    单条调用时每条都要重做一遍（上下文 3 条 SQL + 核验缓存 1 条）。
+        CredibilityContext context = buildContext();
+        Map<String, CompanyVerification> verifications =
+                companyVerifyService.loadCachedBatch(companyNamesOf(found.values()));
+
+        for (Long id : ids) {
+            Job job = found.get(id);
+            if (job == null) {
+                // 推荐结果里可能夹着已被删除的岗位。为一条缺失让整批失败，
+                // 前端就一屏可信度都刷不出来 —— 缺失的 id 给 null，由前端整行不渲染。
+                reports.put(id, null);
+                continue;
+            }
+
+            // 身份与描述解析仍然每条现算：它们是纯文本规则（不看别的岗位、不看核验），
+            // 成本是纯 CPU，且与单条接口逐字同源（见 decorate 的注释）。
+            JobDescriptionParser.ParsedDescription parsed =
+                    JobDescriptionParser.parse(job.getDescription());
+            EmployerTypeResult employerType = EmployerTypeClassifier.classify(
+                    job.getTitle(), job.getCompanyName(), job.getIndustry(),
+                    job.getDescription(), parsed);
+            CompanyVerification verification = verifications.get(job.getCompanyName());
+            if (verification == null) {
+                // loadCachedBatch 对传入的每个名字都有返回值，这里只是防御：
+                // 真落到这条分支说明上游契约变了，宁可多查一次也不能把 null 喂给评估器。
+                verification = companyVerifyService.loadCached(job.getCompanyName());
+            }
+
+            // ③ 判级逻辑仍然是 CredibilityEvaluator 那一份 —— 本方法没有第二套规则。
+            //    差别只在"能不能直接用库里算好的结论"：能（level + signals 都在且核验未更新）
+            //    → 直接读，零重算；不能 → 现算并回写，下次就走读。
+            //    needSignals=true：报告要回显信号清单，与单条接口一致。
+            boolean fromCache = credibilityPersistence.fillFromCacheOrCompute(
+                    job, context, verification, true);
+
+            reports.put(id, toReport(job, employerType, verification,
+                    job.getCredibilityLevel(),
+                    CredibilityEvaluator.labelOfLevel(job.getCredibilityLevel()),
+                    job.getCredibilitySignals(),
+                    // 分数只存在于实时计算的过程里，没有落库（见 CredibilityReportResponse#credibilityScore）。
+                    // 读库命中时它就是"没算过"，填 null，不编一个代表分出来。
+                    fromCache ? null : job.getCredibilityScore(),
+                    fromCache));
+        }
+        return reports;
+    }
+
+    /**
+     * 报告组装（单条与批量共用）。
+     *
+     * @param score 内部排序分；<b>允许为 null</b>（批量读库命中时分数无从还原）
+     * @param cached 这份结论是库里读的还是这次算的
+     */
+    private CredibilityReportResponse toReport(Job job,
+                                               EmployerTypeResult employerType,
+                                               CompanyVerification verification,
+                                               String level,
+                                               String levelLabel,
+                                               List<CredibilitySignal> signals,
+                                               Integer score,
+                                               boolean cached) {
         CredibilityReportResponse response = new CredibilityReportResponse();
         response.setJobId(job.getId());
         response.setTitle(job.getTitle());
         response.setCompanyName(job.getCompanyName());
         response.setEmployerType(employerType.getType());
         response.setEmployerTypeLabel(employerType.getLabel());
-        response.setCredibilityLevel(credibility.getLevel());
-        response.setCredibilityLabel(credibility.getLevelLabel());
-        response.setCredibilityScore(credibility.getScore());
-        response.setSignals(credibility.getSignals());
+        response.setCredibilityLevel(level);
+        response.setCredibilityLabel(levelLabel);
+        response.setCredibilityScore(score);
+        response.setSignals(signals);
         response.setCompanyVerification(verification);
+        response.setCached(cached);
         // T29 更新了这句免责说明：原文写的是"平台未接入工商核验"，现在这句话不成立了。
         // 留着它会让接口返回自相矛盾 —— 一边给核验结论，一边说没接核验。
         response.setDisclaimer("本结果是按固定规则对**已采集文本**做的可信度分级，"
                 + "不是对岗位真假的判决。工商主体核验（如已执行）来自第三方工商数据，"
                 + "只反映**企业主体的登记信息**，同样不构成对具体岗位真伪的判断。");
         return response;
+    }
+
+    /** 去重但保持传入顺序：响应顺序与入参一致，前端对得上号。 */
+    private static List<Long> distinctKeepOrder(List<Long> ids) {
+        if (ids == null || ids.isEmpty()) {
+            return new ArrayList<>();
+        }
+        List<Long> out = new ArrayList<>(ids.size());
+        Set<Long> seen = new LinkedHashSet<>();
+        for (Long id : ids) {
+            if (id != null && seen.add(id)) {
+                out.add(id);
+            }
+        }
+        return out;
+    }
+
+    /** 一批岗位涉及的公司名（去重、去空），给核验缓存批量查询用。 */
+    private static List<String> companyNamesOf(Collection<Job> jobs) {
+        List<String> names = new ArrayList<>();
+        Set<String> seen = new LinkedHashSet<>();
+        for (Job job : jobs) {
+            String name = job == null ? null : job.getCompanyName();
+            if (name != null && !name.isBlank() && seen.add(name)) {
+                names.add(name);
+            }
+        }
+        return names;
     }
 
     @Override
@@ -983,6 +1101,113 @@ public class JobServiceImpl implements JobService {
                 + "L4/L5 表示可复核的负面信号较多，不代表该岗位是虚假招聘。");
         jobCache.set(JobCacheService.K_CREDIBILITY_STATS, response, JobCacheService.TTL_CREDIBILITY_STATS);
         return response;
+    }
+
+    // ==================== T96 任务2：管理端「数据质量」 ====================
+
+    /**
+     * 「有 JD」的字符数下界。
+     *
+     * <p>80 是"够写清岗位职责 + 任职要求"的经验值，<b>不是从数据里推出来的</b>，
+     * 所以它会被原样回显在响应里，而不是埋在代码里变成一个魔法数字。
+     */
+    private static final int JD_MIN_LENGTH = 80;
+
+    @Override
+    public DataQualityResponse dataQuality() {
+        // 缓存 60 秒：这是三条全库聚合（其中一条还 JOIN 了 job_skill），
+        // 而"数据有多完整"这件事一分钟变一次都算快 —— 卡片要的是量级，不是实时值。
+        // 用 Redis 而不是本地内存：管理端请求可能落到任意一个实例上，
+        // 本地缓存会让两个实例给出两个不同的数（那比慢更糟，因为它看起来像数据错了）。
+        DataQualityResponse cached =
+                jobCache.get(JobCacheService.K_DATA_QUALITY, DataQualityResponse.class);
+        if (cached != null) {
+            Long ttl = jobCache.ttlSeconds(JobCacheService.K_DATA_QUALITY);
+            cached.setCached(true);
+            cached.setCacheTtlSeconds(ttl == null ? null : ttl.intValue());
+            return cached;
+        }
+
+        DataQualityResponse response = buildDataQuality();
+        jobCache.set(JobCacheService.K_DATA_QUALITY, response, JobCacheService.TTL_DATA_QUALITY);
+        response.setCached(false);
+        return response;
+    }
+
+    private DataQualityResponse buildDataQuality() {
+        DataQualityResponse response = new DataQualityResponse();
+        response.setJdMinLength(JD_MIN_LENGTH);
+
+        List<DataQualityResponse.SourceQualityRow> rows = new ArrayList<>();
+        long total = 0L;
+        for (Map<String, Object> r : jobMapper.selectDataQualityBySource(JD_MIN_LENGTH)) {
+            DataQualityResponse.SourceQualityRow row = new DataQualityResponse.SourceQualityRow();
+            row.setSource(asText(r.get("source")));
+            row.setJobs(asLong(r.get("jobs")));
+            row.setWithJd(asLong(r.get("withJd")));
+            row.setWithSkills(asLong(r.get("withSkills")));
+            row.setJdRate(percent(row.getWithJd(), row.getJobs()));
+            row.setSkillRate(percent(row.getWithSkills(), row.getJobs()));
+            rows.add(row);
+            total += row.getJobs();
+        }
+        response.setBySource(rows);
+        response.setTotal(total);
+
+        // 等级分布按 L1→L5 固定顺序输出（Map 直接吐出来会是乱序，卡片上跳来跳去很难读）。
+        // 库里 level 为 NULL 的行（理论上 T92 已全量回填）单独归到 UNKNOWN ——
+        // 把它们悄悄算进某个等级，等于把"还没评估"伪装成"评估过了"。
+        Map<String, Long> counts = new LinkedHashMap<>();
+        long unknown = 0L;
+        for (Map<String, Object> r : jobMapper.selectCredibilityLevelCounts()) {
+            String level = asText(r.get("level"));
+            long cnt = asLong(r.get("cnt"));
+            if (level == null) {
+                unknown += cnt;
+            } else {
+                counts.merge(level, cnt, Long::sum);
+            }
+        }
+        Map<String, Object> credibility = new LinkedHashMap<>();
+        for (String level : List.of(CredibilityConstants.L1, CredibilityConstants.L2,
+                CredibilityConstants.L3, CredibilityConstants.L4, CredibilityConstants.L5)) {
+            credibility.put(level, counts.getOrDefault(level, 0L));
+        }
+        if (unknown > 0L) {
+            credibility.put("UNKNOWN", unknown);
+        }
+        response.setCredibility(credibility);
+
+        // 新鲜度三桶（互斥）。只取三个桶，total 用上面 bySource 累加的结果 ——
+        // 两者都只数 status=1，应当相等；不相等说明 SQL 口径被人改过一边。
+        Map<String, Object> raw = jobMapper.selectFreshnessBuckets();
+        Map<String, Object> fresh = new LinkedHashMap<>();
+        fresh.put("last7d", asLong(raw == null ? null : raw.get("last7d")));
+        fresh.put("last30d", asLong(raw == null ? null : raw.get("last30d")));
+        fresh.put("older", asLong(raw == null ? null : raw.get("older")));
+        response.setFresh(fresh);
+
+        response.setNote("仅统计 status=1 的在线岗位（与 /api/job/freshness-stats 同口径）；"
+                + "「有 JD」= description 非空且字符数 ≥ " + JD_MIN_LENGTH + "（按字符不是字节）；"
+                + "「有技能」= job_skill 中存在该岗位的记录；"
+                + "新鲜度按采集时间 created_at 分三桶（≤7 天 / 8–30 天 / >30 天），三者互斥。"
+                + "覆盖率低说明采集源返回字段不全，不是系统算错。");
+        return response;
+    }
+
+    private static double percent(long part, long total) {
+        if (total <= 0L) {
+            return 0d;
+        }
+        return Math.round(part * 1000.0 / total) / 10.0;
+    }
+
+    private static long asLong(Object value) {
+        return value instanceof Number ? ((Number) value).longValue() : 0L;
+    }
+
+    private static String asText(Object value) {
+        return value == null ? null : String.valueOf(value);
     }
 
     /**

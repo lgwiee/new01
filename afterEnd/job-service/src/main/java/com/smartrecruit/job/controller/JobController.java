@@ -6,8 +6,10 @@ import com.smartrecruit.common.result.ResultCode;
 import com.smartrecruit.common.security.TokenAuth;
 import com.smartrecruit.common.utils.JwtUtils;
 import com.smartrecruit.job.company.CompanyVerification;
+import com.smartrecruit.job.dto.CredibilityBatchRequest;
 import com.smartrecruit.job.dto.CredibilityReportResponse;
 import com.smartrecruit.job.dto.CredibilityStatsResponse;
+import com.smartrecruit.job.dto.DataQualityResponse;
 import com.smartrecruit.job.dto.CompanyVerifyBatchResponse;
 import com.smartrecruit.job.dto.CompanyVerifyQuotaResponse;
 import com.smartrecruit.job.dto.CompanyVerifyRequest;
@@ -36,6 +38,7 @@ import org.springframework.web.bind.annotation.*;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 @Slf4j
 @RestController
@@ -238,6 +241,61 @@ public class JobController {
     @GetMapping("/credibility-stats")
     public Result<CredibilityStatsResponse> credibilityStats() {
         return Result.success(jobService.credibilityStats());
+    }
+
+    /**
+     * T96 任务1：一批岗位的可信度报告，一次拿全。
+     *
+     * <p><b>为什么要有它</b>：改之前打开一次「智能匹配」要并发 20 个
+     * {@code /api/job/{id}/credibility} —— 20 次往返、20 份重复的跨表上下文、
+     * 20 次核验缓存查询，而它们拿的是同一批上下文。这个接口把请求数压到 1，
+     * 并且把"每条都重算"改成"库里有就读、没有才算"。
+     *
+     * <p><b>上限 50 是刻意的</b>：这个接口是为"一屏推荐（20 条）"设计的，
+     * 不是全库扫描入口。不限量的话，一个 {@code jobIds=[1..5000]} 就能让服务端
+     * 把整个库算一遍并写回 —— 那是 {@code /admin/backfill-credibility} 的活，
+     * 而且它是管理员端点、有批次上限。超限时给 400 并说明原因，
+     * 而不是"悄悄只处理前 50 条"（静默截断比报错难查得多）。
+     *
+     * <p><b>400 走的是本项目主口径</b>：HTTP 200 + body 里 {@code code=400} + 说明文案
+     * （与 401/403/429 一致，见 {@code SubmitRateLimitedException} 的注释）。
+     * 前端 axios 只在 HTTP ≥ 400 时 reject，走主口径这句说明才能原样显示给用户。
+     *
+     * <p><b>单条接口刻意保持原样</b>：岗位详情页还在用它，而且它每次实时计算
+     * （不读库缓存）—— 详情页要看的就是"此刻"的结论，改了反而会让详情页与批量口径不一致。
+     */
+    public static final int MAX_CREDIBILITY_BATCH = 50;
+
+    @PostMapping("/credibility/batch")
+    public Result<Map<Long, CredibilityReportResponse>> credibilityBatch(
+            @RequestBody(required = false) CredibilityBatchRequest request) {
+        List<Long> ids = request == null ? null : request.getJobIds();
+        if (ids == null || ids.isEmpty()) {
+            return Result.error(ResultCode.BAD_REQUEST.getCode(), "jobIds 不能为空");
+        }
+        // 按去重后的条数判上限：前端传了重复 id 不该被算成"超量"。
+        long distinct = ids.stream().filter(Objects::nonNull).distinct().count();
+        if (distinct > MAX_CREDIBILITY_BATCH) {
+            return Result.error(ResultCode.BAD_REQUEST.getCode(),
+                    "一次最多查 " + MAX_CREDIBILITY_BATCH + " 条，本次去重后 " + distinct + " 条。"
+                            + "本接口给「一屏推荐」用，不是全库扫描入口 —— "
+                            + "全库请走 GET /api/job/credibility-stats，想重算落库请走 "
+                            + "POST /api/job/admin/backfill-credibility。");
+        }
+        return Result.success(jobService.credibilityReportBatch(ids));
+    }
+
+    /**
+     * T96 任务2：管理端「数据质量」概览。
+     *
+     * <p>路径挂在 {@code /api/job/admin/} 下而不是 {@code /api/job/}：它统计的是全库，
+     * 只对管理员开放（规则在 {@code SecurityConfig}）。管理端页面实际访问的是
+     * admin-service 的 {@code GET /api/admin/data-quality}，由它转过来 ——
+     * 前端不需要知道数据在哪个服务里。
+     */
+    @GetMapping("/admin/data-quality")
+    public Result<DataQualityResponse> dataQuality() {
+        return Result.success(jobService.dataQuality());
     }
 
     // ==================== T23/P0：数据新鲜度 ====================

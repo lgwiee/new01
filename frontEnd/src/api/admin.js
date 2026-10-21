@@ -31,6 +31,10 @@ export const getParseStats = (days = 7) => request.get('/resume/parse-stats', { 
 export const getCrawlSummary = () => request.get('/job/crawl-summary')
 export const getCrawlStats = (days = 7) => request.get('/job/crawl-stats', { params: { days } })
 
+// T96：数据质量卡片（岗位完整度：JD / 技能覆盖率 + 可信度分布 + 新鲜度）。
+// 数据由 job-service 计算并缓存 60 秒，admin-service 只做转发。
+export const getDataQuality = () => request.get('/admin/data-quality')
+
 // 投递漏斗（T60 后端已交付 / T63 接上前端）
 // 三个端点都在 /api/admin/** 下，继承 AdminOnlyAuthFilter，只有管理员拿得到数据。
 export const getApplicationFunnel = () => request.get('/admin/application-funnel')

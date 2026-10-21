@@ -27,6 +27,16 @@ export const getEmployerStats = () => request.get('/job/employer-stats')
 export const getJobCredibility = (id) => request.get(`/job/${id}/credibility`)
 export const getCredibilityStats = () => request.get('/job/credibility-stats')
 
+/**
+ * T96：一批岗位的可信度，一次拿全（后端上限 50 条）。
+ *
+ * 改之前「智能匹配」页要为 20 条推荐并发 20 个 /job/{id}/credibility ——
+ * 每个请求都各自跑一遍可信度评估。这里改成一次批量请求，
+ * 返回 { jobId: 报告 }；不存在的 id 对应 null（后端不会为缺失的一条让整批失败）。
+ * 单条接口保留：岗位详情页还在用它，而且它每次实时计算。
+ */
+export const getJobCredibilityBatch = (ids) => request.post('/job/credibility/batch', { jobIds: ids })
+
 // T23/P0：数据新鲜度
 export const getFreshnessStats = () => request.get('/job/freshness-stats')
 
