@@ -1101,13 +1101,18 @@ onMounted(() => {
     <Teleport to="body">
       <Transition name="detail-fade">
         <div v-if="showSubmitDialog" class="detail-overlay" @click.self="closeSubmit">
-          <div class="detail-panel">
-            <button class="detail-close" @click="closeSubmit">
+          <!-- T97：投稿弹窗用的是 `detail-panel--form` 修饰类（不是裸 detail-panel）。
+               原因见样式区的注释：裸面板 padding 为 0、关闭按钮绝对定位浮在最上层，
+               表单塞进去会被 X 压住标题、长文案贴边被裁。 -->
+          <div class="detail-panel detail-panel--form">
+            <button class="detail-close" aria-label="关闭投稿面板" @click="closeSubmit">
               <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
                 <path d="M15 5L5 15M5 5l10 10" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
               </svg>
             </button>
-            <JobSubmitPanel :prefill-title="submitPrefill" />
+            <div class="detail-panel__scroll">
+              <JobSubmitPanel :prefill-title="submitPrefill" />
+            </div>
           </div>
         </div>
       </Transition>
@@ -2013,6 +2018,57 @@ onMounted(() => {
   background: #fafaf9;
   border-color: #d6d3d1;
   color: #292524;
+}
+
+/* ── T97：给「弹窗里放表单」专用的一层安全区 ────────────────────────────────
+   为什么不在 JobSubmitPanel 根节点上加 padding-right（另一个备选方案）：
+     ① 那个组件还挂在 Profile 的 tab 上（那里没有关闭按钮），加 56px 右内边距
+        会让 tab 里凭空空出一块，等于用一个入口的 bug 去换另一个入口的 bug；
+     ② 只加右内边距救不了"标题贴顶"和"X 跟着内容一起滚走" —— 这两件事必须由
+        容器负责（padding-top + 把滚动轴从面板下沉到内层 __scroll）。
+   所以这里的实现是：
+     - 面板本身不再滚动（overflow: hidden），滚动交给内层 __scroll；
+       → 绝对定位的关闭按钮留在面板上，内容再多也不会被卷上去；
+     - 内层给 padding 做安全区，右侧多留到 56px，把 36px 宽的 X（right:16）让开；
+     - word-break / overflow-wrap 保证长 URL、长英文单词不会被横向裁切。
+   ──────────────────────────────────────────────────────────────────────── */
+.detail-panel--form {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.detail-panel--form .detail-close {
+  z-index: 2;
+  flex-shrink: 0;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.06);
+}
+
+.detail-panel__scroll {
+  flex: 1 1 auto;
+  /* flex 子项默认 min-height:auto，不写这行它会撑破面板、导致 max-height 失效 */
+  min-height: 0;
+  overflow-y: auto;
+  padding: 28px 28px 32px;
+  padding-right: 56px;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
+/* 窄屏：面板吃满高度、内边距收窄，但关闭按钮那 52px 的让位不能省 */
+@media (max-width: 480px) {
+  .detail-overlay {
+    padding: 16px;
+  }
+
+  .detail-panel--form {
+    max-height: calc(100vh - 32px);
+  }
+
+  .detail-panel__scroll {
+    padding: 20px 18px 24px;
+    padding-right: 52px;
+  }
 }
 
 .detail-loading {

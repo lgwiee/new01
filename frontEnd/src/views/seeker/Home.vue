@@ -501,13 +501,17 @@ const toggleTheme = () => {
     <Teleport to="body">
       <Transition name="detail-fade">
         <div v-if="showSubmitDialog" class="detail-overlay" @click.self="closeSubmit">
-          <div class="detail-panel">
-            <button class="detail-close" @click="closeSubmit">
+          <!-- T97：同 JobList —— 表单必须落在 `detail-panel--form` 里，
+               裸 detail-panel 是给岗位详情设计的（零内边距 + 浮层关闭按钮）。 -->
+          <div class="detail-panel detail-panel--form">
+            <button class="detail-close" aria-label="关闭投稿面板" @click="closeSubmit">
               <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
                 <path d="M15 5L5 15M5 5l10 10" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
               </svg>
             </button>
-            <JobSubmitPanel />
+            <div class="detail-panel__scroll">
+              <JobSubmitPanel />
+            </div>
           </div>
         </div>
       </Transition>
@@ -1470,6 +1474,53 @@ const toggleTheme = () => {
   background: #fafaf9;
   border-color: #d6d3d1;
   color: #292524;
+}
+
+/* ── T97：弹窗里放表单时的安全区（与 JobList.vue 同款，两处注释保持一致）───
+   - 面板不再自己滚（overflow: hidden），滚动下沉到 .detail-panel__scroll，
+     这样绝对定位的关闭按钮不会因为内容变长被卷走；
+   - 右侧额外留 56px（面板 padding 28 + X 的 36px + right:16 让位），
+     标题和正文不会再跑到 X 底下；
+   - word-break / overflow-wrap：长链接、长英文不会被横向裁掉；
+   - 没把 padding 加在 JobSubmitPanel 根节点上 —— 那个组件还挂在 Profile 的 tab 里，
+     那里没有关闭按钮，凭空多 56px 右留白会变成新 bug（详见 JobList.vue 注释）。
+   ──────────────────────────────────────────────────────────────────────── */
+.detail-panel--form {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.detail-panel--form .detail-close {
+  z-index: 2;
+  flex-shrink: 0;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.06);
+}
+
+.detail-panel__scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 28px 28px 32px;
+  padding-right: 56px;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
+/* 窄屏：内容再多也在面板内滚动，关闭按钮钉在右上不动 */
+@media (max-width: 480px) {
+  .detail-overlay {
+    padding: 16px;
+  }
+
+  .detail-panel--form {
+    max-height: calc(100vh - 32px);
+  }
+
+  .detail-panel__scroll {
+    padding: 20px 18px 24px;
+    padding-right: 52px;
+  }
 }
 
 .detail-fade-enter-active .detail-panel,

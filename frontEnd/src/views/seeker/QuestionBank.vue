@@ -11,7 +11,8 @@
  * 题库内容来自仓库里的静态种子（afterEnd/e2_interview_question.sql，47 题，手写），
  * 全程不调用任何 AI 接口，不消耗任何额度。
  */
-import { ref, reactive, computed, onMounted } from 'vue'
+import { ref, reactive, computed, watch, onMounted, onUnmounted } from 'vue'
+import { ElMessage } from 'element-plus'
 import { getQuestions, getQuestion, getQuestionOptions } from '@/api/question'
 
 const loading = ref(false)
@@ -35,11 +36,141 @@ const detail = ref(null)
 // 每道题单独记"是否已展开答案"，关掉再开另一道时自动重置
 const revealAnswer = ref(false)
 
+/**
+ * T97：抽屉宽度必须跟着屏幕走。
+ *
+ * Element Plus 的 `size` 一旦写成 `"620px"` 就是死值 —— 在 375 宽的手机上，
+ * 抽屉比屏幕还宽，而它是**右对齐**的，于是左边那一截被顶到屏幕外
+ * （实测 x = -242）。这排按钮（上一题 / 下一题）恰恰在左边，结果是看得见、点不到。
+ * 所以窄屏直接给 100%，让它铺满屏幕 —— 抽屉内容本来就是竖排，撑满不吃亏。
+ */
+const drawerSize = ref('620px')
+function syncDrawerSize () {
+  drawerSize.value = window.innerWidth <= 640 ? '100%' : '620px'
+}
+
+/**
+ * T97 A：站外题库入口。
+ *
+ * 本站这 47 题是**手写种子**，覆盖"岗位相关的基础与项目深挖"，量级就是入门；
+ * 真正要刷算法/面经得去专业站。与其自己再造一套题库（维护成本无限大），
+ * 不如把门指出去 —— 这几个站都是各自领域的既定事实标准。
+ *
+ * `target="_blank"` 必须配 `rel="noopener noreferrer"`：不加 noopener 时新页面能拿到
+ * window.opener 反向操作本站窗口（tabnabbing 钓鱼）。写在外层 <a> 上，模板里不再赘述。
+ */
+const ONLINE_SITES = [
+  {
+    key: 'leetcode',
+    name: '力扣（LeetCode 中国）',
+    url: 'https://leetcode.cn/problemset/',
+    badge: 'LC',
+    desc: '算法题最全，按标签/难度筛；热题 100 是性价比最高的一份清单'
+  },
+  {
+    key: 'nowcoder',
+    name: '牛客面试题',
+    url: 'https://www.nowcoder.com/exam/interview',
+    badge: '牛客',
+    desc: '国内面试节奏：专项练习 + 大厂真题 + 面经，校招岗尤其对口'
+  },
+  {
+    key: 'codetop',
+    name: 'CodeTop',
+    url: 'https://codetop.cc/',
+    badge: 'Top',
+    desc: '按「被哪家公司、多高频考过」给题排序，临阵磨枪时比按难度刷更省时间'
+  }
+]
+
 const difficultyTagType = (code) => {
   if (code === 'EASY') return 'success'
   if (code === 'HARD') return 'danger'
   return 'warning'
 }
+
+// ── T97 B：本地练习状态（收藏 / 已掌握）──────────────────────────────────
+// 存在 localStorage，不动后端表。理由：后端题库是随仓库走的静态种子 + 只读接口
+// （见 api/question.js 注释），为"收藏/已掌握"加一张用户状态表要连带考虑
+// 归属用户、清理策略、多端同步 —— 收益远小于代价，这不是毕设要证明的重点。
+//
+// key 里带项目前缀和版本号：将来口径变了可以按版本整批废弃，
+// 也不会跟其它功能的 localStorage 撞车。用户无关（不分用户），本机共享一份。
+const LS_PREFIX = 'smart-recruit:qbank:v1:'
+const LS_FAV = LS_PREFIX + 'favorite'
+const LS_MASTERED = LS_PREFIX + 'mastered'
+
+/**
+ * 读 ID 集合。存的形态是 `string[]`（好排查），用的形态是 `{ id: true }`（O(1) 判存在）。
+ * localStorage 里的数据是"别人写过的旧数据"，一律按不可信处理：解析失败、历史版本格式不对、
+ * 用户手改坏了 —— 都只降级成空集合，绝不让页面白屏。
+ */
+function readIdMap (key) {
+  try {
+    const raw = localStorage.getItem(key)
+    if (!raw) return {}
+    const arr = JSON.parse(raw)
+    if (!Array.isArray(arr)) return {}
+    const map = {}
+    arr.forEach((id) => { map[String(id)] = true })
+    return map
+  } catch (e) {
+    console.warn(`[QuestionBank] localStorage(${key}) 解析失败，按空集合继续（只丢标记，不影响做题）`, e)
+    return {}
+  }
+}
+
+function writeIdMap (key, map) {
+  try {
+    const ids = Object.keys(map).filter((id) => map[id])
+    localStorage.setItem(key, JSON.stringify(ids))
+  } catch (e) {
+    // 隐私模式 / 存储写满会走到这里。标记丢一次可以接受，炸掉整个页面不行。
+    console.warn(`[QuestionBank] localStorage(${key}) 写入失败，本次标记只在当前会话有效`, e)
+  }
+}
+
+const favorites = ref(readIdMap(LS_FAV))
+const mastered = ref(readIdMap(LS_MASTERED))
+
+watch([favorites, mastered], () => {
+  writeIdMap(LS_FAV, favorites.value)
+  writeIdMap(LS_MASTERED, mastered.value)
+}, { deep: true })
+
+const isFav = (id) => !!favorites.value[String(id)]
+const isMastered = (id) => !!mastered.value[String(id)]
+
+function toggleFlag (bucket, row) {
+  if (!row || row.id == null) return
+  const key = String(row.id)
+  if (bucket.value[key]) delete bucket.value[key]
+  else bucket.value[key] = true
+}
+
+const toggleFav = (row) => toggleFlag(favorites, row)
+const toggleMastered = (row) => toggleFlag(mastered, row)
+
+/**
+ * 进度分母：必须用**全库题数**，不能用当前筛选出的 total。
+ * 否则筛「Java 基础」时分母变成十几，"已掌握 3 / 12"看着像 25%，其实相对全库只有 6%。
+ * 首次加载（无筛选）时记一次，之后筛选不再覆盖。
+ */
+const libTotal = ref(0)
+
+const masteredCount = computed(() => Object.values(mastered.value).filter(Boolean).length)
+const progressPercent = computed(() => {
+  const base = libTotal.value || total.value
+  if (!base) return 0
+  return Math.min(100, Math.round((masteredCount.value / base) * 100))
+})
+
+/** 只看未掌握：纯前端叠加在"方向/难度筛选"之上（服务端再筛要动接口，没必要）。 */
+const onlyUnmastered = ref(false)
+
+const visibleQuestions = computed(() =>
+  onlyUnmastered.value ? questions.value.filter((q) => !isMastered(q.id)) : questions.value
+)
 
 async function loadOptions () {
   try {
@@ -67,6 +198,10 @@ async function loadQuestions () {
       total.value = res.data.total || 0
       pages.value = res.data.pages || 1
       page.value = res.data.page || 1
+      // 无筛选时才更新"全库题数"（进度分母），否则切一次方向分母就被改小了
+      if (!filters.direction && !filters.difficulty) {
+        libTotal.value = total.value
+      }
     } else {
       errorMsg.value = res?.message || '加载题库失败'
     }
@@ -114,6 +249,66 @@ async function openDetail (row) {
   }
 }
 
+/**
+ * 随机一题：只从**当前筛选结果**里抽（含"只看未掌握"）。
+ * 连续两次必须不是同一题 —— 抽之前把上一题剔出候选池；
+ * 池子里只剩一道时没法剔除（点了又没反应更奇怪），允许重复。
+ */
+const lastRandomId = ref(null)
+
+function pickRandom () {
+  const pool = visibleQuestions.value
+  if (!pool.length) {
+    ElMessage.warning('当前筛选下没有可抽的题目，换个条件试试')
+    return
+  }
+  let candidates = pool.filter((q) => q.id !== lastRandomId.value)
+  if (!candidates.length) candidates = pool
+  const picked = candidates[Math.floor(Math.random() * candidates.length)]
+  lastRandomId.value = picked.id
+  openDetail(picked)
+}
+
+/** 当前打开的题在（筛选后的）列表里的位置，-1 表示列表里没有它（例如刚被标记为已掌握且开着筛选）。 */
+const currentIndex = computed(() =>
+  detail.value ? visibleQuestions.value.findIndex((q) => q.id === detail.value.id) : -1
+)
+
+const hasPrev = computed(() => currentIndex.value > 0 || page.value > 1)
+const hasNext = computed(() =>
+  currentIndex.value >= 0 &&
+  (currentIndex.value < visibleQuestions.value.length - 1 || page.value < pages.value)
+)
+
+/**
+ * 上一题 / 下一题：按当前列表顺序走；走到页边界时自动翻页接着走。
+ * 题库本来是 10 条一页，抽屉里翻页如果不跟着换页，就只能在本页 10 题里打转。
+ */
+async function goRelative (delta) {
+  if (!detail.value) return
+  const list = visibleQuestions.value
+  const idx = list.findIndex((q) => q.id === detail.value.id)
+  if (idx === -1) return
+
+  const target = idx + delta
+  if (target >= 0 && target < list.length) {
+    openDetail(list[target])
+    return
+  }
+
+  // 页边界：先翻页再定位到新页的首/末题
+  const nextPage = page.value + (delta > 0 ? 1 : -1)
+  if (nextPage < 1 || nextPage > pages.value) {
+    ElMessage.info(delta > 0 ? '已经是当前筛选下的最后一题' : '已经是当前筛选下的第一题')
+    return
+  }
+  page.value = nextPage
+  await loadQuestions()
+  const after = visibleQuestions.value
+  if (!after.length) return
+  openDetail(delta > 0 ? after[0] : after[after.length - 1])
+}
+
 const activeFilterLabel = computed(() => {
   const d = directions.value.find((x) => x.code === filters.direction)
   const f = difficulties.value.find((x) => x.code === filters.difficulty)
@@ -121,9 +316,13 @@ const activeFilterLabel = computed(() => {
 })
 
 onMounted(async () => {
+  syncDrawerSize()
+  window.addEventListener('resize', syncDrawerSize)
   await loadOptions()
   await loadQuestions()
 })
+
+onUnmounted(() => window.removeEventListener('resize', syncDrawerSize))
 </script>
 
 <template>
@@ -140,6 +339,34 @@ onMounted(async () => {
         </p>
       </div>
     </header>
+
+    <!-- ---------- T97 A：站外题库入口（新窗口打开） ---------- -->
+    <section class="online-links">
+      <p class="online-links__tip">
+        本站 47 题之外的练习，去这些站（新窗口打开）<b>—— 它们和本站没有任何账号或数据往来</b>
+      </p>
+      <div class="online-links__grid">
+        <a
+          v-for="s in ONLINE_SITES"
+          :key="s.key"
+          class="site-card"
+          :href="s.url"
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          <span class="site-card__badge">{{ s.badge }}</span>
+          <span class="site-card__main">
+            <span class="site-card__name">
+              {{ s.name }}
+              <svg class="site-card__ext" width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path d="M6 3h7v7M13 3L4 12" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </span>
+            <span class="site-card__desc">{{ s.desc }}</span>
+          </span>
+        </a>
+      </div>
+    </section>
 
     <el-alert v-if="errorMsg" type="error" class="mb" @close="errorMsg = ''">
       <template #title>{{ errorMsg }}</template>
@@ -169,18 +396,47 @@ onMounted(async () => {
       </div>
     </div>
 
-    <p class="filter-summary">当前筛选：{{ activeFilterLabel }} · 第 {{ page }}/{{ pages }} 页</p>
+    <!-- ---------- T97 B：练习进度 / 随机一题 / 只看未掌握 ---------- -->
+    <div class="practice-bar">
+      <div class="practice-bar__progress">
+        <span class="practice-bar__label">
+          已掌握 <b>{{ masteredCount }}</b> / {{ libTotal || total }}
+          <span class="practice-bar__pct">{{ progressPercent }}%</span>
+        </span>
+        <div class="practice-bar__track">
+          <div class="practice-bar__fill" :style="{ width: progressPercent + '%' }"></div>
+        </div>
+      </div>
+      <div class="practice-bar__actions">
+        <label class="switch-inline">
+          <el-switch v-model="onlyUnmastered" size="small" />
+          <span>只看未掌握</span>
+        </label>
+        <el-button size="small" plain @click="pickRandom">随机一题</el-button>
+      </div>
+    </div>
+
+    <p class="filter-summary">
+      当前筛选：{{ activeFilterLabel }} · 第 {{ page }}/{{ pages }} 页
+      <span v-if="onlyUnmastered"> · 只看未掌握（本页筛出 {{ visibleQuestions.length }}/{{ questions.length }} 题）</span>
+    </p>
 
     <!-- ---------- 列表 ---------- -->
     <section v-loading="loading" class="list">
-      <p v-if="!loading && !questions.length" class="empty">
-        这个筛选条件下没有题目。换个方向或难度试试。
+      <p v-if="!loading && !visibleQuestions.length" class="empty">
+        <template v-if="onlyUnmastered && questions.length">
+          这一页的题目你都标"已掌握"了 —— 翻页或换个方向继续。
+        </template>
+        <template v-else>
+          这个筛选条件下没有题目。换个方向或难度试试。
+        </template>
       </p>
 
       <article
-        v-for="(q, i) in questions"
+        v-for="(q, i) in visibleQuestions"
         :key="q.id"
         class="q-card"
+        :class="{ 'is-mastered': isMastered(q.id) }"
         @click="openDetail(q)"
       >
         <div class="q-index">{{ (page - 1) * size + i + 1 }}</div>
@@ -194,7 +450,23 @@ onMounted(async () => {
             <span v-if="q.tags" class="tags">{{ q.tags }}</span>
           </div>
         </div>
-        <div class="q-open">查看答案 →</div>
+        <!-- @click.stop：星标和"已掌握"是独立于"打开详情"的动作，别把抽屉也顺手打开 -->
+        <div class="q-tail" @click.stop>
+          <button
+            class="q-star"
+            :class="{ on: isFav(q.id) }"
+            :aria-pressed="isFav(q.id)"
+            :title="isFav(q.id) ? '取消收藏' : '收藏这道题'"
+            @click="toggleFav(q)"
+          >{{ isFav(q.id) ? '★' : '☆' }}</button>
+          <button
+            class="q-master"
+            :class="{ on: isMastered(q.id) }"
+            :aria-pressed="isMastered(q.id)"
+            @click="toggleMastered(q)"
+          >{{ isMastered(q.id) ? '已掌握 ✓' : '标记已掌握' }}</button>
+          <span class="q-open">查看答案 →</span>
+        </div>
       </article>
     </section>
 
@@ -205,9 +477,35 @@ onMounted(async () => {
     </div>
 
     <!-- ---------- 详情（先自己想，再展开答案） ---------- -->
-    <el-drawer v-model="showDetail" :title="detail?.question || '题目详情'" size="620px">
+    <el-drawer v-model="showDetail" :title="detail?.question || '题目详情'" :size="drawerSize">
       <div v-loading="detailLoading" class="detail">
         <template v-if="detail">
+          <!-- T97 B：抽屉里的翻页 + 标记条 -->
+          <div class="detail-toolbar">
+            <el-button size="small" :disabled="!hasPrev" @click="goRelative(-1)">← 上一题</el-button>
+            <el-button size="small" :disabled="!hasNext" @click="goRelative(1)">下一题 →</el-button>
+            <span class="detail-toolbar__pos">
+              <template v-if="currentIndex >= 0">
+                第 {{ currentIndex + 1 }} / {{ visibleQuestions.length }} 题
+              </template>
+              <template v-else>已改变标记，这道题不在当前筛选结果里</template>
+              <span v-if="onlyUnmastered"> · 只看未掌握</span>
+            </span>
+            <span class="detail-toolbar__spacer"></span>
+            <el-button
+              size="small"
+              text
+              :type="isFav(detail.id) ? 'warning' : 'default'"
+              @click="toggleFav(detail)"
+            >{{ isFav(detail.id) ? '★ 已收藏' : '☆ 收藏' }}</el-button>
+            <el-button
+              size="small"
+              plain
+              :type="isMastered(detail.id) ? 'success' : 'default'"
+              @click="toggleMastered(detail)"
+            >{{ isMastered(detail.id) ? '✓ 已掌握' : '标记已掌握' }}</el-button>
+          </div>
+
           <div class="q-meta">
             <el-tag size="small" effect="plain">{{ detail.directionLabel || detail.direction }}</el-tag>
             <el-tag size="small" :type="difficultyTagType(detail.difficulty)" effect="plain">
@@ -274,6 +572,156 @@ onMounted(async () => {
   color: #a8a29e;
   font-size: 13px;
   margin-top: 6px;
+}
+
+/* ---------- T97 A：站外题库入口 ---------- */
+.online-links {
+  margin-bottom: 18px;
+}
+
+.online-links__tip {
+  margin: 0 0 8px;
+  font-size: 12px;
+  color: #78716c;
+  line-height: 1.6;
+}
+
+.online-links__tip b {
+  font-weight: 600;
+  color: #a8a29e;
+}
+
+.online-links__grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.site-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 14px;
+  background: #ffffff;
+  border: 1px solid #e7e5e4;
+  border-radius: 12px;
+  text-decoration: none;
+  transition: all 0.15s;
+}
+
+.site-card:hover {
+  border-color: #fdba74;
+  box-shadow: 0 4px 12px rgba(249, 115, 22, 0.12);
+  transform: translateY(-1px);
+}
+
+.site-card__badge {
+  flex-shrink: 0;
+  min-width: 34px;
+  height: 24px;
+  padding: 0 6px;
+  border-radius: 6px;
+  background: #fff7ed;
+  color: #ea580c;
+  font-size: 12px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.site-card__main {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.site-card__name {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #18181b;
+  line-height: 1.4;
+}
+
+.site-card__ext {
+  flex-shrink: 0;
+  color: #a8a29e;
+}
+
+.site-card:hover .site-card__ext {
+  color: #f97316;
+}
+
+.site-card__desc {
+  font-size: 12px;
+  color: #78716c;
+  line-height: 1.55;
+}
+
+/* ---------- T97 B：练习进度条 / 随机 / 只看未掌握 ---------- */
+.practice-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.practice-bar__progress {
+  flex: 1 1 260px;
+  min-width: 220px;
+}
+
+.practice-bar__label {
+  font-size: 13px;
+  color: #57534e;
+}
+
+.practice-bar__label b {
+  color: #16a34a;
+  font-size: 15px;
+}
+
+.practice-bar__pct {
+  margin-left: 6px;
+  font-size: 12px;
+  color: #a8a29e;
+}
+
+.practice-bar__track {
+  margin-top: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background: #f5f5f4;
+  overflow: hidden;
+}
+
+.practice-bar__fill {
+  height: 100%;
+  border-radius: 9999px;
+  background: linear-gradient(90deg, #4ade80, #16a34a);
+  transition: width 0.25s ease;
+}
+
+.practice-bar__actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.switch-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: #57534e;
+  cursor: pointer;
+  user-select: none;
 }
 
 .mb {
@@ -403,11 +851,94 @@ onMounted(async () => {
   color: #a8a29e;
 }
 
-.q-open {
+.q-card.is-mastered {
+  border-color: #bbf7d0;
+  background: #f7fef9;
+}
+
+.q-card.is-mastered .q-body h3 {
+  color: #57534e;
+}
+
+/* 卡片右侧：收藏星标 + 已掌握标记 + 查看答案
+   （原本只有一个 .q-open，这里把三个动作并成一列，省出横向空间） */
+.q-tail {
   flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+}
+
+.q-open {
   font-size: 13px;
   color: #f97316;
   font-weight: 500;
+}
+
+.q-star,
+.q-master {
+  border: 1px solid #e7e5e4;
+  background: #ffffff;
+  color: #78716c;
+  border-radius: 8px;
+  font-size: 12px;
+  padding: 3px 8px;
+  cursor: pointer;
+  transition: all 0.15s;
+  white-space: nowrap;
+  font-family: inherit;
+}
+
+.q-star:hover,
+.q-master:hover {
+  border-color: #d6d3d1;
+  color: #292524;
+}
+
+.q-star.on {
+  background: #fffbeb;
+  border-color: #fcd34d;
+  color: #b45309;
+}
+
+.q-master.on {
+  background: #f0fdf4;
+  border-color: #86efac;
+  color: #15803d;
+}
+
+/* 抽屉顶部的翻页 / 标记条 */
+.detail-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-bottom: 12px;
+  margin-bottom: 14px;
+  border-bottom: 1px solid #f5f5f4;
+}
+
+.detail-toolbar__pos {
+  font-size: 12px;
+  color: #a8a29e;
+}
+
+.detail-toolbar__spacer {
+  flex: 1 1 auto;
+  min-width: 8px;
+}
+
+/* 窄屏：三张外链卡改竖排，进度条与按钮各占一行 */
+@media (max-width: 720px) {
+  .online-links__grid {
+    grid-template-columns: 1fr;
+  }
+
+  .practice-bar__actions {
+    width: 100%;
+    justify-content: space-between;
+  }
 }
 
 .pager {
