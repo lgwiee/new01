@@ -4,9 +4,9 @@ import { ref } from 'vue'
 // T85-P3：下载采集工具面板（Profile tab）。
 // 纯静态内容 + 两个 nginx 静态文件直链（zip / sha256），不经过后端 API。
 // 版本号与哈希提为常量：发新版时只改这三行，模板不用动。
-const TOOL_VERSION = '1.0.0'
+const TOOL_VERSION = '1.1.0'
 const TOOL_FILE = `TSG-UserTool-${TOOL_VERSION}.zip`
-const TOOL_SHA256 = 'CA035AFD54811235ED77CB98EC88168559CA6FA9E05747394C9DF2924B3A78E4'
+const TOOL_SHA256 = 'F28FD634EACC63CA2F97E02C3565C3F85E522A4D24678E93415AD69B69F24E71'
 const TOOL_SIZE_MB = '18.9'
 
 const downloadUrl = `/downloads/${TOOL_FILE}`
@@ -78,13 +78,18 @@ const copyHash = async () => {
           解压 zip 到<b>不含中文和空格</b>的目录（例如 <code>D:\tsg\</code>）；
         </li>
         <li>
-          打开 PowerShell，进入解压目录，执行（把路径换成你的实际解压位置）：
-          <pre class="tool-dl__code">cd D:\tsg\TSG-UserTool-{{ TOOL_VERSION }}
-.\install.ps1 -VendorRoot D:\tsg\TSG-UserTool-{{ TOOL_VERSION }}\vendor\boss-agent-cli</pre>
+          进解压出来的目录，<b>双击 <code>install.cmd</code></b> —— 不用敲命令，不用改路径；
         </li>
-        <li>等安装器跑完，最后输出 <b>14 行体检表</b>，全部显示 UP 即安装成功。</li>
+        <li>
+          中途会打开 Chrome 扩展页，按提示点三下加载扩展（开发者模式 → 加载已解压的扩展程序 → 选安装器给出的目录），
+          然后<b>再双击一次 install.cmd</b>，最后输出 <b>14 行体检表</b>，没有红色 DOWN 即安装成功。
+        </li>
       </ol>
-      <p class="tool-dl__hint">更多开关与说明见包内 README.md 和「下载后怎么装.md」；卸载执行包内 uninstall.ps1，默认保留个人数据。</p>
+      <p class="tool-dl__hint">
+        想加参数（如 <code>-SkipBridge</code> 表示本机不采集、<code>-IndexUrl</code> 走国内镜像）时，在 PowerShell 里跑
+        <code>.\install.ps1 -SkipBridge</code> 即可。失败时安装器会打印「失败步骤 / 原因 / 日志路径 / 建议」四行，
+        把体检表截图发开发者最快。更多说明见包内 README.md 和「下载后怎么装.md」；卸载执行包内 uninstall.ps1，默认保留个人数据。
+      </p>
     </section>
   </div>
 </template>
