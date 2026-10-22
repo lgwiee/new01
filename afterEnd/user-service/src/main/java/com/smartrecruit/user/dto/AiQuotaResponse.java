@@ -23,6 +23,12 @@ public class AiQuotaResponse {
     /** 当前走的通道：{@code own_key} / {@code free_trial} / {@code none}。 */
     private String channel;
 
+    /**
+     * 当前实际会使用的 provider（T98）：{@code deepseek} / {@code zhipu} / {@code openai}。
+     * 走平台免费额度时固定为 {@code deepseek}（内置 Key 只有那一家）；没有可用通道时为 null。
+     */
+    private String activeProvider;
+
     private boolean hasOwnKey;
 
     private boolean platformKeyConfigured;

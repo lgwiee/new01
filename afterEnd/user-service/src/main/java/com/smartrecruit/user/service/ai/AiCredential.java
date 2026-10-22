@@ -7,13 +7,18 @@ package com.smartrecruit.user.service.ai;
  * 由 {@code UserAiConfigService} 解密/取用，直接传给 {@code AiChatClient}，
  * 绝不写日志、绝不进响应体、绝不跨服务传递。
  *
- * @param channel 通道类型
- * @param apiKey  明文 Key（{@link AiChannel#NONE} 时为 null）
- * @param baseUrl 上游地址
- * @param model   模型名
- * @param reason  不可用时的原因（可用时为 null）
+ * @param channel  通道类型
+ * @param provider 这一把钥匙属于哪家（{@code deepseek}/{@code zhipu}/{@code openai}）；
+ *                 免费额度通道固定为 {@code deepseek}（平台内置 Key 是 DeepSeek 的）。
+ *                 T98 新增：界面要能说清"当前通道：智谱（你自己的 Key）"，
+ *                 光有 channel 说不出"哪一家"。
+ * @param apiKey   明文 Key（{@link AiChannel#NONE} 时为 null）
+ * @param baseUrl  上游地址
+ * @param model    模型名
+ * @param reason   不可用时的原因（可用时为 null）
  */
-public record AiCredential(AiChannel channel, String apiKey, String baseUrl, String model, String reason) {
+public record AiCredential(AiChannel channel, String provider, String apiKey,
+                           String baseUrl, String model, String reason) {
 
     /**
      * 有通道并且真的拿到了 Key。
@@ -31,6 +36,6 @@ public record AiCredential(AiChannel channel, String apiKey, String baseUrl, Str
 
     /** 不可用：只带原因。 */
     public static AiCredential none(String reason) {
-        return new AiCredential(AiChannel.NONE, null, null, null, reason);
+        return new AiCredential(AiChannel.NONE, null, null, null, null, reason);
     }
 }

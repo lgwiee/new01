@@ -10,6 +10,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientResponseException;
 
+import java.net.URI;
 import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -89,13 +90,12 @@ public class AiChatClient {
         ));
 
         RestClient restClient = RestClient.builder()
-                .baseUrl(normalizedBaseUrl)
                 .requestFactory(requestFactory(timeoutSec))
                 .build();
 
         try {
             String raw = restClient.post()
-                    .uri(chatPath(normalizedBaseUrl))
+                    .uri(URI.create(chatUrl(normalizedBaseUrl)))
                     .header(HttpHeaders.AUTHORIZATION, "Bearer " + apiKey)
                     .contentType(MediaType.APPLICATION_JSON)
                     .body(body)
@@ -172,9 +172,32 @@ public class AiChatClient {
         return url;
     }
 
-    /** 用户可能把 Base URL 填成 {@code .../v1}，也可能只填域名，两种都兼容。 */
-    private static String chatPath(String normalizedBaseUrl) {
-        return normalizedBaseUrl.endsWith("/v1") ? "/chat/completions" : "/v1/chat/completions";
+    /**
+     * 按 Base URL 拼出真实的 chat 接口地址（T98 三家各自不同，别用一条规则硬套）。
+     *
+     * <table>
+     *   <tr><th>provider</th><th>Base URL</th><th>真实地址</th></tr>
+     *   <tr><td>deepseek</td><td>{@code https://api.deepseek.com}</td><td>{@code /v1/chat/completions}</td></tr>
+     *   <tr><td>zhipu</td><td>{@code https://open.bigmodel.cn/api/paas/v4}</td><td>{@code /chat/completions}</td></tr>
+     *   <tr><td>openai</td><td>{@code https://api.openai.com/v1}</td><td>{@code /chat/completions}</td></tr>
+     * </table>
+     *
+     * <p>判定规则：Base URL 已经以版本段（{@code /v数字}）结尾，就只补 {@code /chat/completions}；
+     * 否则补 {@code /v1/chat/completions}。
+     *
+     * <p><b>为什么不能只看"以 /v1 结尾"</b>（改造前的写法）：智谱的 base 是 {@code /v4}，
+     * 旧规则会拼成 {@code /api/paas/v4/v1/chat/completions} → 404。
+     * 也不能一律补 {@code /chat/completions}：DeepSeek 的域名根后面必须带 {@code /v1}。
+     */
+    private static String chatUrl(String normalizedBaseUrl) {
+        if (normalizedBaseUrl.endsWith("/chat/completions")) {
+            // 用户直接把完整接口地址填进 Base URL 的情况，原样用（少一次"为什么 404"的排查）。
+            return normalizedBaseUrl;
+        }
+        if (normalizedBaseUrl.matches(".*/v\\d+$")) {
+            return normalizedBaseUrl + "/chat/completions";
+        }
+        return normalizedBaseUrl + "/v1/chat/completions";
     }
 
     private static SimpleClientHttpRequestFactory requestFactory(int timeoutSec) {

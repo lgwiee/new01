@@ -23,9 +23,12 @@ import {
   verifyPassword,
   changePassword,
   getAiConfig,
-  saveAiConfig,
-  testAiConfig,
-  getAiQuota
+  getAiQuota,
+  // T98：多 Provider 通道（旧 saveAiConfig / testAiConfig 后端仍兼容，新界面不再用）
+  saveAiProvider,
+  testAiProvider,
+  clearAiProviderKey,
+  setDefaultAiProvider
 } from '@/api/user'
 import { storeToRefs } from 'pinia'
 import gsap from 'gsap'
@@ -242,32 +245,46 @@ const getInitials = (name) => {
   return name.slice(0, 1).toUpperCase()
 }
 
-// ==================== AI 设置（T16 / P2） ====================
-// 设计口径：每用户一次免费额度（平台内置 Key）；用完必须填自己的 Key。
+// ==================== AI 设置（T16 / P2 → T98 多 Provider） ====================
+// 设计口径：每用户一次免费额度（平台内置 Key）；用完必须自己配 Key。
+// T98：DeepSeek / 智谱 / ChatGPT 三家各存一份 Key，互不覆盖；只有「默认通道」参与调用，
+// 所以"换服务商"这个动作在界面上就是"换默认"，不再靠覆盖同一个 Key。
 // 没填 Key 且免费用尽时，规则匹配照常可用，只是没有 AI 增强文案——所以这里
 // 所有请求都是"失败也不影响页面其余部分"的。
 const aiConfig = ref(null)
 const aiQuota = ref(null)
 const aiLoading = ref(false)
-const aiSaving = ref(false)
-const aiTesting = ref(false)
-const aiTestResult = ref(null)
-const aiForm = ref({
-  provider: 'deepseek',
-  baseUrl: 'https://api.deepseek.com',
-  model: 'deepseek-chat',
-  // 永远不回填明文：后端只给脱敏值，这里留空表示"不修改已保存的 Key"
+// 每个 provider 一份表单：{ provider: { baseUrl, model, apiKey } }
+const aiForms = ref({})
+const aiSaving = ref('')      // 正在保存的 provider 代码，空串=没有
+const aiTesting = ref('')     // 正在测试的 provider 代码
+const aiTestResults = ref({}) // provider -> 测试结果对象
+
+const aiProviders = computed(() => aiConfig.value?.providers || [])
+
+const emptyAiForm = (p) => ({
+  baseUrl: p?.baseUrl || p?.presetBaseUrl || '',
+  model: p?.model || p?.presetModel || '',
+  // 永远不回填明文：后端只给脱敏值，留空表示"不修改已保存的 Key"
   apiKey: ''
 })
 
 const applyAiConfig = (cfg) => {
   if (!cfg) return
   aiConfig.value = cfg
-  aiForm.value = {
-    provider: cfg.provider || 'deepseek',
-    baseUrl: cfg.baseUrl || 'https://api.deepseek.com',
-    model: cfg.model || 'deepseek-chat',
-    apiKey: ''
+  const forms = {}
+  for (const p of cfg.providers || []) {
+    forms[p.provider] = emptyAiForm(p)
+  }
+  aiForms.value = forms
+}
+
+const refreshAiQuota = async () => {
+  try {
+    const q = await getAiQuota()
+    if (q?.code === 200) aiQuota.value = q.data
+  } catch (e) {
+    console.warn('读取 AI 额度失败（不影响页面其余部分）:', e)
   }
 }
 
@@ -281,49 +298,84 @@ const loadAiConfig = async () => {
   } finally {
     aiLoading.value = false
   }
-  try {
-    const q = await getAiQuota()
-    if (q?.code === 200) aiQuota.value = q.data
-  } catch (e) {
-    console.warn('读取 AI 额度失败（不影响页面其余部分）:', e)
-  }
+  await refreshAiQuota()
 }
 
-const saveAiConfigForm = async () => {
-  aiSaving.value = true
+/** provider 代码 → 展示名（后端会下发 label，这里只是兜底） */
+const providerLabel = (code) => {
+  const hit = aiProviders.value.find((p) => p.provider === code)
+  if (hit) return hit.label
+  if (code === 'zhipu') return '智谱'
+  if (code === 'openai') return 'ChatGPT'
+  if (code === 'deepseek') return 'DeepSeek'
+  return code || '—'
+}
+
+/**
+ * 顶部「当前通道」文案（T98 用户明确要求改写）。
+ * 只描述"这一句调用会走哪里"，不做任何判断，避免和下面的卡片状态打架。
+ */
+const aiChannelText = computed(() => {
+  const cfg = aiConfig.value
+  if (!cfg) {
+    return aiLoading.value ? '正在读取通道状态…' : '规则匹配始终可用；AI 文案为可选的增强功能。'
+  }
+  if (cfg.activeChannel === 'own_key') {
+    return `当前通道：${providerLabel(cfg.activeProvider)}（你自己的 Key）`
+  }
+  if (cfg.activeChannel === 'free_trial') {
+    return '当前通道：平台免费额度（还剩 1 次）'
+  }
+  // none：分三种情况说清楚，别一律写"额度用完"——那会把"没配平台 Key"也说成用户的错
+  if (cfg.freeUsed) return '当前通道：平台免费额度（已用完）'
+  if (!cfg.platformKeyConfigured) return '当前通道：无（平台未配置内置 Key）'
+  return '当前通道：无可用通道'
+})
+
+/**
+ * 额度行后缀。dailyQuota=0 表示「不限」，必须说成"无每日上限"，
+ * 否则「今日已用 1 次」+ 一个 0 会让人以为额度被扣光了（这是本次改文案的直接原因）。
+ */
+const aiDailyQuotaText = computed(() => {
+  const quota = aiQuota.value?.dailyQuota ?? aiConfig.value?.dailyQuota ?? 0
+  return quota > 0 ? `（每日上限 ${quota} 次）` : '（无每日上限）'
+})
+
+const saveAiProviderForm = async (p) => {
+  const form = aiForms.value[p.provider] || emptyAiForm(p)
+  aiSaving.value = p.provider
   try {
-    const res = await saveAiConfig({
-      provider: aiForm.value.provider,
-      baseUrl: aiForm.value.baseUrl,
-      model: aiForm.value.model,
-      // 空字符串 = 保持不变（后端约定）；这也是"只想改模型名"时的正确姿势
-      apiKey: aiForm.value.apiKey
+    const res = await saveAiProvider({
+      provider: p.provider,
+      baseUrl: form.baseUrl,
+      model: form.model,
+      // 空字符串 = 保持不变（后端约定）；字段必须显式带，缺字段等于"清除 Key"
+      apiKey: form.apiKey
     })
     if (res?.code === 200) {
       applyAiConfig(res.data)
-      ElMessage.success('AI 配置已保存')
-      const q = await getAiQuota()
-      if (q?.code === 200) aiQuota.value = q.data
+      ElMessage.success(`${p.label} 配置已保存`)
+      await refreshAiQuota()
     } else {
       ElMessage.error(res?.message || '保存失败')
     }
   } catch (e) {
     ElMessage.error('保存失败：' + (e.response?.data?.message || e.message))
   } finally {
-    aiSaving.value = false
+    aiSaving.value = ''
   }
 }
 
-const testAiConnection = async () => {
-  aiTesting.value = true
-  aiTestResult.value = null
+const testAiProviderConnection = async (p) => {
+  const form = aiForms.value[p.provider] || emptyAiForm(p)
+  aiTesting.value = p.provider
   try {
-    // apiKey 留空时后端会用"已保存的 Key"，或平台内置 Key（如果还有免费额度）
-    const payload = { baseUrl: aiForm.value.baseUrl, model: aiForm.value.model }
-    if (aiForm.value.apiKey) payload.apiKey = aiForm.value.apiKey
-    const res = await testAiConfig(payload)
+    // apiKey 留空时后端用该通道已保存的 Key（DeepSeek 还会兜底平台内置 Key）
+    const payload = { provider: p.provider, baseUrl: form.baseUrl, model: form.model }
+    if (form.apiKey) payload.apiKey = form.apiKey
+    const res = await testAiProvider(payload)
     if (res?.code === 200) {
-      aiTestResult.value = res.data
+      aiTestResults.value = { ...aiTestResults.value, [p.provider]: res.data }
       if (res.data?.ok) {
         ElMessage.success(res.data.message || '连接成功')
       } else {
@@ -331,35 +383,53 @@ const testAiConnection = async () => {
         ElMessage.warning(res.data?.message || '连接失败')
       }
     } else {
-      aiTestResult.value = { ok: false, message: res?.message || '测试失败' }
+      aiTestResults.value = {
+        ...aiTestResults.value,
+        [p.provider]: { ok: false, message: res?.message || '测试失败' }
+      }
       ElMessage.error(res?.message || '测试失败')
     }
   } catch (e) {
-    aiTestResult.value = { ok: false, message: e.response?.data?.message || e.message }
+    aiTestResults.value = {
+      ...aiTestResults.value,
+      [p.provider]: { ok: false, message: e.response?.data?.message || e.message }
+    }
     ElMessage.error('测试失败：' + (e.response?.data?.message || e.message))
   } finally {
-    aiTesting.value = false
+    aiTesting.value = ''
   }
 }
 
-const clearAiKey = async () => {
+const clearAiProviderKeyAction = async (p) => {
   try {
-    // null = 清除（后端约定）
-    const res = await saveAiConfig({
-      provider: aiForm.value.provider,
-      baseUrl: aiForm.value.baseUrl,
-      model: aiForm.value.model,
-      apiKey: null
-    })
+    const res = await clearAiProviderKey(p.provider)
     if (res?.code === 200) {
       applyAiConfig(res.data)
-      aiTestResult.value = null
-      ElMessage.success('已清除保存的 API Key')
-      const q = await getAiQuota()
-      if (q?.code === 200) aiQuota.value = q.data
+      const next = { ...aiTestResults.value }
+      delete next[p.provider]
+      aiTestResults.value = next
+      ElMessage.success(`已清除 ${p.label} 的 API Key`)
+      await refreshAiQuota()
+    } else {
+      ElMessage.error(res?.message || '清除失败')
     }
   } catch (e) {
     ElMessage.error('清除失败：' + (e.response?.data?.message || e.message))
+  }
+}
+
+const switchDefaultProvider = async (p) => {
+  try {
+    const res = await setDefaultAiProvider(p.provider)
+    if (res?.code === 200) {
+      applyAiConfig(res.data)
+      ElMessage.success(`已把 ${p.label} 设为默认通道`)
+      await refreshAiQuota()
+    } else {
+      ElMessage.error(res?.message || '切换失败')
+    }
+  } catch (e) {
+    ElMessage.error('切换失败：' + (e.response?.data?.message || e.message))
   }
 }
 </script>
@@ -442,9 +512,9 @@ const clearAiKey = async () => {
             </div>
           </div>
 
-          <!-- AI 设置（T16 / P2） -->
+          <!-- AI 设置（T16 / P2 → T98 多 Provider） -->
           <div v-else-if="activeTab === 'ai'" class="tab-content" key="ai">
-            <!-- 额度状态 -->
+            <!-- 通道状态：只回答"这一句调用会走哪里" -->
             <div class="ai-quota motion-card">
               <div class="ai-quota__row">
                 <span class="ai-quota__label">AI 增强</span>
@@ -453,68 +523,106 @@ const clearAiKey = async () => {
                   :class="aiQuota?.canUseAI ? 'ai-quota__badge--ok' : 'ai-quota__badge--off'"
                 >{{ aiQuota?.canUseAI ? '可用' : '不可用' }}</span>
               </div>
-              <p class="ai-quota__desc">
-                {{ aiQuota?.reason || (aiLoading ? '正在读取额度状态…' : '规则匹配始终可用；AI 文案为可选的增强功能。') }}
-              </p>
+              <p class="ai-quota__desc">{{ aiChannelText }}</p>
               <div class="ai-quota__meta">
                 <span>免费额度：{{ aiQuota?.freeUsed ? '已用完' : '还剩 1 次' }}</span>
-                <span>今日已用：{{ aiQuota?.usedToday ?? 0 }} 次</span>
-                <span v-if="aiQuota?.apiKeyMasked">我的 Key：{{ aiQuota.apiKeyMasked }}</span>
-                <span v-else>我的 Key：未填写</span>
+                <span>今日调用：{{ aiQuota?.usedToday ?? 0 }} 次{{ aiDailyQuotaText }}</span>
               </div>
+              <p v-if="aiQuota?.reason && !aiQuota?.canUseAI" class="ai-quota__warn">
+                {{ aiQuota.reason }}
+              </p>
               <p v-if="!aiQuota?.platformKeyConfigured" class="ai-quota__warn">
                 服务端未配置平台内置 Key，免费体验通道不可用；填自己的 Key 即可正常使用。
               </p>
             </div>
 
-            <!-- 配置表单 -->
-            <div class="profile__infoList ai-form motion-card">
-              <div class="password-form__row">
-                <label>Provider（服务商）</label>
-                <el-input v-model="aiForm.provider" placeholder="deepseek" />
-              </div>
-              <div class="password-form__row">
-                <label>Base URL</label>
-                <el-input v-model="aiForm.baseUrl" placeholder="https://api.deepseek.com" />
-              </div>
-              <div class="password-form__row">
-                <label>Model</label>
-                <el-input v-model="aiForm.model" placeholder="deepseek-chat" />
-              </div>
-              <div class="password-form__row">
-                <label>API Key</label>
-                <el-input
-                  v-model="aiForm.apiKey"
-                  type="password"
-                  show-password
-                  :placeholder="aiConfig?.hasOwnKey ? '已保存（' + (aiConfig.apiKeyMasked || '••••') + '），留空表示不修改' : '粘贴你的 DeepSeek API Key'"
-                />
-                <p class="ai-form__hint">
-                  留空 = 不修改已保存的 Key；Key 在服务端以 AES/GCM 加密存储，页面与日志都不会回显完整值。
-                </p>
-              </div>
-
-              <div class="ai-form__actions">
-                <el-button :loading="aiTesting" @click="testAiConnection">测试连接</el-button>
-                <el-button type="primary" :loading="aiSaving" @click="saveAiConfigForm">保存</el-button>
-                <el-button
-                  v-if="aiConfig?.hasOwnKey"
-                  text
-                  type="danger"
-                  @click="clearAiKey"
-                >清除已保存的 Key</el-button>
-              </div>
-
-              <p
-                v-if="aiTestResult"
-                class="ai-form__result"
-                :class="aiTestResult.ok ? 'ai-form__result--ok' : 'ai-form__result--bad'"
+            <!-- 三个通道：每家一份 Key，互不覆盖；只有默认通道参与调用 -->
+            <div class="ai-providers">
+              <section
+                v-for="p in aiProviders"
+                :key="p.provider"
+                class="ai-provider motion-card"
+                :class="{ 'ai-provider--default': p.isDefault }"
               >
-                {{ aiTestResult.message }}
-                <span v-if="aiTestResult.httpStatus">（HTTP {{ aiTestResult.httpStatus }}）</span>
-                <span v-if="aiTestResult.latencyMs != null"> · {{ aiTestResult.latencyMs }}ms</span>
-              </p>
+                <header class="ai-provider__head">
+                  <div class="ai-provider__titleRow">
+                    <h3 class="ai-provider__name">{{ p.label }}</h3>
+                    <span
+                      class="ai-provider__badge"
+                      :class="p.hasKey ? 'ai-provider__badge--ok' : 'ai-provider__badge--off'"
+                    >{{ p.hasKey ? '已配置' : '未配置' }}</span>
+                    <span v-if="p.isDefault" class="ai-provider__badge ai-provider__badge--default">默认通道</span>
+                  </div>
+                  <el-button
+                    v-if="!p.isDefault"
+                    text
+                    size="small"
+                    @click="switchDefaultProvider(p)"
+                  >设为默认</el-button>
+                </header>
+
+                <p class="ai-provider__key">
+                  {{ p.hasKey ? 'API Key：' + (p.apiKeyMasked || '••••') : 'API Key：未填写' }}
+                </p>
+
+                <div class="ai-provider__field">
+                  <label>Base URL</label>
+                  <el-input v-model="aiForms[p.provider].baseUrl" :placeholder="p.presetBaseUrl" />
+                </div>
+                <div class="ai-provider__field">
+                  <label>Model</label>
+                  <el-input v-model="aiForms[p.provider].model" :placeholder="p.presetModel" />
+                </div>
+                <div class="ai-provider__field">
+                  <label>API Key</label>
+                  <el-input
+                    v-model="aiForms[p.provider].apiKey"
+                    type="password"
+                    show-password
+                    :placeholder="p.hasKey
+                      ? '已保存（' + (p.apiKeyMasked || '••••') + '），留空表示不修改'
+                      : '粘贴你的 ' + p.label + ' API Key'"
+                  />
+                </div>
+
+                <div class="ai-form__actions">
+                  <el-button
+                    size="small"
+                    :loading="aiTesting === p.provider"
+                    @click="testAiProviderConnection(p)"
+                  >测试连接</el-button>
+                  <el-button
+                    size="small"
+                    type="primary"
+                    :loading="aiSaving === p.provider"
+                    @click="saveAiProviderForm(p)"
+                  >保存</el-button>
+                  <el-button
+                    size="small"
+                    text
+                    type="danger"
+                    :disabled="!p.hasKey"
+                    @click="clearAiProviderKeyAction(p)"
+                  >清除 Key</el-button>
+                </div>
+
+                <p
+                  v-if="aiTestResults[p.provider]"
+                  class="ai-form__result"
+                  :class="aiTestResults[p.provider].ok ? 'ai-form__result--ok' : 'ai-form__result--bad'"
+                >
+                  {{ aiTestResults[p.provider].message }}
+                  <span v-if="aiTestResults[p.provider].httpStatus">（HTTP {{ aiTestResults[p.provider].httpStatus }}）</span>
+                  <span v-if="aiTestResults[p.provider].latencyMs != null"> · {{ aiTestResults[p.provider].latencyMs }}ms</span>
+                  <span v-if="aiTestResults[p.provider].usedOwnKey === false"> · 用的是平台内置 Key</span>
+                </p>
+              </section>
             </div>
+
+            <p class="ai-form__hint ai-page__hint">
+              只有「默认通道」会被调用；切换服务商请点「设为默认」。
+              Key 在服务端以 AES/GCM 加密存储，页面与日志都不会回显完整值；Key 输入框留空 = 保持原值不变。
+            </p>
           </div>
 
           <!-- T78 ④：投稿岗位。审核通过前不会出现在公开列表里。 -->
@@ -1043,6 +1151,105 @@ const clearAiKey = async () => {
   border: 1px solid #fecaca;
 }
 
+/* T98：三个 provider 通道卡片
+   grid + auto-fit：宽度够就并排三列，不够就自动折行（不写死列数，
+   免得 481–900px 这段中间宽度下卡片被挤成"输入框只剩 60px"）。 */
+.ai-providers {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 12px;
+  align-items: start;
+}
+
+.ai-provider {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  background: #ffffff;
+  border: 1px solid #e7e5e4;
+  border-radius: 16px;
+  padding: 16px;
+}
+
+/* 默认通道给一条橙色描边：一眼能看出"现在跑的是这家" */
+.ai-provider--default {
+  border-color: #fdba74;
+  box-shadow: inset 0 0 0 1px #fed7aa;
+}
+
+.ai-provider__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ai-provider__titleRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ai-provider__name {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: #18181b;
+}
+
+.ai-provider__badge {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 4px;
+  border: 1px solid transparent;
+  white-space: nowrap;
+}
+
+.ai-provider__badge--ok {
+  color: #15803d;
+  background: #f0fdf4;
+  border-color: #bbf7d0;
+}
+
+.ai-provider__badge--off {
+  color: #a8a29e;
+  background: #fafaf9;
+  border-color: #e7e5e4;
+}
+
+.ai-provider__badge--default {
+  color: #c2410c;
+  background: #fff7ed;
+  border-color: #fed7aa;
+}
+
+.ai-provider__key {
+  margin: 0;
+  font-size: 12px;
+  color: #78716c;
+  word-break: break-all;
+}
+
+.ai-provider__field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ai-provider__field label {
+  font-size: 12px;
+  font-weight: 500;
+  color: #57534e;
+}
+
+.ai-page__hint {
+  margin-top: 12px;
+}
+
 /* 响应式 */
 @media (max-width: 768px) {
   .profile__body {
@@ -1061,6 +1268,25 @@ const clearAiKey = async () => {
 
   .profile__navItem {
     white-space: nowrap;
+  }
+}
+
+/* T98：手机窄屏（≤480px）三张通道卡竖排，按钮允许折行，别挤出横向滚动条 */
+@media (max-width: 480px) {
+  .ai-providers {
+    grid-template-columns: 1fr;
+  }
+
+  .ai-provider {
+    padding: 14px;
+  }
+
+  .ai-form__actions {
+    flex-wrap: wrap;
+  }
+
+  .ai-quota__meta {
+    gap: 10px;
   }
 }
 </style>

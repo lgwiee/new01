@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.smartrecruit.user.dto.*;
 import com.smartrecruit.user.entity.UserAiConfig;
+import com.smartrecruit.user.entity.UserAiProvider;
 import com.smartrecruit.user.mapper.UserAiConfigMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -12,6 +13,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDate;
+import java.util.List;
 
 /**
  * 每用户自带 DeepSeek API Key + 一次免费额度（T16/P2 的核心业务类）。
@@ -69,6 +71,12 @@ public class UserAiConfigService {
     private final AiChatClient aiChatClient;
 
     /**
+     * T98：多 Provider 通道的存储。Key 不再从 {@code user_ai_config.api_key_cipher} 读，
+     * 一律走这张表 —— 否则"用户看到自己配了三家、实际只用其中一份"这种幻觉迟早出现。
+     */
+    private final UserAiProviderService userAiProviderService;
+
+    /**
      * 平台内置 Key。**只从环境变量读**：
      * 优先 {@code app.ai.deepseek.api-key}（application.yaml 里写的是 {@code ${DEEPSEEK_API_KEY:}}），
      * 兜底直接读环境变量 {@code DEEPSEEK_API_KEY}。
@@ -97,33 +105,51 @@ public class UserAiConfigService {
         UserAiConfig row = find(userId);
         AiConfigResponse resp = new AiConfigResponse();
 
+        // ① 额度状态：与"用哪家服务商"无关，所以仍然留在 user_ai_config 里（T98 没动它）。
         if (row == null) {
-            resp.setProvider(DEFAULT_PROVIDER);
-            resp.setBaseUrl(DEFAULT_BASE_URL);
-            resp.setModel(DEFAULT_MODEL);
-            resp.setApiKeyMasked(null);
-            resp.setHasOwnKey(false);
             resp.setFreeUsed(false);
             resp.setUsedToday(0);
             resp.setDailyQuota(0);
         } else {
-            resp.setProvider(blankToDefault(row.getProvider(), DEFAULT_PROVIDER));
-            resp.setBaseUrl(blankToDefault(row.getBaseUrl(), DEFAULT_BASE_URL));
-            resp.setModel(blankToDefault(row.getModel(), DEFAULT_MODEL));
-            resp.setHasOwnKey(hasText(row.getApiKeyCipher()));
-            resp.setApiKeyMasked(maskStoredKey(row));
             resp.setFreeUsed(isFreeUsed(row));
             // K3：显示值也要按跨日口径折算，否则会把"昨天用了几次"当成"今天已用几次"。
             resp.setUsedToday(effectiveUsedToday(row.getUsedToday(), row.getLastUsedDate(), LocalDate.now()));
             resp.setDailyQuota(nvl(row.getDailyQuota()));
             resp.setLastUsedDate(row.getLastUsedDate());
         }
-
         resp.setPlatformKeyConfigured(isPlatformKeyConfigured());
 
+        // ② 三个通道：没配过的那家也返回（hasKey=false + 预设值），前端三张卡结构稳定。
+        List<AiProviderView> providers = userAiProviderService.views(userId);
+        resp.setProviders(providers);
+
+        // ③ 兼容旧字段（工单任务 2 的硬要求：旧前端不改也不报错）。
+        //    把 provider/baseUrl/model/apiKeyMasked 投影成"默认通道"的值，
+        //    这样旧版页面读扁平结构读到的就是当前真正在用的那家。
+        AiProviderView defaultView = null;
+        for (AiProviderView view : providers) {
+            if (view.isDefault()) {
+                defaultView = view;
+                break;
+            }
+        }
+        if (defaultView == null && !providers.isEmpty()) {
+            defaultView = providers.get(0);
+        }
+        if (defaultView != null) {
+            resp.setProvider(defaultView.getProvider());
+            resp.setBaseUrl(defaultView.getBaseUrl());
+            resp.setModel(defaultView.getModel());
+            resp.setHasOwnKey(defaultView.isHasKey());
+            resp.setApiKeyMasked(defaultView.getApiKeyMasked());
+        }
+
+        // ④ 当前真正会用的通道（可能因为默认通道没 Key 而落到平台免费额度，甚至没有通道）
         AiCredential credential = resolveCredential(userId);
         resp.setCanUseAI(credential.usable());
         resp.setReason(credential.usable() ? null : credential.reason());
+        resp.setActiveProvider(credential.provider());
+        resp.setActiveChannel(credential.channel().getCode());
         return resp;
     }
 
@@ -141,40 +167,21 @@ public class UserAiConfigService {
         }
         ensureRowExists(userId);
 
-        LambdaUpdateWrapper<UserAiConfig> update = new LambdaUpdateWrapper<>();
-        update.eq(UserAiConfig::getUserId, userId);
-        boolean anySet = false;
+        // 目标是哪一家：请求体指定 > 当前默认 > deepseek 预设。
+        // 旧接口的语义是"保存我当前的配置"，所以目标天然就是默认通道。
+        String targetProvider = hasText(req.getProvider())
+                ? AiProviderPreset.of(req.getProvider()).getCode()
+                : blankToDefault(userAiProviderService.defaultProviderCode(userId),
+                        AiProviderPreset.DEEPSEEK.getCode());
 
-        if (hasText(req.getProvider())) {
-            update.set(UserAiConfig::getProvider, req.getProvider().trim());
-            anySet = true;
-        }
-        if (hasText(req.getBaseUrl())) {
-            update.set(UserAiConfig::getBaseUrl, normalizeBaseUrl(req.getBaseUrl().trim()));
-            anySet = true;
-        }
-        if (hasText(req.getModel())) {
-            update.set(UserAiConfig::getModel, req.getModel().trim());
-            anySet = true;
-        }
+        // baseUrl/model 留空 = 沿用已保存值/预设（与旧实现"没传就不改"一致）；
+        // apiKey 三态由 providerService 统一处理（null/__CLEAR__=清除，空串=不改）。
+        userAiProviderService.save(userId, targetProvider, req.getBaseUrl(), req.getModel(),
+                req.getApiKey(), true);
 
-        String apiKey = req.getApiKey();
-        if (apiKey == null || AiConfigUpdateRequest.CLEAR_FLAG.equals(apiKey.trim())) {
-            update.set(UserAiConfig::getApiKeyCipher, null);
-            anySet = true;
-            log.info("用户 {} 清除自定义 AI Key", userId);
-        } else if (!apiKey.isBlank()) {
-            update.set(UserAiConfig::getApiKeyCipher, keyCipherService.encrypt(apiKey.trim()));
-            anySet = true;
-            // 只记脱敏值：日志里出现完整 Key 是验收红线。
-            log.info("用户 {} 保存自定义 AI Key（{}）", userId, KeyCipherService.mask(apiKey.trim()));
-        }
-
-        if (anySet) {
-            userAiConfigMapper.update(null, update);
-        } else {
-            log.info("用户 {} 提交了空的 AI 配置更新，已忽略", userId);
-        }
+        // user_ai_config 的三列跟随默认通道同步写：旧版本代码、历史 SQL 查询、
+        // 以及"删表回滚"之后的旧逻辑，读到的都还是当前真正生效的值。
+        syncLegacyProviderColumns(userId, targetProvider);
         return getConfig(userId);
     }
 
@@ -194,38 +201,40 @@ public class UserAiConfigService {
         String model;
         boolean ownKey;
 
+        // T98：Key 从默认通道的 provider 行读（旧版是从 user_ai_config.api_key_cipher 读）。
+        UserAiProvider def = userAiProviderService.findDefault(userId);
+        String storedBaseUrl = (def != null && hasText(def.getBaseUrl())) ? def.getBaseUrl() : DEFAULT_BASE_URL;
+        String storedModel = (def != null && hasText(def.getModel())) ? def.getModel() : DEFAULT_MODEL;
+
         if (req != null && hasText(req.getApiKey())) {
             apiKey = req.getApiKey().trim();
-            baseUrl = blankToDefault(req.getBaseUrl(), DEFAULT_BASE_URL);
-            model = blankToDefault(req.getModel(), DEFAULT_MODEL);
+            baseUrl = blankToDefault(req.getBaseUrl(), storedBaseUrl);
+            model = blankToDefault(req.getModel(), storedModel);
             ownKey = true;
-        } else {
-            UserAiConfig row = find(userId);
-            if (row != null && hasText(row.getApiKeyCipher())) {
-                try {
-                    apiKey = keyCipherService.decrypt(row.getApiKeyCipher());
-                } catch (Exception e) {
-                    resp.setOk(false);
-                    resp.setHttpStatus(0);
-                    resp.setMessage("已保存的 API Key 无法解密（服务端加密密钥可能变更过），请重新填写");
-                    resp.setLatencyMs(System.currentTimeMillis() - start);
-                    return resp;
-                }
-                baseUrl = blankToDefault(row.getBaseUrl(), DEFAULT_BASE_URL);
-                model = blankToDefault(row.getModel(), DEFAULT_MODEL);
-                ownKey = true;
-            } else if (isPlatformKeyConfigured()) {
-                apiKey = platformApiKey;
-                baseUrl = platformBaseUrl;
-                model = platformModel;
-                ownKey = false;
-            } else {
+        } else if (def != null && hasText(def.getApiKeyCipher())) {
+            try {
+                apiKey = keyCipherService.decrypt(def.getApiKeyCipher());
+            } catch (Exception e) {
                 resp.setOk(false);
                 resp.setHttpStatus(0);
-                resp.setMessage("尚未填写 API Key，且服务端未配置内置 Key（DEEPSEEK_API_KEY），无法测试");
+                resp.setMessage("已保存的 API Key 无法解密（服务端加密密钥可能变更过），请重新填写");
                 resp.setLatencyMs(System.currentTimeMillis() - start);
                 return resp;
             }
+            baseUrl = blankToDefault(req == null ? null : req.getBaseUrl(), storedBaseUrl);
+            model = blankToDefault(req == null ? null : req.getModel(), storedModel);
+            ownKey = true;
+        } else if (isPlatformKeyConfigured()) {
+            apiKey = platformApiKey;
+            baseUrl = platformBaseUrl;
+            model = platformModel;
+            ownKey = false;
+        } else {
+            resp.setOk(false);
+            resp.setHttpStatus(0);
+            resp.setMessage("尚未填写 API Key，且服务端未配置内置 Key（DEEPSEEK_API_KEY），无法测试");
+            resp.setLatencyMs(System.currentTimeMillis() - start);
+            return resp;
         }
 
         AiCallResult result = aiChatClient.ping(baseUrl, apiKey, model, TEST_TIMEOUT_SECONDS);
@@ -238,15 +247,118 @@ public class UserAiConfigService {
         return resp;
     }
 
+    /**
+     * 指定 provider 的连通性测试（T98，{@code POST /provider/test}）。
+     *
+     * <p>与旧 {@link #testConnection} 的区别只有一处：<b>由前端指名测哪一家</b>，
+     * 而不是"当前默认那一家"。三张卡片各有自己的测试按钮，用户需要在保存前
+     * 先确认某一把 Key 能不能通 —— 测试别的通道不该改动默认设置。
+     *
+     * <p><b>仍然不消耗免费额度、不改 used_today</b>：探针就是探针。
+     */
+    public AiConfigTestResponse testProvider(Long userId, AiProviderTestRequest req) {
+        AiConfigTestResponse resp = new AiConfigTestResponse();
+        long start = System.currentTimeMillis();
+
+        if (req == null || !hasText(req.getProvider())) {
+            resp.setOk(false);
+            resp.setHttpStatus(0);
+            resp.setMessage("provider 不能为空，可选值：deepseek / zhipu / openai");
+            resp.setLatencyMs(System.currentTimeMillis() - start);
+            return resp;
+        }
+
+        AiProviderPreset preset;
+        try {
+            preset = AiProviderPreset.of(req.getProvider());
+        } catch (IllegalArgumentException e) {
+            resp.setOk(false);
+            resp.setHttpStatus(0);
+            resp.setMessage(e.getMessage());
+            resp.setLatencyMs(System.currentTimeMillis() - start);
+            return resp;
+        }
+
+        // 用户正在编辑的 baseUrl 先过一遍格式校验：填了 http 就直接说清楚，
+        // 而不是发出去拿一个含糊的"无法连接"。
+        String requestBaseUrl = hasText(req.getBaseUrl())
+                ? UserAiProviderService.validateBaseUrl(req.getBaseUrl()) : null;
+        String requestModel = hasText(req.getModel())
+                ? UserAiProviderService.validateModel(req.getModel()) : null;
+
+        UserAiProvider row = userAiProviderService.find(userId, preset.getCode());
+        String storedBaseUrl = (row != null && hasText(row.getBaseUrl()))
+                ? row.getBaseUrl() : preset.getPresetBaseUrl();
+        String storedModel = (row != null && hasText(row.getModel()))
+                ? row.getModel() : preset.getPresetModel();
+
+        String apiKey;
+        String baseUrl = blankToDefault(requestBaseUrl, storedBaseUrl);
+        String model = blankToDefault(requestModel, storedModel);
+        boolean ownKey;
+
+        if (hasText(req.getApiKey())) {
+            apiKey = req.getApiKey().trim();
+            ownKey = true;
+        } else if (row != null && hasText(row.getApiKeyCipher())) {
+            try {
+                apiKey = keyCipherService.decrypt(row.getApiKeyCipher());
+            } catch (Exception e) {
+                resp.setOk(false);
+                resp.setHttpStatus(0);
+                resp.setMessage("该通道已保存的 API Key 无法解密（服务端加密密钥可能变更过），请重新填写");
+                resp.setLatencyMs(System.currentTimeMillis() - start);
+                return resp;
+            }
+            ownKey = true;
+        } else if (preset == AiProviderPreset.DEEPSEEK && isPlatformKeyConfigured()) {
+            // 平台内置 Key 只有 DeepSeek 一家，别的通道不能借它来"测通"。
+            apiKey = platformApiKey;
+            baseUrl = platformBaseUrl;
+            model = platformModel;
+            ownKey = false;
+        } else {
+            resp.setOk(false);
+            resp.setHttpStatus(0);
+            resp.setMessage("该通道尚未配置 API Key，请先填写后再测试");
+            resp.setLatencyMs(System.currentTimeMillis() - start);
+            return resp;
+        }
+
+        AiCallResult result = aiChatClient.ping(baseUrl, apiKey, model, TEST_TIMEOUT_SECONDS);
+        resp.setOk(result.ok());
+        resp.setHttpStatus(result.httpStatus());
+        resp.setUsedOwnKey(ownKey);
+        resp.setModel(model);
+        resp.setMessage(result.ok()
+                ? ("连接成功，Key 有效（" + preset.getLabel() + " · " + model + "）")
+                : result.message());
+        resp.setLatencyMs(System.currentTimeMillis() - start);
+
+        // 只打 provider 与状态码：失败原因里可能有上游校验信息，但不含 Key 本身。
+        log.info("用户 {} 测试 {} 通道：ok={}，HTTP {}，用时 {}ms",
+                userId, preset.getCode(), result.ok(), result.httpStatus(), resp.getLatencyMs());
+        return resp;
+    }
+
     public AiQuotaResponse getQuota(Long userId) {
         UserAiConfig row = find(userId);
         AiQuotaResponse resp = new AiQuotaResponse();
 
-        boolean hasOwnKey = row != null && hasText(row.getApiKeyCipher());
+        // T98：hasOwnKey / apiKeyMasked 指的是"默认通道有没有 Key"，
+        // 而不是"user_ai_config 那一列有没有密文"——后者已经不再被读了。
+        AiProviderView defaultProvider = null;
+        for (AiProviderView view : userAiProviderService.views(userId)) {
+            if (view.isDefault()) {
+                defaultProvider = view;
+                break;
+            }
+        }
+        boolean hasOwnKey = defaultProvider != null && defaultProvider.isHasKey();
         boolean freeUsed = isFreeUsed(row);
 
         resp.setHasOwnKey(hasOwnKey);
-        resp.setApiKeyMasked(maskStoredKey(row));
+        resp.setApiKeyMasked(defaultProvider == null ? null : defaultProvider.getApiKeyMasked());
         resp.setFreeUsed(freeUsed);
         resp.setFreeRemaining(freeUsed ? 0 : 1);
         resp.setPlatformKeyConfigured(isPlatformKeyConfigured());
@@ -259,6 +371,7 @@ public class UserAiConfigService {
         AiCredential credential = resolveCredential(userId);
         resp.setCanUseAI(credential.usable());
         resp.setChannel(credential.channel().getCode());
+        resp.setActiveProvider(credential.provider());
         if (credential.usable()) {
             resp.setReason(credential.channel() == AiChannel.OWN_KEY
                     ? "正在使用你自己的 API Key"
@@ -267,6 +380,44 @@ public class UserAiConfigService {
             resp.setReason(credential.reason());
         }
         return resp;
+    }
+
+    // ======================================================================
+    // T98：多 Provider 的写操作（校验 + 交给 UserAiProviderService + 同步旧列）
+    // ======================================================================
+
+    /**
+     * 保存指定通道。<b>不切换默认</b>（切换是 {@link #setDefaultProvider}）。
+     *
+     * <p>例外：该用户此前没有任何通道时，第一条会自动成为默认 —— 这是
+     * {@code UserAiProviderService#save} 里的 {@code firstChannel} 规则，
+     * 否则会出现"配好了 Key 但没有任何默认通道、AI 仍然不可用"的僵尸状态。
+     */
+    public void saveProvider(Long userId, AiProviderSaveRequest req) {
+        if (req == null) {
+            throw new IllegalArgumentException("请求体不能为空");
+        }
+        AiProviderPreset preset = AiProviderPreset.of(req.getProvider());
+        ensureRowExists(userId);
+        userAiProviderService.save(userId, preset.getCode(), req.getBaseUrl(), req.getModel(),
+                req.getApiKey(), false);
+
+        if (preset.getCode().equals(userAiProviderService.defaultProviderCode(userId))) {
+            syncLegacyProviderColumns(userId, preset.getCode());
+        }
+    }
+
+    /** 清除某通道的 Key（保留行与默认标记）。 */
+    public void clearProviderKey(Long userId, String providerCode) {
+        userAiProviderService.clearKey(userId, providerCode);
+    }
+
+    /** 切换默认通道，并把默认值同步回 {@code user_ai_config} 的三列。 */
+    public void setDefaultProvider(Long userId, String providerCode) {
+        AiProviderPreset preset = AiProviderPreset.of(providerCode);
+        ensureRowExists(userId);
+        userAiProviderService.setDefault(userId, preset.getCode());
+        syncLegacyProviderColumns(userId, preset.getCode());
     }
 
     // ======================================================================
@@ -308,7 +459,7 @@ public class UserAiConfigService {
         if (freeTrial && !claimFreeTrial(userId)) {
             resp.setOk(false);
             resp.setAiAvailable(false);
-            resp.setReason("免费额度已用完，请在个人中心填写自己的 DeepSeek API Key");
+            resp.setReason("免费额度已用完，请在个人中心为某个 AI 通道填写自己的 API Key");
             return resp;
         }
 
@@ -367,37 +518,75 @@ public class UserAiConfigService {
             return AiCredential.none(quotaIssue);
         }
 
-        if (row != null && hasText(row.getApiKeyCipher())) {
+        // ① 用户的 Key：只看**默认通道**那一条。
+        //    刻意不在"默认通道没 Key 时自动借用别家的 Key"：
+        //    用户在界面上把默认切到智谱，AI 却偷偷用 DeepSeek 的 Key，
+        //    账（调的是谁家）和界面（显示的是谁家）就对不上了 —— 宁可如实说"未配置"。
+        UserAiProvider def = userAiProviderService.findDefault(userId);
+        if (def != null && hasText(def.getApiKeyCipher())) {
             try {
-                String plain = keyCipherService.decrypt(row.getApiKeyCipher());
+                String plain = keyCipherService.decrypt(def.getApiKeyCipher());
                 if (hasText(plain)) {
                     return new AiCredential(
                             AiChannel.OWN_KEY,
+                            def.getProvider(),
                             plain,
-                            blankToDefault(row.getBaseUrl(), DEFAULT_BASE_URL),
-                            blankToDefault(row.getModel(), DEFAULT_MODEL),
+                            blankToDefault(def.getBaseUrl(), DEFAULT_BASE_URL),
+                            blankToDefault(def.getModel(), DEFAULT_MODEL),
                             null);
                 }
             } catch (Exception e) {
                 // 解不开不能让整个请求炸掉：先记下来，再看免费额度还在不在。
                 decryptIssue = "已保存的 API Key 无法解密（服务端加密密钥可能变更过），请重新填写";
-                log.warn("用户 {} 的 AI Key 解密失败，转入降级判定", userId);
+                log.warn("用户 {} 的 {} 通道 AI Key 解密失败，转入降级判定", userId, def.getProvider());
             }
         }
 
+        // ② 平台内置 Key：只有 DeepSeek 一家，与用户的默认选择无关。
         if (!isFreeUsed(row)) {
             if (isPlatformKeyConfigured()) {
-                return new AiCredential(AiChannel.FREE_TRIAL, platformApiKey,
-                        platformBaseUrl, platformModel, null);
+                return new AiCredential(AiChannel.FREE_TRIAL, AiProviderPreset.DEEPSEEK.getCode(),
+                        platformApiKey, platformBaseUrl, platformModel, null);
             }
             return AiCredential.none("服务端未配置平台内置 AI Key（环境变量 DEEPSEEK_API_KEY），"
-                    + "无法提供免费体验；请在个人中心填写自己的 DeepSeek API Key");
+                    + "无法提供免费体验；请在个人中心为某个 AI 通道填写自己的 API Key");
         }
 
         if (decryptIssue != null) {
             return AiCredential.none(decryptIssue + "；平台免费额度也已用完");
         }
-        return AiCredential.none("免费额度已用完，请在个人中心填写自己的 DeepSeek API Key");
+        if (def == null) {
+            return AiCredential.none("还没有设置默认 AI 通道，"
+                    + "请在个人中心为 DeepSeek / 智谱 / ChatGPT 任一通道填写 API Key");
+        }
+        return AiCredential.none("免费额度已用完，且默认通道（" + labelOf(def.getProvider())
+                + "）未配置 API Key");
+    }
+
+    private static String labelOf(String providerCode) {
+        AiProviderPreset preset = AiProviderPreset.ofOrNull(providerCode);
+        return preset != null ? preset.getLabel() : providerCode;
+    }
+
+    /**
+     * 把默认通道的 provider / base_url / model 同步回 {@code user_ai_config}。
+     *
+     * <p><b>为什么保留这份"冗余"</b>：那三列在 T98 之后不再是唯一真相，但它们仍有三个读者 ——
+     * ① 未升级的旧版代码（回滚时）；② 运维/答辩时直接查表的 SQL；
+     * ③ 旧的 {@code user_ai_config.sql} 里的默认值语义。
+     * 双写的代价是一次 UPDATE，收益是"删掉新表就能干净回滚"。
+     */
+    private void syncLegacyProviderColumns(Long userId, String providerCode) {
+        UserAiProvider def = userAiProviderService.find(userId, providerCode);
+        if (def == null) {
+            return;
+        }
+        LambdaUpdateWrapper<UserAiConfig> update = new LambdaUpdateWrapper<>();
+        update.eq(UserAiConfig::getUserId, userId)
+                .set(UserAiConfig::getProvider, def.getProvider())
+                .set(UserAiConfig::getBaseUrl, def.getBaseUrl())
+                .set(UserAiConfig::getModel, def.getModel());
+        userAiConfigMapper.update(null, update);
     }
 
     /**
@@ -560,18 +749,7 @@ public class UserAiConfigService {
         return hasText(platformApiKey);
     }
 
-    /** 脱敏：解不开密文时返回 {@code ****}，绝不把密文透出去。 */
-    private String maskStoredKey(UserAiConfig row) {
-        if (row == null || !hasText(row.getApiKeyCipher())) {
-            return null;
-        }
-        try {
-            return KeyCipherService.mask(keyCipherService.decrypt(row.getApiKeyCipher()));
-        } catch (Exception e) {
-            return "****";
-        }
-    }
-
+    /** 脱敏：T98 之后 Key 只存在 user_ai_provider 里，脱敏也统一走 {@code UserAiProviderService#views}。 */
     private static boolean isFreeUsed(UserAiConfig row) {
         return row != null && Integer.valueOf(1).equals(row.getFreeUsed());
     }
@@ -586,20 +764,5 @@ public class UserAiConfigService {
 
     private static String blankToDefault(String value, String fallback) {
         return hasText(value) ? value.trim() : fallback;
-    }
-
-    /** 只接受 http/https，避免用户填出奇怪的协议。长度按列宽 255 截断校验。 */
-    private static String normalizeBaseUrl(String baseUrl) {
-        String url = baseUrl.trim();
-        if (!url.startsWith("http://") && !url.startsWith("https://")) {
-            throw new IllegalArgumentException("Base URL 必须以 http:// 或 https:// 开头");
-        }
-        if (url.length() > 255) {
-            throw new IllegalArgumentException("Base URL 过长（最多 255 字符）");
-        }
-        while (url.endsWith("/")) {
-            url = url.substring(0, url.length() - 1);
-        }
-        return url;
     }
 }

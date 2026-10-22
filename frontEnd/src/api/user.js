@@ -32,3 +32,19 @@ export const testAiConfig = (data = {}) => request.post('/user/ai-config/test', 
 
 /** 额度状态：前端据此决定要不要提示"请填写 API Key" */
 export const getAiQuota = () => request.get('/user/ai-config/quota')
+
+// ==================== 多 Provider 通道（T98） ====================
+// DeepSeek / 智谱 / ChatGPT 三家各自一条通道，Key 分家存，默认通道可切换。
+// 旧的 saveAiConfig / testAiConfig 保留可用（后端仍兼容），新界面用下面这四个。
+
+/** 保存指定 provider：body = { provider, baseUrl, model, apiKey }（apiKey 留空=不改） */
+export const saveAiProvider = (data) => request.put('/user/ai-config/provider', data)
+
+/** 测试指定 provider：body = { provider, apiKey?, baseUrl?, model? }，失败也返回上游真实状态 */
+export const testAiProvider = (data) => request.post('/user/ai-config/provider/test', data)
+
+/** 清除某通道的 Key（保留通道行，baseUrl/model 不动） */
+export const clearAiProviderKey = (provider) => request.delete(`/user/ai-config/provider/${provider}`)
+
+/** 切换默认通道 */
+export const setDefaultAiProvider = (provider) => request.put(`/user/ai-config/default/${provider}`)

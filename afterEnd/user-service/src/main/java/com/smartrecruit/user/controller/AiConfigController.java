@@ -65,6 +65,66 @@ public class AiConfigController {
         return Result.success(userAiConfigService.getQuota(currentUserId(request)));
     }
 
+    // ======================================================================
+    // T98：多 Provider（DeepSeek / 智谱 / ChatGPT）
+    // ----------------------------------------------------------------------
+    // 四个新接口都挂在 /api/user/ai-config 下，和旧接口是"并列"而不是"替换"：
+    // 旧的 GET / PUT / POST /test 全部保持原语义可用（任务 2 的硬要求）。
+    // 每个写接口都返回**整份配置**（而不是只回"成功"），前端拿到就能一次性刷新
+    // 三张卡 + 顶部状态区，省掉一次额外 GET、也避免中途状态不一致。
+    // ======================================================================
+
+    /**
+     * 保存指定通道（不存在则新建）。
+     *
+     * <p>apiKey 三态与旧接口一致：空串=不改，{@code __CLEAR__}/null=清除，其它=覆盖。
+     * <b>本接口不切换默认通道</b>——切换是 {@link #setDefaultProvider} 的事。
+     * 只有"该用户还没有任何通道"时，第一条会自动成为默认（否则谁都不是默认，用户会以为没生效）。
+     */
+    @PutMapping("/provider")
+    public Result<AiConfigResponse> saveProvider(@RequestBody AiProviderSaveRequest body,
+                                                 HttpServletRequest request) {
+        Long userId = currentUserId(request);
+        userAiConfigService.saveProvider(userId, body);
+        return Result.success(userAiConfigService.getConfig(userId));
+    }
+
+    /**
+     * 测试指定通道的连通性。
+     *
+     * <p>与旧 {@code POST /test} 的区别：由前端指名测哪一家，且顺带返回该通道保存的
+     * baseUrl/model 覆盖后的真实结果。失败仍然 <b>HTTP 200 + code 200</b>，
+     * 把 401/402/429 如实放进 {@code data.message}（沿用既有口径）。
+     */
+    @PostMapping("/provider/test")
+    public Result<AiConfigTestResponse> testProvider(@RequestBody(required = false) AiProviderTestRequest body,
+                                                     HttpServletRequest request) {
+        return Result.success(userAiConfigService.testProvider(currentUserId(request), body));
+    }
+
+    /**
+     * 清除某通道的 Key：<b>保留行</b>（hasKey 变 false），baseUrl/model 与默认标记都不动。
+     *
+     * <p>为什么不是删行：删了之后前端那张卡会掉回"预设值"，用户辛苦调过的
+     * 模型名/自定义地址一起消失；而"我只想换个 Key"是最常见的操作。
+     */
+    @DeleteMapping("/provider/{provider}")
+    public Result<AiConfigResponse> clearProviderKey(@PathVariable("provider") String provider,
+                                                     HttpServletRequest request) {
+        Long userId = currentUserId(request);
+        userAiConfigService.clearProviderKey(userId, provider);
+        return Result.success(userAiConfigService.getConfig(userId));
+    }
+
+    /** 切换默认通道（同一事务内先清零再置一，任何时刻最多一个默认）。 */
+    @PutMapping("/default/{provider}")
+    public Result<AiConfigResponse> setDefaultProvider(@PathVariable("provider") String provider,
+                                                       HttpServletRequest request) {
+        Long userId = currentUserId(request);
+        userAiConfigService.setDefaultProvider(userId, provider);
+        return Result.success(userAiConfigService.getConfig(userId));
+    }
+
     /**
      * 从 Authorization 头解析当前登录用户 ID。
      *
