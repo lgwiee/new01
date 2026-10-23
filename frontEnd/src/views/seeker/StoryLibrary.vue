@@ -21,10 +21,39 @@ import {
   draftStories,
   getStoryOptions
 } from '@/api/application'
+// T105：和智能匹配页共用同一个简历选择器
+import ResumePicker from '@/components/business/ResumePicker.vue'
 
 const loading = ref(false)
 const errorMsg = ref('')
 const successMsg = ref('')
+
+// ── T105：先选简历，再生成草稿 ────────────────────────────────────────
+/**
+ * 选中的简历 id。
+ *
+ * <p><b>改前是什么样</b>：点「从简历生成草稿」直接 {@code draftStories({})} ——
+ * 后端 {@code StoryDraftRequest.resumeId} 为空时默认取"最新一份简历"。
+ * 用户有多份简历时完全不知道 AI 拆的是哪一份，也没得选。
+ * 后端本来就支持按 resumeId 生成（草稿里还带 {@code sourceResumeId}），
+ * 只是前端从来没传过。
+ */
+const selectedResumeId = ref(null)
+
+/** 后端返回的可选简历（只用来给"没有可用简历"时一句解释） */
+const resumeList = ref([])
+
+const noUsableResume = computed(
+  () => resumeList.value.length > 0 && !resumeList.value.some((r) => r.parseStatus === 1)
+)
+
+function onResumesLoaded (list) {
+  resumeList.value = list || []
+}
+
+function onResumeChange (id) {
+  selectedResumeId.value = id
+}
 
 const stories = ref([])
 const questionTypes = ref([])
@@ -97,11 +126,19 @@ async function loadStories () {
 
 /** 取草稿：只读，不入库 */
 async function loadDrafts () {
+  // T105：没选简历就不发请求。按钮本身是禁用的，这里再拦一次 ——
+  // 免得将来有人从别处调到这个函数，又把"随便拿一份简历生成"放出来。
+  if (!selectedResumeId.value) {
+    ElMessage.warning('请先选择一份简历')
+    return
+  }
   draftLoading.value = true
   errorMsg.value = ''
   draftReason.value = ''
   try {
-    const res = await draftStories({})
+    // T105：把选中的简历带下去（后端 StoryDraftRequest.resumeId 一直支持，
+    // 只是改前前端永远传空 → 服务端取"最新一份"）
+    const res = await draftStories({ resumeId: selectedResumeId.value })
     if (res?.code === 200 && res.data) {
       drafts.value = (res.data.drafts || []).map((d) => ({ ...d }))
       draftReason.value = res.data.aiAvailable ? '' : (res.data.reason || 'AI 不可用')
@@ -255,7 +292,29 @@ onMounted(async () => {
         </p>
       </div>
       <div class="head-actions">
-        <el-button :loading="draftLoading" @click="loadDrafts">从简历生成草稿</el-button>
+        <!-- T105：选简历 → 才能生成草稿。工具提示包一层 span：
+             el-button 被 disabled 时自身不派发鼠标事件，提示会永远不出现。 -->
+        <ResumePicker
+          v-model="selectedResumeId"
+          size="default"
+          placeholder="选择一份简历"
+          class="head-actions__picker"
+          @loaded="onResumesLoaded"
+          @change="onResumeChange"
+        />
+        <el-tooltip
+          :disabled="!!selectedResumeId"
+          content="请先选择一份简历"
+          placement="bottom"
+        >
+          <span class="head-actions__tip">
+            <el-button
+              :loading="draftLoading"
+              :disabled="!selectedResumeId"
+              @click="loadDrafts"
+            >从简历生成草稿</el-button>
+          </span>
+        </el-tooltip>
         <el-button type="primary" @click="openCreate">+ 手写一条</el-button>
       </div>
     </header>
@@ -263,6 +322,12 @@ onMounted(async () => {
     <el-alert v-if="errorMsg" type="error" class="mb" @close="errorMsg = ''">
       <template #title>{{ errorMsg }}</template>
     </el-alert>
+    <!-- T105：有简历但一份都没解析成功 —— 说明为什么「从简历生成草稿」是按不动的 -->
+    <p v-if="noUsableResume" class="picker-hint">
+      你上传的简历还没有一份解析成功，暂时不能从简历生成草稿。去
+      <router-link to="/seeker/resume">简历管理</router-link>
+      看看那份"待解析 / 未识别 / 解析失败"的简历。
+    </p>
     <el-alert v-if="successMsg" type="success" :closable="false" class="mb">
       <template #title>{{ successMsg }}</template>
     </el-alert>
@@ -429,8 +494,31 @@ onMounted(async () => {
 
 .head-actions {
   display: flex;
+  align-items: center;
   gap: 8px;
   flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+/* T105：包一层 span 才能给 disabled 按钮挂 tooltip */
+.head-actions__tip {
+  display: inline-flex;
+}
+
+.head-actions__picker :deep(.resume-picker__select) {
+  min-width: 220px;
+  max-width: 300px;
+}
+
+/* 有简历但没有一份解析成功时的说明 */
+.picker-hint {
+  margin: 0 0 12px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: #fffbeb;
+  border: 1px solid #fde68a;
+  color: #92400e;
+  font-size: 13px;
 }
 
 .mb {

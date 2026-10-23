@@ -27,6 +27,27 @@ public interface ResumeService {
 
     void deleteResume(Long resumeId);
 
+    /**
+     * 手工填写 / 修改简历基础信息（T105）。
+     *
+     * <p><b>为什么需要它</b>：T105 让"非简历文件"被明确拦下并提示
+     * 「这看起来不是一份简历」，提示框上给的两条出路是「重新上传」和「手动填写」。
+     * 改前项目里<b>没有任何"不通过文件也能建简历"的入口</b> —— 上传是唯一路径，
+     * 前端 api 里那个 {@code updateResume} 在后端也没有对应端点（死接口）。
+     * 不给这条路，"手动填写"就是一颗点了没反应的按钮。
+     *
+     * <p><b>为什么要把 parse_status 一起置 1</b>：匹配预热与推荐都只认
+     * {@code parse_status = 1}（见 match-service {@code ResumeWarmupMapper}）。
+     * 手工填完还留在 2（失败）的话，这份简历在智能匹配的简历选择器里依然是灰的 ——
+     * 用户填了半天却用不上。就本项目语义而言，1 = "有可用的结构化数据"，
+     * 手工填写同样满足，不写 1 反而是错的。
+     *
+     * <p>只写主表 5 个标量字段，不动教育/工作/技能子表：这些子表由解析产出，
+     * 手工填写（本轮）不负责生成它们，硬造空行只会污染匹配的特征。
+     */
+    Resume updateBasicInfo(Long resumeId, String fullName, String phone, String email,
+                           String expectedCity, String summary);
+
     // ==================== T79/F3' 解析加固 ====================
 
     /**

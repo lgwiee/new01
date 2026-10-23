@@ -1,6 +1,6 @@
 <script setup>
 import { ref, computed, onMounted, onUnmounted, nextTick, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import gsap from 'gsap'
 import { ScrollTrigger } from 'gsap/ScrollTrigger'
 import { Location, Money, TrendCharts, RefreshRight } from '@element-plus/icons-vue'
@@ -8,16 +8,18 @@ import { Location, Money, TrendCharts, RefreshRight } from '@element-plus/icons-
 // 必须显式 import（与 JobList.vue 同款写法）。
 import { ElMessage } from 'element-plus'
 import { useUserStore } from '@/store/user'
-import { getResumeList } from '@/api/resume'
 import { getRecommend, getMatchHistory, toggleFavorite, toggleIgnore } from '@/api/match'
 import { getJobCredibilityBatch } from '@/api/job'
 import { getAiQuota } from '@/api/user'
 import { parseScoreDetail, bandMeta, bandOfScore } from '@/utils/matchScore'
 // T104：信任度 L1–L5 解释悬窗（卡片那行可信度提示末尾，图标形态）
 import CredibilityLegend from '@/components/business/CredibilityLegend.vue'
+// T105：简历选择器（与经历素材库共用同一份组件）
+import ResumePicker from '@/components/business/ResumePicker.vue'
 
 gsap.registerPlugin(ScrollTrigger)
 
+const route = useRoute()
 const router = useRouter()
 const userStore = useUserStore()
 
@@ -27,6 +29,96 @@ const matches = ref([])
 const errorMsg = ref('')
 const listRef = ref(null)
 const ctx = ref(null)
+
+// ── T105：先选简历，再匹配 ────────────────────────────────────────────
+/**
+ * 当前选中的简历 id。
+ *
+ * <p><b>改前是什么样</b>：进页面就 {@code getResumeList()} → 取 {@code resumes[0]}
+ * （最新一份）→ 直接请求推荐。用户既不知道用的是哪份简历，也没法换一份试试 ——
+ * 一个人有两份简历（比如"Java 后端"和"数据方向"），页面上永远只算最新那份。
+ */
+const selectedResumeId = ref(null)
+
+/** ResumePicker 取回来的列表（页面只用来判空态，不参与渲染选项） */
+const resumeList = ref([])
+
+/** 有简历，但一份都没解析成功 —— 和"压根没有简历"是两回事，提示也不同 */
+const noUsableResume = ref(false)
+
+/** 用户是否已经发起过匹配（决定"未匹配"空态要不要显示引导） */
+const started = ref(false)
+
+/** 由 ResumePicker 的 loaded 事件回调：列表到齐后才知道该恢复缓存还是显示引导 */
+async function onResumesLoaded (list) {
+  resumeList.value = list || []
+  noResume.value = resumeList.value.length === 0
+  noUsableResume.value = !noResume.value && !resumeList.value.some((r) => r.parseStatus === 1)
+  if (noResume.value || noUsableResume.value) return
+  // 缓存键里带 userId（match-cache:<uid>），取不到 userId 就会读到 match-cache:anon。
+  // 选择器的列表请求不依赖 store，userInfo 这时可能还没落 —— 所以先等它。
+  await userStore.fetchUserInfo().catch(() => {})
+  // 缓存恢复放在这里，而不是 onMounted：缓存里记了 resumeId，
+  // 必须等"默认选中哪一份"确定之后再比 —— 否则会把 A 简历的结果显示在 B 简历下。
+  if (restoreCache()) {
+    nextTick(() => {
+      initAnimation()
+      animateRings()
+    })
+    loadCredibility()
+  }
+}
+
+/**
+ * 用户主动换了简历：清空旧结果、同步 URL、按新简历重算。
+ *
+ * <p>为什么"换简历"要自动重算、而"进页面"不自动重算：换简历本身就是一次明确的
+ * "我想看这份简历的结果"；进页面则只是打开了一个页面。
+ */
+function onResumeChange (id) {
+  selectedResumeId.value = id
+  syncResumeQuery(id)
+  matches.value = []
+  stats.value = { totalMatches: 0, avgScore: 0 }
+  credMap.value = {}
+  errorMsg.value = ''
+  clearCache()
+  if (id) {
+    started.value = true
+    loadRecommend()
+  }
+}
+
+/** 把选中的简历写进 URL（刷新 / 后退都不丢）。用 replace，避免污染浏览历史。 */
+function syncResumeQuery (id) {
+  const next = { ...route.query }
+  if (id == null || id === '') {
+    delete next.resumeId
+  } else {
+    next.resumeId = String(id)
+  }
+  if (String(next.resumeId || '') === String(route.query.resumeId || '')) return
+  router.replace({ query: next }).catch(() => {})
+}
+
+/**
+ * 选中的简历一变就同步 URL。
+ *
+ * <p>放在 watch 里而不是只在"用户切换"时调：默认选中（首屏自动选第一份可用简历）
+ * 同样要写进 URL，否则"刷新后选择不丢"这条只在用户手动切过一次之后才成立。
+ */
+watch(selectedResumeId, (id) => syncResumeQuery(id))
+
+/** 「开始匹配」按钮 */
+function startMatch () {
+  if (!selectedResumeId.value) {
+    ElMessage.warning('请先选择一份简历')
+    return
+  }
+  started.value = true
+  loadRecommend()
+}
+
 
 // AI 增强的额度状态（T16/P2）。读不到就当作"不提示"，绝不影响规则匹配结果的展示。
 const aiQuota = ref(null)
@@ -97,6 +189,17 @@ const displayedMatches = computed(() => {
 const hiddenByFilter = computed(() => sortedMatches.value.length - filteredMatches.value.length)
 
 // -- 数据加载 --
+/**
+ * 按"当前选中的简历"跑一次推荐。
+ *
+ * <p><b>T105 改了什么</b>：这个函数不再自己取简历列表，也不再"取最新一份"——
+ * 用哪份简历由页面顶部的 {@link ResumePicker} 决定，这里是纯执行方。
+ * 于是"什么时候能发起"这件事只剩两个入口：「开始匹配」按钮、切换简历。
+ * 进页面不会调它（onMounted 里已经没有调用了）。
+ *
+ * <p><b>请求参数一个字没改</b>：仍然是 {@code getRecommend(userId, resumeId)}，
+ * 后端推荐接口不需要任何调整。
+ */
 async function loadRecommend() {
   loading.value = true
   errorMsg.value = ''
@@ -112,27 +215,17 @@ async function loadRecommend() {
       return
     }
 
-    // 2. 获取用户最新简历
-
-    const resResume = await getResumeList()
-    const resumes = resResume?.data
-    if (!resumes || resumes.length === 0) {
-      noResume.value = true
+    // 2. 选中了哪份简历就匹配哪份（没选就不发请求）
+    if (!selectedResumeId.value) {
+      errorMsg.value = '请先选择一份简历'
       loading.value = false
       return
     }
-    // 取最新一份
-
-    const latestResume = resumes[0]
-    if (latestResume.parseStatus !== 1) {
-      errorMsg.value = '简历解析尚未完成，请稍后再试'
-      loading.value = false
-      return
-    }
+    const resumeId = selectedResumeId.value
 
     // 3. 调用推荐接口
-    
-    const resMatch = await getRecommend(userId, latestResume.id)
+
+    const resMatch = await getRecommend(userId, resumeId)
     const rawMatches = resMatch?.data || []
 
     // 4. 转换为页面格式
@@ -143,7 +236,7 @@ async function loadRecommend() {
       const meta = bandMeta(band)
       return {
         jobId: m.jobId,
-        resumeId: latestResume.id,
+        resumeId,
         title: m.title,
         matchScore: m.matchScore,
         band,
@@ -446,6 +539,10 @@ function restoreCache() {
     if (!raw) return false
     const c = JSON.parse(raw)
     if (!c || !Array.isArray(c.matches) || c.matches.length === 0) return false
+    // T105：缓存必须"属于当前选中的这份简历"才恢复。
+    // 没有这一条的话：用户切到简历 B、结果还没回来就点进详情页再返回，
+    // 恢复的会是简历 A 的结果，而顶部选择器写着 B —— 一个不能说谎的界面。
+    if (String(c.resumeId ?? '') !== String(selectedResumeId.value ?? '')) return false
     matches.value = c.matches
     if (c.stats) stats.value = c.stats
     if (Array.isArray(c.favJobIds)) favJobIds.value = new Set(c.favJobIds)
@@ -464,8 +561,14 @@ function restoreCache() {
 }
 
 function saveCache() {
+  // T105：**没有匹配结果就不要写缓存**。
+  // 改前 saveCache 不看 matches 是否为空，切换简历时"先清空再请求"会把一份空缓存
+  // 直接落盘，于是从详情页返回时 restoreCache 认为"没缓存"→ 又自动算一遍。
+  if (!matches.value.length) return
   try {
     sessionStorage.setItem(CACHE_KEY(), JSON.stringify({
+      // T105：结果属于哪份简历。没有它就无法判断"回来时该恢复还是该重算"。
+      resumeId: selectedResumeId.value,
       matches: matches.value,
       stats: stats.value,
       favJobIds: Array.from(favJobIds.value || []),
@@ -478,6 +581,15 @@ function saveCache() {
     }))
   } catch {
     /* 超配额/隐私模式：缓存失败不影响功能 */
+  }
+}
+
+/** 切换简历时清掉缓存 —— 否则旧简历的结果会在下次进页面时"复活"。 */
+function clearCache() {
+  try {
+    sessionStorage.removeItem(CACHE_KEY())
+  } catch {
+    /* 忽略 */
   }
 }
 
@@ -516,22 +628,14 @@ async function loadFavoriteIds() {
 
 onMounted(() => {
   resetRings()
-  // 2026-10-21（用户要求）：从匹配详情页返回时**不要**自动重新算一遍（几千个岗位打分很重，
-  // 而且结果通常没变）。优先用本会话缓存恢复；要最新数据点「刷新」按钮。
-  if (restoreCache()) {
-    // T89 任务1（bug 修复根因在这）：restoreCache 只填了 matches，
-    // ringProgresses 没人填充 → 环全部停在 0%。这里补上：先重置，
-    // 再在 DOM 渲染后（nextTick）动画到各自的 matchScore。
-    // initAnimation 也一并补上，否则返回后卡片入场动画缺失。
-    nextTick(() => {
-      initAnimation()
-      animateRings()
-    })
-    // 可信度不进缓存（体积大、时效性强），恢复后单独补拉，卡片提示行才不会消失
-    loadCredibility()
-  } else {
-    loadRecommend()
-  }
+  // ── T105：进页面**不再自动请求推荐** ──────────────────────────────
+  // 改前这里是 loadRecommend()：一进来就拿最新那份简历跑一遍引擎（几千个岗位打分，
+  // 一次几秒），用户既没法选简历、也不知道跑的是哪份。
+  // 现在推荐只由两个动作触发：「开始匹配」按钮、切换简历。
+  //
+  // 唯一不动的是"从详情页返回"这条老要求（2026-10-21）：如果本会话缓存里
+  // 正好是当前这份简历的结果，就恢复它，绝不重算 —— 恢复逻辑在
+  // onResumesLoaded 里（要等选择器确定选中的是哪份简历才能比对）。
   loadAiQuota()
   // T89 任务1：「排除已收藏」依赖的 favJobIds 在 8bce154 里从没被加载过
   // （loadFavoriteIds 定义了但零调用点，勾了也不起作用）。恢复路径先用
@@ -556,6 +660,36 @@ onUnmounted(() => {
           </div>
           <h1 class="page-title">智能匹配</h1>
           <p class="page-subtitle">基于你的简历与求职偏好，精选最合适的职位</p>
+        </div>
+      </div>
+    </section>
+
+    <!--
+      T105：先选简历，再匹配。
+      改前这块区域不存在 —— 页面一进来就自动拿"最新一份简历"跑引擎，用户既不知道
+      用的是哪份，也没法换一份试试。现在匹配只由两个动作触发：
+      这里的「开始匹配」，或者换一份简历。
+    -->
+    <section
+      v-if="activeTab === 'recommend' && !noResume && !noUsableResume"
+      class="resume-bar-section"
+    >
+      <div class="container">
+        <div class="resume-bar">
+          <label class="resume-bar__label">用哪份简历匹配</label>
+          <ResumePicker
+            v-model="selectedResumeId"
+            :preferred-id="route.query.resumeId"
+            placeholder="选择一份简历"
+            @loaded="onResumesLoaded"
+            @change="onResumeChange"
+          />
+          <el-button type="primary" :loading="loading" @click="startMatch">
+            开始匹配
+          </el-button>
+          <span class="resume-bar__hint">
+            只有「已解析」的简历可选；换简历会自动重新匹配。
+          </span>
         </div>
       </div>
     </section>
@@ -612,6 +746,37 @@ onUnmounted(() => {
       <div class="container" style="text-align:center;padding:48px 0;">
         <p style="color:#78716c;font-size:16px;margin-bottom:16px;">还没有上传简历，无法进行匹配</p>
         <button class="action-btn" @click="$router.push('/seeker/resume')">去上传简历</button>
+      </div>
+    </section>
+
+    <!--
+      T105：有简历，但一份都没解析成功。
+      和"压根没有简历"分开说：这里的下一步不是"去上传"，而是"去简历管理看为什么没解析出来"
+      （可能是传了非简历文件被标成未识别，也可能是解析服务/Key 的问题）。
+    -->
+    <section v-else-if="noUsableResume" class="match-section">
+      <div class="container" style="text-align:center;padding:48px 0;">
+        <p style="color:#78716c;font-size:16px;margin-bottom:8px;">还没有「已解析」的简历，暂时无法匹配</p>
+        <p style="color:#a8a29e;font-size:13px;margin-bottom:16px;line-height:1.8;">
+          匹配要用简历里的技能、经历、期望城市这些结构化数据，所以必须先解析成功。
+          去简历管理看看那一份卡在"待解析 / 未识别 / 解析失败"的简历。
+        </p>
+        <button class="action-btn" @click="$router.push('/seeker/resume')">去简历管理</button>
+      </div>
+    </section>
+
+    <!--
+      T105：还没开始匹配。
+      这是本单最核心的界面变化 —— 改前进页面就直接开算，现在必须先选简历、再点按钮。
+      所以"空白"必须解释清楚，否则用户会以为页面坏了。
+    -->
+    <section v-else-if="!started && matches.length === 0 && !errorMsg" class="match-section">
+      <div class="container" style="text-align:center;padding:48px 0;">
+        <p style="color:#57534e;font-size:16px;margin:0 0 8px;">选好简历后，点上面的「开始匹配」</p>
+        <p style="color:#a8a29e;font-size:13px;line-height:1.8;margin:0;">
+          匹配是把<b>你选中的那份简历</b>和此刻所有在招岗位逐个打分，一次几秒钟。<br>
+          换一份简历再匹配，结果会完全不同 —— 所以这一步交给你决定。
+        </p>
       </div>
     </section>
 
@@ -1496,6 +1661,44 @@ onUnmounted(() => {
 }
 
 /* ===== T33：Tab 切换器 + 我的匹配历史 ===== */
+/* T105：简历选择条 —— 智能推荐 Tab 专有，放在页头和 Tab 之间 */
+.resume-bar-section {
+  padding: 14px 0 0;
+}
+
+.resume-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 12px 16px;
+  background: #ffffff;
+  border: 1px solid #e7e5e4;
+  border-radius: 12px;
+}
+
+.resume-bar__label {
+  font-size: 13px;
+  font-weight: 600;
+  color: #57534e;
+  flex-shrink: 0;
+}
+
+.resume-bar__hint {
+  font-size: 12px;
+  color: #a8a29e;
+  line-height: 1.5;
+}
+
+@media (max-width: 640px) {
+  .resume-bar {
+    gap: 8px;
+  }
+  .resume-bar__hint {
+    width: 100%;
+  }
+}
+
 .tab-section {
   padding: 16px 0 0;
 }

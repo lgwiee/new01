@@ -31,6 +31,17 @@ public class Resume {
     @TableField("error_message")
     private String errorMessage;
 
+    /**
+     * 失败原因的**机器可读**码（T105），如 {@code RESUME_NOT_RECOGNIZED}。
+     *
+     * <p>不落库：库里只有一列 {@code error_message}，存的是 {@code 码|人话}；
+     * 对外返回前由 Controller 拆成两半（见 {@code ResumeErrorCodes}）。
+     * 这样前端判"是不是传错了文件"只比一个常量，不必去解析人话文案 ——
+     * 文案随时可能改措辞，改一次就会把前端判据改坏。
+     */
+    @TableField(exist = false)
+    private String errorCode;
+
     @TableField("full_name")
     private String fullName;
 

@@ -1,10 +1,15 @@
 <script setup>
-import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { ref, reactive, computed, onMounted, onUnmounted } from 'vue'
 import gsap from 'gsap'
 import { ScrollTrigger } from 'gsap/ScrollTrigger'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { mockResumes, mockResumeStats } from '@/mock/resumes'
-import { uploadResume, getResumeList, deleteResume } from '@/api/resume'
+import { uploadResume, getResumeList, deleteResume, updateResume } from '@/api/resume'
+import {
+  RESUME_NOT_RECOGNIZED,
+  RESUME_ALLOWED_EXT,
+  RESUME_MAX_UPLOAD_MB
+} from '@/constants/resume'
 import {
   Upload,
   Document,
@@ -25,13 +30,34 @@ const pollTimer = ref(null)
 
 const resumes = ref([])
 
+/**
+ * 刚上传的那份简历 id（T105）。
+ *
+ * <p>用途只有一个：等它解析出结果后，**主动**告诉用户"这不是简历"。
+ * 改前的行为是"传上去不吭声"—— 请求 200 就弹一句"上传成功，正在解析"，
+ * 之后哪怕解析结果全是空的，界面上也没有任何东西会变（卡片依旧显示"待解析"，
+ * 等多久都不会变）。用户不知道自己做错了什么。
+ */
+const justUploadedId = ref(null)
+
+/** 已经为哪一份简历弹过"不是简历"的提示 —— 避免轮询每 5 秒弹一次。 */
+const promptedId = ref(null)
+
 // 后端正忙时兜底用 Mock
 const USE_MOCK_FALLBACK = true
 
 // 状态映射：后端 parseStatus -> 前端 status
-function mapParseStatus(parseStatus) {
+//
+// T105：解析失败（2）必须再分一层。
+//   - 「未识别」= 文件里没有简历要素，用户该做的是换文件或手动填写；
+//   - 「其它失败」= AI Key 失效 / 超时 / 文件损坏，重传同一份文件也没用。
+// 改前两者都显示"待解析"（橙色），用户看到"待解析"会一直等 —— 等到天荒地老，
+// 因为那条记录根本不会再被解析。
+function mapParseStatus(parseStatus, errorCode) {
   if (parseStatus === 1) return 'parsed'
-  if (parseStatus === 2) return 'pending' // 解析失败，可重试
+  if (parseStatus === 2) {
+    return errorCode === RESUME_NOT_RECOGNIZED ? 'unrecognized' : 'failed'
+  }
   return 'pending' // 0 = 解析中
 }
 
@@ -53,10 +79,22 @@ function extractSkills(summary) {
 
 // 后端 ResumeVO -> 前端展示格式
 function transformResume(r) {
-  const status = mapParseStatus(r.parseStatus)
+  // T105 兜底判据：老版本后端（还没重启的那段时间）不会回 errorCode，
+  // 但它会把"什么都没解析出来"的结果标成 parse_status=1（成功）。
+  // 这种记录在前端就是一条"没有姓名、没有联系方式、没有简介"的空简历，
+  // 判它未识别跟后端的判定口径一致 —— 两个判据是同一件事的两种来源。
+  const allEmpty = !r.fullName && !r.email && !r.phone && !r.summary
+  const errorCode = r.errorCode
+    || (r.parseStatus === 1 && allEmpty ? RESUME_NOT_RECOGNIZED : null)
+
+  const status = mapParseStatus(
+    r.parseStatus === 1 && allEmpty ? 2 : r.parseStatus,
+    errorCode
+  )
   const createdAt = r.createdAt ? new Date(r.createdAt) : new Date()
   const daysAgo = Math.max(0, Math.floor((Date.now() - createdAt.getTime()) / (1000 * 60 * 60 * 24)))
-  const filename = r.fileUrl ? r.fileUrl.split('/').pop() : '未知文件'
+  // fileUrl 是磁盘路径（Windows 反斜杠），两种分隔符都要切 —— 否则卡片上显示整条路径
+  const filename = r.fileUrl ? String(r.fileUrl).split(/[\\/]/).pop() : '未知文件'
 
   return {
     id: r.id,
@@ -66,6 +104,10 @@ function transformResume(r) {
     uploadTime: createdAt.toLocaleString('zh-CN'),
     uploadDaysAgo: daysAgo,
     status,
+    // 未识别 / 失败时给界面一句话原因；正常简历为 null
+    reason: status === 'unrecognized'
+      ? '没有识别到姓名、联系方式、教育与工作经历'
+      : (status === 'failed' ? (r.errorMessage || '解析失败') : null),
     matchCount: 0,
     // 原始数据保留，供详情弹窗使用
     raw: {
@@ -77,7 +119,9 @@ function transformResume(r) {
       summary: r.summary,
       education: r.education,
       experiences: r.experiences || [],
-      skills: r.skills || []
+      skills: r.skills || [],
+      errorCode,
+      errorMessage: r.errorMessage || null
     },
     parseInfo: {
       skills: r.skills || extractSkills(r.summary),
@@ -93,6 +137,8 @@ async function fetchResumes() {
     const res = await getResumeList()
     if (res.code === 200 && Array.isArray(res.data)) {
       resumes.value = res.data.map(transformResume)
+      // T105：列表刷新后立刻判刚上传那份的结果（解析是异步的，这里是唯一的回写点）
+      checkJustUploaded()
       return
     }
   } catch (e) {
@@ -103,6 +149,129 @@ async function fetchResumes() {
     resumes.value = [...mockResumes]
   }
   loadingList.value = false
+}
+
+// ==================== T105：非简历提示 ====================
+
+/**
+ * 刚上传的那份有结果了吗？
+ *
+ * <p>三种结局分开处理，因为它们要用户做的事完全不同：
+ * <ul>
+ *   <li>已解析 → 成功提示；</li>
+ *   <li>未识别 → 弹「这看起来不是一份简历」（本单的核心）；</li>
+ *   <li>其它失败 → 原来的错误提示，不掺和"不是简历"的说法。</li>
+ * </ul>
+ */
+function checkJustUploaded() {
+  if (justUploadedId.value == null) return
+  const target = resumes.value.find((r) => r.id === justUploadedId.value)
+  if (!target) return
+  if (target.status === 'pending') return // 还在解析，等下一轮轮询
+  justUploadedId.value = null
+  if (target.status === 'parsed') {
+    ElMessage.success('简历解析完成')
+    return
+  }
+  if (target.status === 'unrecognized') {
+    promptNotResume(target)
+    return
+  }
+  ElMessage.error('解析失败：' + (target.reason || '请稍后重试'))
+}
+
+/**
+ * 弹「这看起来不是一份简历」。
+ *
+ * <p>两个按钮对应两条真实出路：
+ * <ul>
+ *   <li>重新上传 → 再走一遍文件选择；</li>
+ *   <li>手动填写 → 打开手工填写弹窗（后端 PUT /api/resume/{id}），
+ *       填完这份记录就能直接拿去匹配，不用再折腾文件。</li>
+ * </ul>
+ * 右上角 X 关闭 = 什么都不做（记录标着"未识别"，可随时删除或重传）。
+ */
+async function promptNotResume(resume) {
+  if (promptedId.value === resume.id) return
+  promptedId.value = resume.id
+  try {
+    await ElMessageBox.confirm(
+      '这看起来不是一份简历：没有识别到姓名、联系方式、教育或工作经历。'
+      + '请上传 PDF/Word 格式的简历，或手动填写。',
+      '这看起来不是一份简历',
+      {
+        confirmButtonText: '重新上传',
+        cancelButtonText: '手动填写',
+        type: 'warning',
+        // 打叉（close）与"取消"要分开：打叉 = 我再想想，取消 = 我要手动填写
+        distinguishCancelAndClose: true,
+        closeOnClickModal: false
+      }
+    )
+    // confirm → 重新上传
+    handleUpload()
+  } catch (action) {
+    if (action === 'cancel') {
+      openManual(resume)
+    } else {
+      // 打叉：不改 promptedId，用户再点一次同样的文件仍会提示
+      promptedId.value = null
+    }
+  }
+}
+
+// ── 手工填写（T105）────────────────────────────────────────────────
+const manualVisible = ref(false)
+const manualSaving = ref(false)
+const manualTarget = ref(null)
+const manualForm = reactive({
+  fullName: '',
+  phone: '',
+  email: '',
+  expectedCity: '',
+  summary: ''
+})
+
+function openManual(resume) {
+  manualTarget.value = resume || null
+  const raw = resume?.raw || {}
+  Object.assign(manualForm, {
+    fullName: raw.fullName || '',
+    phone: raw.phone || '',
+    email: raw.email || '',
+    expectedCity: raw.expectedCity || '',
+    summary: raw.summary || ''
+  })
+  manualVisible.value = true
+}
+
+async function submitManual() {
+  if (!manualTarget.value) return
+  if (!manualForm.fullName.trim()) {
+    ElMessage.warning('请至少填写姓名')
+    return
+  }
+  manualSaving.value = true
+  try {
+    const res = await updateResume(manualTarget.value.id, {
+      fullName: manualForm.fullName.trim(),
+      phone: manualForm.phone.trim(),
+      email: manualForm.email.trim(),
+      expectedCity: manualForm.expectedCity.trim(),
+      summary: manualForm.summary.trim()
+    })
+    if (res?.code === 200) {
+      manualVisible.value = false
+      ElMessage.success('已保存，这份简历现在可以用来匹配了')
+      await fetchResumes()
+    } else {
+      ElMessage.error(res?.message || '保存失败')
+    }
+  } catch (e) {
+    ElMessage.error('保存失败：' + (e.response?.data?.message || e.message))
+  } finally {
+    manualSaving.value = false
+  }
 }
 
 // 开始轮询：检测是否有待解析的简历
@@ -146,8 +315,11 @@ const stats = computed(() => {
   const total = resumes.value.length
   const parsed = resumes.value.filter(r => r.status === 'parsed').length
   const pending = resumes.value.filter(r => r.status === 'pending').length
+  // T105：未识别 + 解析失败。这两档以前混在"解析中"里，现在单独计数 ——
+  // 否则会出现"总数 3、已解析 2、解析中 0"这种加起来对不上的账面。
+  const problem = resumes.value.filter(r => r.status === 'unrecognized' || r.status === 'failed').length
   const totalMatches = resumes.value.reduce((sum, r) => sum + (r.matchCount || 0), 0)
-  return { total, parsed, pending, totalMatches }
+  return { total, parsed, pending, problem, totalMatches }
 })
 
 // 状态配置
@@ -162,6 +334,20 @@ const statusConfig = {
     label: '待解析',
     icon: Clock,
     color: '#d97706',
+    bg: '#fffbeb'
+  },
+  // T105：这两档以前都挤在 pending 里显示"待解析" —— 但它们**永远不会再变**，
+  // 用户盯着"待解析"等下去只会以为系统卡了。分开标出来，并给出下一步动作。
+  unrecognized: {
+    label: '未识别 · 不是简历',
+    icon: Warning,
+    color: '#dc2626',
+    bg: '#fef2f2'
+  },
+  failed: {
+    label: '解析失败',
+    icon: Warning,
+    color: '#b45309',
     bg: '#fffbeb'
   }
 }
@@ -185,19 +371,49 @@ function getRelativeTime(daysAgo) {
   return `${daysAgo} 天前`
 }
 
+/**
+ * 上传前预检（T105）。返回一句人话原因，没问题返回 null。
+ *
+ * <p>为什么必须有这一层：{@code input.accept} 只是**文件选择框的过滤器**，
+ * 用户在系统对话框里切到"所有文件"就能绕过；绕过之后文件会一路走到解析，
+ * 最后只得到一句"解析失败"。这里拦下能省一次网络往返（更重要：省一次付费解析）。
+ *
+ * <p>三道检查的顺序是"越便宜的越前面"：空文件 → 扩展名 → 体积。
+ */
+function precheckFile(file) {
+  const name = file.name || ''
+  if (file.size === 0) {
+    return '这个文件是空的（0 字节），请确认文件没有导出失败'
+  }
+  const dot = name.lastIndexOf('.')
+  const ext = dot >= 0 ? name.slice(dot + 1).toLowerCase() : ''
+  if (!ext) {
+    return `无法识别文件类型（没有扩展名）：${name}。请上传 PDF / Word 格式的简历`
+  }
+  if (!RESUME_ALLOWED_EXT.includes(ext)) {
+    return `不支持的格式 .${ext}：请上传 PDF / Word（doc、docx）/ txt / 图片（jpg、png）`
+  }
+  const maxBytes = RESUME_MAX_UPLOAD_MB * 1024 * 1024
+  if (file.size > maxBytes) {
+    return `文件 ${(file.size / 1024 / 1024).toFixed(1)}MB，超过 ${RESUME_MAX_UPLOAD_MB}MB 上限，请压缩后再上传`
+  }
+  return null
+}
+
 function handleUpload() {
   const input = document.createElement('input')
   input.type = 'file'
   // T84 跟进（2026-10-17）：后端已支持 jpg/jpeg/png（走 OCR 兜底），文件选择器必须同步放行 ——
   // 否则就是"功能做完了但 UI 选不到文件"，也正是 T84 交付报告 §⑤-7 自己标出的半可用点。
-  input.accept = '.pdf,.doc,.docx,.txt,.jpg,.jpeg,.png'
+  input.accept = RESUME_ALLOWED_EXT.map((e) => '.' + e).join(',')
   input.onchange = async (e) => {
     const file = e.target.files[0]
     if (!file) return
 
-    const maxSize = 50 * 1024 * 1024
-    if (file.size > maxSize) {
-      ElMessage.warning('文件大小不能超过 50MB')
+    // T105：先用白名单/体积/空文件挡一道（用户仍可通过"所有文件"绕过系统过滤）
+    const problem = precheckFile(file)
+    if (problem) {
+      ElMessage.warning(problem)
       return
     }
 
@@ -207,6 +423,9 @@ function handleUpload() {
       formData.append('file', file)
       const res = await uploadResume(formData)
       if (res.code === 200) {
+        // T105：记下这份 id，等它解析出结果再决定要不要弹"不是简历"
+        justUploadedId.value = res.data?.resumeId ?? null
+        promptedId.value = null
         ElMessage.success('上传成功，正在解析简历...')
         await fetchResumes()
         startPolling()
@@ -312,7 +531,11 @@ onUnmounted(() => {
               <Warning />
             </div>
             <div class="stat-card__num" style="color:#d97706;">{{ stats.pending }}</div>
-            <div class="stat-card__label">解析中</div>
+            <div class="stat-card__label">
+              解析中
+              <!-- T105：把"未识别/失败"单独列出来，否则 总数 ≠ 已解析+解析中，账面静默对不上 -->
+              <span v-if="stats.problem" class="stat-card__note"> · 另有 {{ stats.problem }} 份需处理</span>
+            </div>
           </div>
           <div class="stat-card stat-card--matches">
             <div class="stat-card__icon" style="color:#f97316;background:#fff7ed;">
@@ -391,7 +614,11 @@ onUnmounted(() => {
                 </div>
 
                 <!-- Tags row -->
-                <div class="resume-card__tags">
+                <!-- T105：未识别/失败的简历没有任何字段，这一行原来会渲染出一个空的图标行 -->
+                <div
+                  v-if="resume.parseInfo.experience || resume.parseInfo.education || resume.matchCount > 0"
+                  class="resume-card__tags"
+                >
                   <span class="info-tag">
                     <el-icon><User /></el-icon>
                     {{ resume.parseInfo.experience }}
@@ -403,6 +630,18 @@ onUnmounted(() => {
                     匹配 {{ resume.matchCount }} 个职位
                   </span>
                 </div>
+
+                <!-- T105：未识别 / 失败的记录必须说清原因，并给出下一步动作。
+                     「未识别」那一档多一个「手动填写」—— 否则用户除了重传文件没有别的路。 -->
+                <p v-if="resume.reason" class="resume-card__reason" @click.stop>
+                  <el-icon><Warning /></el-icon>
+                  <span class="resume-card__reason-text">{{ resume.reason }}</span>
+                  <button
+                    v-if="resume.status === 'unrecognized'"
+                    class="resume-card__reason-btn"
+                    @click.stop="openManual(resume)"
+                  >手动填写</button>
+                </p>
               </div>
 
               <!-- Right: Actions -->
@@ -552,6 +791,51 @@ onUnmounted(() => {
         </div>
       </Transition>
     </Teleport>
+
+    <!--
+      手动填写（T105）。
+      入口只有一个：识别为非简历时的那句提示（「手动填写」按钮），以及未识别卡片上的同名按钮。
+      只写主表 5 个基础字段 —— 教育/工作/技能由解析产出，这里不硬造。
+    -->
+    <el-dialog
+      v-model="manualVisible"
+      title="手动填写简历信息"
+      width="520px"
+      :close-on-click-modal="false"
+    >
+      <p class="manual-hint">
+        这份文件没有识别出简历内容。把基本信息填上，<b>这份简历就能用于智能匹配</b>；
+        教育经历、工作经历、技能这些还是建议上传一份正式的 PDF/Word 简历让系统解析。
+      </p>
+      <el-form label-width="88px" label-position="right">
+        <el-form-item label="姓名" required>
+          <el-input v-model="manualForm.fullName" maxlength="20" placeholder="必填" />
+        </el-form-item>
+        <el-form-item label="手机号">
+          <el-input v-model="manualForm.phone" maxlength="20" placeholder="选填" />
+        </el-form-item>
+        <el-form-item label="邮箱">
+          <el-input v-model="manualForm.email" maxlength="50" placeholder="选填" />
+        </el-form-item>
+        <el-form-item label="期望城市">
+          <el-input v-model="manualForm.expectedCity" maxlength="20" placeholder="选填" />
+        </el-form-item>
+        <el-form-item label="一句话简介">
+          <el-input
+            v-model="manualForm.summary"
+            type="textarea"
+            :rows="3"
+            maxlength="200"
+            show-word-limit
+            placeholder="选填，例如：Java 后端方向，熟悉 Spring Boot / MySQL"
+          />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="manualVisible = false">取消</el-button>
+        <el-button type="primary" :loading="manualSaving" @click="submitManual">保存</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -696,6 +980,12 @@ onUnmounted(() => {
 .stat-card__label {
   font-size: 12px;
   color: #a8a29e;
+  font-weight: 500;
+}
+
+/* T105：解析中卡片后面的"另有 N 份需处理" —— 红一点，但不抢主数字 */
+.stat-card__note {
+  color: #dc2626;
   font-weight: 500;
 }
 
@@ -869,6 +1159,57 @@ onUnmounted(() => {
 .info-tag--accent {
   color: #f97316;
   font-weight: 500;
+}
+
+/* T105：未识别 / 解析失败的原因行。整行 click.stop —— 卡片本身点了会开详情，
+   这条提示里的「手动填写」按钮不能被卡片点击吃掉。 */
+.resume-card__reason {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 8px 0 0;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  color: #b91c1c;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.resume-card__reason-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.resume-card__reason-btn {
+  flex-shrink: 0;
+  border: 1px solid #fca5a5;
+  background: #ffffff;
+  color: #b91c1c;
+  font-size: 12px;
+  padding: 2px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+
+.resume-card__reason-btn:hover {
+  background: #fee2e2;
+}
+
+.manual-hint {
+  margin: 0 0 14px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #fff7ed;
+  border: 1px solid #fed7aa;
+  color: #9a3412;
+  font-size: 13px;
+  line-height: 1.7;
 }
 
 /* Actions */

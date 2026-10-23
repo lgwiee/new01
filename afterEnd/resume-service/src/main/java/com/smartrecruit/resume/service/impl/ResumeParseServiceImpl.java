@@ -15,6 +15,7 @@ import com.smartrecruit.resume.mapper.ResumeSkillMapper;
 import com.smartrecruit.resume.mapper.ResumeWorkExperienceMapper;
 import com.smartrecruit.resume.mapper.SkillTagMapper;
 import com.smartrecruit.resume.service.ResumeParseService;
+import com.smartrecruit.resume.util.ResumeErrorCodes;
 import com.smartrecruit.resume.util.ResumeParsePrompt;
 import com.smartrecruit.resume.util.ResumeTextExtractor;
 import lombok.RequiredArgsConstructor;
@@ -47,6 +48,24 @@ public class ResumeParseServiceImpl implements ResumeParseService {
     /** 简历来源的技能写入 skill_tag 时用这个分类，和采集侧的 "boss" 区分开 */
     private static final String SKILL_CATEGORY = "resume";
 
+    /**
+     * 判"正文提不出来"的阈值：去掉所有空白字符后的字数下限（T105）。
+     *
+     * <p>20 是非常保守的值 —— 一页正常简历三百字起步。刻意压这么低，是因为
+     * <b>误杀比漏判更糟</b>：把一份真简历判成"不是简历"，用户只能反复重传。
+     * 所以只有"几乎一个字都没有"才走这条路，其它情况一律交给模型去判断。
+     */
+    private static final int MIN_TEXT_CHARS = 20;
+
+    /** 正文为空/过短时的提示（{"码|文本"} 里那段"文本"）。 */
+    private static final String NOT_RESUME_BY_TEXT =
+            "没有从文件里读到可用的文字内容（可能是纯图片、扫描件没识别出来，或者文件本身没有简历内容）。"
+                    + "请上传 PDF/Word 格式的简历，或手动填写。";
+
+    /** 有字但没有任何简历要素时的提示。 */
+    private static final String NOT_RESUME_BY_FIELDS =
+            "没有识别到姓名、联系方式、教育或工作经历。请上传 PDF/Word 格式的简历，或手动填写。";
+
     private final ResumeMapper resumeMapper;
     private final ResumeEducationMapper resumeEducationMapper;
     private final ResumeWorkExperienceMapper resumeWorkExperienceMapper;
@@ -76,10 +95,34 @@ public class ResumeParseServiceImpl implements ResumeParseService {
             String text = extractText(resume);
             log.info("简历正文提取完成：resumeId={}, 长度={}", resumeId, text.length());
 
+            // ── T105 闸门一 · 正文都提不出来 ────────────────────────────
+            // 位置刻意在 deepSeekClient.parse 之前：一次解析 = 一次**真实付费**调用，
+            // 而"文件里压根没字"这件事本地就能判。改前这种文件会被照常送去模型，
+            // 模型回一堆空字段，落库后 parse_status=1（"成功"）—— 于是列表里多出一条
+            // 没有姓名没有经历的"简历"，用户完全不知道发生了什么。
+            if (isBlankText(text)) {
+                log.warn("简历正文过短，判定为非简历：resumeId={}, 去空白后 {} 字",
+                        resumeId, compactLength(text));
+                updateParseState(resume, 2,
+                        ResumeErrorCodes.wrap(ResumeErrorCodes.NOT_RECOGNIZED, NOT_RESUME_BY_TEXT));
+                return;
+            }
+
             AiResumeParseResult parsed = deepSeekClient.parse(ResumeParsePrompt.SYSTEM_PROMPT, text, apiKey);
             log.info("AI 解析完成：resumeId={}, 姓名={}, 技能{}个, 教育{}条, 工作{}条",
                     resumeId, parsed.getFullName(),
                     size(parsed.getSkills()), size(parsed.getEducations()), size(parsed.getWorkExperiences()));
+
+            // ── T105 闸门二 · 有字，但一个简历要素都没有 ────────────────
+            // 典型场景：传了一张 logo 图/合同截图/随便一段 txt。OCR 出了字，模型也答了，
+            // 但姓名、联系方式、教育、工作、技能全是空。这种**不写库**：
+            // 写进去只会得到一条谁都看不懂的空简历，还会进匹配池（匹配只认 parse_status=1）。
+            if (!hasAnyResumeContent(parsed)) {
+                log.warn("解析结果无任何简历要素，判定为非简历：resumeId={}", resumeId);
+                updateParseState(resume, 2,
+                        ResumeErrorCodes.wrap(ResumeErrorCodes.NOT_RECOGNIZED, NOT_RESUME_BY_FIELDS));
+                return;
+            }
 
             fillBasicInfo(resume, parsed);
             resumeMapper.updateById(resume);
@@ -346,6 +389,46 @@ public class ResumeParseServiceImpl implements ResumeParseService {
             }
         }
         return true;
+    }
+
+    // ==================== T105：非简历判定 ====================
+
+    /**
+     * 正文是否"等于没读到"。
+     *
+     * <p>按**去空白后的字数**算，而不是 {@code String#isBlank}：OCR 对着一张大图
+     * 经常吐出几十个空格和换行，{@code isBlank} 会认为"有内容"，字数才是真信号。
+     */
+    private boolean isBlankText(String text) {
+        return compactLength(text) < MIN_TEXT_CHARS;
+    }
+
+    /** 去掉所有空白字符后的长度。 */
+    private int compactLength(String text) {
+        return text == null ? 0 : text.replaceAll("\\s+", "").length();
+    }
+
+    /**
+     * 解析结果里有没有"任何一个简历要素"。
+     *
+     * <p>判据刻意宽（五类里命中一类就算简历）：宁可让一份残缺简历过，也不要误杀 ——
+     * 缺姓名的一份真简历，用户还能在详情里补；被误判成"不是简历"的文件，
+     * 用户只会觉得系统坏了。
+     */
+    private boolean hasAnyResumeContent(AiResumeParseResult parsed) {
+        if (parsed == null) {
+            return false;
+        }
+        if (!isAllBlank(parsed.getFullName(), parsed.getEmail(), parsed.getPhone(), parsed.getSummary())) {
+            return true;
+        }
+        return !isEmpty(parsed.getEducations())
+                || !isEmpty(parsed.getWorkExperiences())
+                || !isEmpty(parsed.getSkills());
+    }
+
+    private boolean isEmpty(List<?> list) {
+        return list == null || list.isEmpty();
     }
 
     private int size(List<?> list) {

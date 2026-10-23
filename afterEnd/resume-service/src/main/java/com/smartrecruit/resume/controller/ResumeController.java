@@ -5,6 +5,7 @@ import com.smartrecruit.common.result.ResultCode;
 import com.smartrecruit.common.security.TokenAuth;
 import com.smartrecruit.common.utils.JwtUtils;
 import com.smartrecruit.resume.dto.ParseStatusResponse;
+import com.smartrecruit.resume.dto.ResumeManualRequest;
 import com.smartrecruit.resume.entity.Resume;
 import com.smartrecruit.resume.service.ResumeService;
 import lombok.RequiredArgsConstructor;
@@ -270,6 +271,44 @@ public class ResumeController {
         Long userId = TokenAuth.userId(request.getHeader(JwtUtils.HEADER_NAME));
         List<Resume> resumes = resumeService.getResumeList(userId);
         return Result.success(resumes);
+    }
+
+    /**
+     * 手工填写 / 修改简历基础信息（T105）。
+     *
+     * <p><b>存在的唯一理由</b>：T105 把"传了非简历文件"明确拦下来之后，
+     * 提示框必须给出两条出路 ——「重新上传」和「手动填写」。而改前项目里
+     * <b>没有任何不通过文件创建/补全简历的入口</b>（前端 {@code api/resume.js}
+     * 里那个 {@code updateResume} 在后端从来就不存在，是死接口）。
+     * 不补这个端点，"手动填写"就是一颗点了没反应的按钮 —— 比没有更糟。
+     *
+     * <p><b>安全口径与 {@code GET /{resumeId}} / {@code DELETE /{resumeId}} 完全一致</b>：
+     * 无 token → 401；简历不存在 → 404；既不是本人也不是管理员 → 403。
+     * 新增的写接口尤其不能松 —— 这是本轮唯一能改到他人简历内容的入口。
+     */
+    @PutMapping("/{resumeId}")
+    public Result<Resume> updateResume(@PathVariable Long resumeId,
+                                       @RequestBody ResumeManualRequest body,
+                                       HttpServletRequest request) {
+        Long userId = currentUserId(request);
+        if (userId == null) {
+            return unauthorized();
+        }
+        Resume resume = resumeService.getResumeById(resumeId);
+        if (resume == null) {
+            throw new RuntimeException(ResultCode.RESUME_NOT_FOUND.getMessage());
+        }
+        if (!Objects.equals(resume.getUserId(), userId) && !isAdmin(request)) {
+            log.warn("越权修改简历被拒绝：resumeId={}, ownerUserId={}, 请求方 userId={}",
+                    resumeId, resume.getUserId(), userId);
+            return forbidden();
+        }
+        if (body == null || body.getFullName() == null || body.getFullName().isBlank()) {
+            return Result.error(ResultCode.BAD_REQUEST.getCode(), "姓名不能为空");
+        }
+        return Result.success(resumeService.updateBasicInfo(resumeId,
+                body.getFullName(), body.getPhone(), body.getEmail(),
+                body.getExpectedCity(), body.getSummary()));
     }
 
     /**

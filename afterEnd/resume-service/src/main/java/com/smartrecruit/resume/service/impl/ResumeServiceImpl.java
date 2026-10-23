@@ -15,6 +15,7 @@ import com.smartrecruit.resume.mapper.ResumeSkillMapper;
 import com.smartrecruit.resume.mapper.ResumeWorkExperienceMapper;
 import com.smartrecruit.resume.service.ResumeParseService;
 import com.smartrecruit.resume.service.ResumeService;
+import com.smartrecruit.resume.util.ResumeErrorCodes;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -161,7 +162,9 @@ public class ResumeServiceImpl implements ResumeService {
         response.setStatusText(getStatusText(resume.getParseStatus()));
         // 失败原因持久化在 resume.error_message 里，前端可据此区分
         // "文件损坏" / "AI key 无效" / "网络超时"，不用再翻后端日志
-        response.setErrorMessage(resume.getErrorMessage());
+        // T105：库里存的是 "码|人话"，这里拆成两个字段 —— 前端认码、界面显示人话
+        response.setErrorCode(ResumeErrorCodes.codeOf(resume.getErrorMessage()));
+        response.setErrorMessage(ResumeErrorCodes.textOf(resume.getErrorMessage()));
         response.setCreatedAt(resume.getCreatedAt());
 
         return response;
@@ -173,12 +176,91 @@ public class ResumeServiceImpl implements ResumeService {
         if (resume == null) {
             throw new RuntimeException(ResultCode.RESUME_NOT_FOUND.getMessage());
         }
-        return resume;
+        return decorate(resume);
     }
 
     @Override
     public List<Resume> getResumeList(Long userId) {
-        return resumeMapper.selectByUserId(userId);
+        List<Resume> list = resumeMapper.selectByUserId(userId);
+        if (list != null) {
+            list.forEach(ResumeServiceImpl::decorate);
+        }
+        return list;
+    }
+
+    /**
+     * 把库里 {@code "RESUME_NOT_RECOGNIZED|没有识别到…"} 这种复合值拆成
+     * {@code errorCode} + 干净文案（T105）。
+     *
+     * <p>只动**不落库**的瞬时字段：{@code errorMessage} 本身留在实体里的是人话，
+     * 因为前端界面直接渲染它。原始串仍在 DB 里，下一次读取还能拆。
+     */
+    private static Resume decorate(Resume resume) {
+        if (resume == null || resume.getErrorMessage() == null) {
+            return resume;
+        }
+        resume.setErrorCode(ResumeErrorCodes.codeOf(resume.getErrorMessage()));
+        resume.setErrorMessage(ResumeErrorCodes.textOf(resume.getErrorMessage()));
+        return resume;
+    }
+
+    /**
+     * 手工填写 / 修改简历基础信息（T105）。
+     *
+     * <p>用 {@code LambdaUpdateWrapper} 而不是 {@code updateById}：后者按 MyBatis-Plus
+     * 默认的 NOT_NULL 策略拼 SET，<b>null 字段会被跳过</b> —— 用户把手机号清空的意图
+     * 就落不下去（想清掉 error_message 也是同理）。这里显式 set 每个字段，
+     * "传了就写，传 null 就清空"。
+     */
+    @Override
+    public Resume updateBasicInfo(Long resumeId, String fullName, String phone, String email,
+                                  String expectedCity, String summary) {
+        String name = blankToNull(fullName);
+        if (name == null) {
+            throw new IllegalArgumentException("姓名不能为空");
+        }
+
+        LocalDateTime now = LocalDateTime.now();
+        resumeMapper.update(null, new LambdaUpdateWrapper<Resume>()
+                .eq(Resume::getId, resumeId)
+                .set(Resume::getFullName, cut(name, 20))
+                .set(Resume::getPhone, normalizePhone(phone))
+                .set(Resume::getEmail, cut(blankToNull(email), 50))
+                .set(Resume::getExpectedCity, cut(blankToNull(expectedCity), 20))
+                .set(Resume::getSummary, blankToNull(summary))
+                // 手工数据已就绪 = 可被匹配使用（理由见接口注释）
+                .set(Resume::getParseStatus, 1)
+                // 清掉"未识别/解析失败"的原因，否则列表里会一直挂着那条提示
+                .set(Resume::getErrorMessage, null)
+                .set(Resume::getUpdatedAt, now));
+
+        log.info("简历基础信息已手工更新：resumeId={}, 姓名={}", resumeId, name);
+        return decorate(resumeMapper.selectById(resumeId));
+    }
+
+    /** 列宽截断（与解析链路的 truncate 同一口径，超长会撞 Data too long）。 */
+    private static String cut(String value, int maxLength) {
+        if (value == null) {
+            return null;
+        }
+        String s = value.trim();
+        return s.length() <= maxLength ? s : s.substring(0, maxLength);
+    }
+
+    /** 手机号只留数字，超 11 位取后 11 位（列宽 varchar(11)）。 */
+    private static String normalizePhone(String phone) {
+        if (phone == null || phone.isBlank()) {
+            return null;
+        }
+        String digits = phone.replaceAll("\\D", "");
+        if (digits.isEmpty()) {
+            return null;
+        }
+        return digits.length() > 11 ? digits.substring(digits.length() - 11) : digits;
+    }
+
+    private static String blankToNull(String value) {
+        return (value == null || value.isBlank()) ? null : value.trim();
     }
 
     /**
