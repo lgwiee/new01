@@ -3,6 +3,7 @@ package com.smartrecruit.job.service.impl;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.smartrecruit.job.client.BossApiClient;
 import com.smartrecruit.job.cache.JobCacheService;
@@ -31,6 +32,8 @@ import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * 采集入库实现。
@@ -43,6 +46,33 @@ import java.util.Set;
 @Service
 @RequiredArgsConstructor
 public class JobIngestServiceImpl implements JobIngestService {
+
+    /**
+     * 「有 JD」的字符数下界（T100）。
+     *
+     * <p><b>必须与 {@code JobServiceImpl#JD_MIN_LENGTH}（数据质量卡片的口径）同值</b>：
+     * 这里是"入库时判断要不要从 raw_text 回退"，那里是"面板上算不算有 JD"。
+     * 两处不同值会造出"入库认为有、面板认为没有"的数据 —— 而且不报错，只是数字对不上。
+     * 改动时两处一起改。
+     */
+    private static final int JD_MIN_LENGTH = 80;
+
+    /**
+     * description 的截断上限（按字符，不是字节）。
+     *
+     * <p>列类型是 TEXT（65535 <b>字节</b>），utf8mb4 下汉字最多 4 字节/字；
+     * 取 16000 字符（最坏 64000 字节）留出余量，避免 Data too long 把整条入库搞挂。
+     */
+    private static final int MAX_DESCRIPTION_CHARS = 16000;
+
+    /**
+     * 从"非标准 JSON 文本"里抠 {@code "jd": "..."} 的兜底正则。
+     *
+     * <p>分组 1 是字段值原文（保留 {@code \"}、{@code \n} 这类 JSON 转义），
+     * 取出后还要反转义一次。
+     */
+    private static final Pattern JD_FIELD_PATTERN =
+            Pattern.compile("\"jd\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"");
 
     private final BossApiClient bossApiClient;
     private final JobMapper jobMapper;
@@ -84,6 +114,9 @@ public class JobIngestServiceImpl implements JobIngestService {
         // T92：本次真正写进去的岗位，最后统一算可信度。
         // 为什么不在循环里逐条算 —— 见下面的 computeAndPersistAll 调用处。
         List<Job> insertedJobs = new ArrayList<>();
+        // T102：本批"在列表里出现过"的 URL（新增的也算）。
+        // 用来刷新 last_seen_at —— 它是每日下架扫描的唯一输入。
+        List<String> seenUrls = new ArrayList<>();
 
         for (BossJobItem item : items) {
             try {
@@ -92,6 +125,7 @@ public class JobIngestServiceImpl implements JobIngestService {
                     failures.add("缺少 source_url: " + item.getTitle());
                     continue;
                 }
+                seenUrls.add(item.getSourceUrl().trim());
 
                 String urlHash = DigestUtils.md5DigestAsHex(
                         item.getSourceUrl().getBytes(StandardCharsets.UTF_8));
@@ -114,6 +148,23 @@ public class JobIngestServiceImpl implements JobIngestService {
                 failed++;
                 failures.add(item.getTitle() + " -> " + e.getMessage());
                 log.error("职位入库失败: {}", item.getTitle(), e);
+            }
+        }
+
+        // T102：本批出现过的岗位都算"看到了" —— 刷新 last_seen_at 并清 miss_count。
+        // 放在这里而不是循环里逐条 UPDATE：一批 40~100 条，逐条更新就是 40~100 次往返。
+        //
+        // 只更新 status=1 的行，且**不动 status**：列表里又出现不等于应该自动恢复上线
+        // （T102 任务2-4：不自动恢复，避免"今天恢复明天又下架"的抖动）。
+        //
+        // 失败只 WARN 不回滚：岗位数据已经写进去了，而 last_seen_at 只是下架判定的输入，
+        // 下一次采集会再刷一遍。为一个"辅助字段"把整批入库回滚，代价明显不对等。
+        if (!seenUrls.isEmpty()) {
+            try {
+                int touched = jobMapper.touchSeenBySourceUrls(seenUrls, LocalDateTime.now());
+                log.info("刷新 last_seen_at：本批出现 {} 条，命中已有在招岗位 {} 条", seenUrls.size(), touched);
+            } catch (Exception e) {
+                log.warn("刷新 last_seen_at 失败（不影响本次入库）：{}", e.getMessage());
             }
         }
 
@@ -231,9 +282,12 @@ public class JobIngestServiceImpl implements JobIngestService {
         job.setIndustry(truncate(item.getIndustry(), 50));
         job.setCompanyScale(truncate(item.getScale(), 30));
         job.setWelfare(truncate(joinList(item.getWelfare()), 100));
-        job.setDescription(buildDescription(item));
+        job.setDescription(resolveDescription(item));
         job.setRawText(mergeRawText(item));
         job.setStatus(1);
+        // T102：新入库 = 刚刚在列表里被看到过，下架判定的起算点就从这一刻开始。
+        job.setLastSeenAt(LocalDateTime.now());
+        job.setMissCount(0);
 
         LocalDateTime now = LocalDateTime.now();
         // 采集端不返回发布时间，这里用采集时刻填充。
@@ -262,7 +316,13 @@ public class JobIngestServiceImpl implements JobIngestService {
         return city + district;
     }
 
-    /** 搜索结果不含 JD 正文，用结构化信息拼一段摘要存 description */
+    /**
+     * 用结构化信息拼一段摘要（30~50 字）。
+     *
+     * <p>搜索结果本身不含 JD 正文，这是**兜底摘要**，不是 JD。
+     * T100 起它只是"候选值"：{@link #resolveDescription} 发现它过短时，
+     * 会改用 {@code raw_text.jd} 的正文。
+     */
     private String buildDescription(BossJobItem item) {
         StringBuilder sb = new StringBuilder();
         appendIfNotBlank(sb, "行业", item.getIndustry());
@@ -272,6 +332,76 @@ public class JobIngestServiceImpl implements JobIngestService {
         appendIfNotBlank(sb, "职位", item.getBossTitle());
         appendIfNotBlank(sb, "技能", joinList(item.getSkills()));
         return sb.toString();
+    }
+
+    /**
+     * description 的最终值（T100 增加 {@code raw_text.jd} 回退）。
+     *
+     * <p><b>为什么要回退</b>：猎聘采集把 JD 正文塞在 {@code raw_text} 里
+     * （{@code {"jd": "岗位职责…", "job": {...}}}），而 {@link #buildDescription}
+     * 只能拼出 30~50 字的结构化摘要。结果：{@code source=liepin} 的 478 条里
+     * description 没有一条 ≥80 字，数据质量面板显示「猎聘 JD 0%」——
+     * 数据其实在库里，只是放错了列。
+     *
+     * <p><b>回退是有条件的</b>，不是无条件覆盖：
+     * <ol>
+     *   <li>现拼的摘要为空或字符数 &lt; {@link #JD_MIN_LENGTH}（即"过短，不足以算有 JD"）；</li>
+     *   <li>且 {@code raw_text} 里真的能取到 jd 正文。</li>
+     * </ol>
+     * 两条都满足才顶替；否则保留摘要 —— 这样 BOSS 那种"摘要有内容"的来源行为完全不变。
+     *
+     * <p><b>raw_text 本身一个字节都不改</b>：它是原始凭证，清洗只写 description。
+     */
+    private String resolveDescription(BossJobItem item) {
+        String summary = buildDescription(item);
+        boolean tooShort = summary == null || summary.trim().length() < JD_MIN_LENGTH;
+        if (!tooShort) {
+            return summary;
+        }
+        String jd = extractJdFromRawText(item.getRawText());
+        if (jd == null || jd.isBlank()) {
+            return summary;
+        }
+        return truncate(jd, MAX_DESCRIPTION_CHARS);
+    }
+
+    /**
+     * 从 raw_text 里取 JD 正文（T100）。
+     *
+     * <p>两种形态都要兼容：
+     * <ul>
+     *   <li>猎聘：<b>单个对象</b> {@code {"jd": "...", "job": {...}}}；</li>
+     *   <li>BOSS：<b>数组</b> {@code [{...}, {...}]}，通常没有 jd —— 返回 null，原逻辑不受影响。</li>
+     * </ul>
+     *
+     * <p>先按 JSON 解析、失败再走正则：{@link #mergeRawText} 会在原始 JSON 末尾追加
+     * "--- 职位描述正文 ---" 一段纯文本，那种 raw_text 已经不是合法 JSON，
+     * 但里面的 jd 字段仍然有效 —— 正则兜住这一种。
+     */
+    private String extractJdFromRawText(String rawText) {
+        if (rawText == null || rawText.isBlank()) {
+            return null;
+        }
+        String text = rawText.trim();
+        try {
+            JsonNode root = objectMapper.readTree(text);
+            JsonNode jd = root.path("jd");
+            if (jd.isTextual() && !jd.asText().isBlank()) {
+                return jd.asText();
+            }
+        } catch (Exception ignore) {
+            // 不是合法 JSON（被追加过正文 / 被截断），交给下面的正则
+        }
+        Matcher matcher = JD_FIELD_PATTERN.matcher(text);
+        if (!matcher.find()) {
+            return null;
+        }
+        // JSON 里是字面 \n、\" 两个字符，还原成真实字符再入库，
+        // 否则用户看到的是 "岗位职责：\n1、…" 这种带转义符的原文。
+        String unescaped = matcher.group(1)
+                .replace("\\r\\n", "\n").replace("\\n", "\n")
+                .replace("\\t", "\t").replace("\\\"", "\"").replace("\\\\", "\\");
+        return unescaped.isBlank() ? null : unescaped;
     }
 
     private void appendIfNotBlank(StringBuilder sb, String label, String value) {

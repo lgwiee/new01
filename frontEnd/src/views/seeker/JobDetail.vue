@@ -1,7 +1,7 @@
 <script setup>
 import { ref, onMounted, computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ArrowLeft, Money, Location, Briefcase, Loading, TopRight, Search } from '@element-plus/icons-vue'
+import { ArrowLeft, Money, Location, Briefcase, Loading, TopRight, Search, WarningFilled } from '@element-plus/icons-vue'
 import { getJobDetail, getJobCredibility } from '@/api/job'
 import CompanyVerifyPanel from '@/components/business/CompanyVerifyPanel.vue'
 import LinkCheckPanel from '@/components/business/LinkCheckPanel.vue'
@@ -24,6 +24,22 @@ const error = ref('')
 const job = ref(null)
 /** T29：企业主体核验结论（来自 /job/{id}/credibility 的 companyVerification 段）。 */
 const verification = ref(null)
+
+/**
+ * T102：已下架信息。非 null 表示这条岗位**确实下架过**（后端保证 offline_reason 非空），
+ * 此时页面显示"该岗位已下架（原因 · 时间）"而不是报错。
+ *
+ * <p>为什么不在 error 里处理：error 是"拿不到数据"，而这里是"拿到了，但它是下架的"。
+ * 两者对用户的意义完全不同 —— 前者该重试，后者只能换个岗位看。
+ */
+const offlineInfo = ref(null)
+
+/** 下架原因的中文短标签；未知值原样显示（后端将来加原因时前端不用跟着发版）。 */
+const offlineReasonLabel = (reason) => ({
+  detail_404: '详情页连续 3 次无法访问',
+  not_in_list_7d: '超过 7 天未出现在招聘列表中',
+  manual: '招聘方已停止招聘'
+}[reason] || reason || '平台已撤下')
 
 /** 可信度等级 -> 徽标配色，与 JobList 保持一致 */
 function credibilityClass(level) {
@@ -138,15 +154,27 @@ const verifyBasisText = computed(() => {
 async function load() {
   loading.value = true
   error.value = ''
+  offlineInfo.value = null
   try {
     const res = await getJobDetail(route.params.id)
-    job.value = res.data
+    const data = res.data
+
+    // T102：服务端只在"真的下架过"时才会把 status=0 返回给普通用户
+    // （未审核的投稿仍然返回"岗位不存在"，防枚举口径不变）。
+    // 因此这里的 status=0 可以直接告诉用户"已下架 + 原因 + 时间"。
+    if (data && data.status === 0) {
+      offlineInfo.value = { reason: data.offlineReason, at: data.offlineAt }
+      job.value = data
+      return
+    }
+
+    job.value = data
     // T29：可信度报告里带 companyVerification 段。单独请求是因为它比详情重
     // （要跑信号规则 + 读核验缓存），失败也不该拖垮整个详情页 —— 所以不 await、
     // 不放进 try 的失败路径，拿不到就只是不显示核验区块。
     loadVerification()
   } catch (e) {
-    error.value = '岗位信息加载失败，可能已被下架或链接有误。'
+    error.value = '岗位信息加载失败，可能已被删除或链接有误。'
   } finally {
     loading.value = false
   }
@@ -190,6 +218,23 @@ onMounted(load)
       <div v-if="loading" class="state-box">
         <el-icon class="loading-icon" :size="28"><Loading /></el-icon>
         <p>加载中...</p>
+      </div>
+
+      <!-- T102：已下架。用户可能是从收藏、浏览历史或外部链接点进来的，
+           所以不能只丢一句"加载失败"——得说清"下架了、什么时候、为什么"，
+           并给一条能继续找岗位的路。 -->
+      <div v-else-if="offlineInfo" class="state-box offline-box">
+        <el-icon class="offline-box__icon" :size="30"><WarningFilled /></el-icon>
+        <p class="offline-box__title">该岗位已下架</p>
+        <p class="offline-box__meta">
+          原因：{{ offlineReasonLabel(offlineInfo.reason) }}
+          <span class="offline-box__sep">·</span>
+          时间：{{ formatDateTime(offlineInfo.at) }}
+        </p>
+        <p class="offline-box__hint">
+          它已被平台撤下或连续多次无法访问，因此不再出现在职位列表与推荐结果里。
+        </p>
+        <button class="back-btn" @click="router.push('/seeker/jobs')">返回职位列表</button>
       </div>
 
       <div v-else-if="error" class="state-box">
@@ -431,6 +476,37 @@ onMounted(load)
 }
 
 .state-error { color: #b91c1c; }
+
+/* T102：已下架状态。用琥珀色而不是红色 —— 下架是正常的运营结果，不是错误。 */
+.offline-box__icon {
+  color: #f59e0b;
+  margin-bottom: 8px;
+}
+
+.offline-box__title {
+  margin: 0 0 8px;
+  font-size: 17px;
+  font-weight: 600;
+  color: #18181b;
+}
+
+.offline-box__meta {
+  margin: 0 0 6px;
+  font-size: 13px;
+  color: #57534e;
+}
+
+.offline-box__sep {
+  margin: 0 6px;
+  color: #d6d3d1;
+}
+
+.offline-box__hint {
+  margin: 0 0 16px;
+  font-size: 12px;
+  color: #a8a29e;
+  line-height: 1.6;
+}
 
 .detail-header {
   background: #fff;

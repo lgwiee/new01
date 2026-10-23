@@ -297,7 +297,19 @@
     </select>
 
     <!-- T96 任务2-a：按来源的岗位数 / 有 JD 数 / 有技能数。
-         用 COUNT(DISTINCT j.id) 是因为 LEFT JOIN job_skill 会把一条岗位连成多行。 -->
+         用 COUNT(DISTINCT j.id) 是因为 LEFT JOIN job_skill 会把一条岗位连成多行。
+
+         T100 口径说明（重要，别在这里加 raw_text 解析）：
+           withJd 仍然只认 job.description，**不在 SQL 里解析 raw_text.jd**。
+           原因有两个：
+             1) raw_text 形态不统一 —— BOSS 是 JSON 数组、猎聘是 {"jd":...} 对象，
+                而 mergeRawText 还会在末尾追加一段纯文本，那种值 JSON_VALID 直接不成立；
+             2) 在 SQL 里做 JSON 解析既不可靠，也无法给"回滚到解析前"一个清晰的定义。
+           做法是让 description 重新成为唯一真相：
+             · 写入侧 —— JobIngestServiceImpl#resolveDescription 在 description 过短时回退取 raw_text.jd；
+             · 存量   —— afterEnd/sql/t100_liepin_jd_backfill.sql 一次性回填（带回滚）。
+           所以这张卡显示的是"落库后的真实描述质量"，不是"raw_text 里还能捞出多少"。
+    -->
     <select id="selectDataQualityBySource" resultType="java.util.Map">
         SELECT j.source AS source,
                COUNT(DISTINCT j.id) AS jobs,

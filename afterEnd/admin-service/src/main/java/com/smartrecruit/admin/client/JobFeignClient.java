@@ -62,4 +62,17 @@ public interface JobFeignClient {
     Result<Map<String, Object>> ingest(@RequestHeader(value = JwtUtils.HEADER_NAME, required = false)
                                        String authorization,
                                        @RequestBody Map<String, Object> body);
+
+    /**
+     * T102：触发一次"太久没出现的岗位自动下架"。
+     *
+     * <p>打到 job-service 的 {@code /internal/job/offline-stale}（<b>不是</b> /api/**）——
+     * 那个端点是服务间内部接口，走的是"内网可信"假设，因此<b>不需要管理员 token</b>。
+     * 这正是把它做成 /internal 的原因：定时任务跑在后台线程里，拿不到任何人的 token，
+     * 而把某个管理员 7 天有效期的 token 写进定时任务配置，是另一种形式的债。
+     *
+     * @param days 天数阈值（默认 7，与 offline_reason=not_in_list_7d 同义）
+     */
+    @PostMapping("/internal/job/offline-stale")
+    Result<Map<String, Object>> offlineStale(@RequestParam("days") int days);
 }

@@ -70,13 +70,45 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
      */
     private static final Set<String> ALLOWED_PLATFORMS = Set.of("zhipin", "zhilian", "liepin");
 
+    /**
+     * 各平台<b>单页</b>能返回多少条（T101 的核心常量表）。
+     *
+     * <p>为什么必须写成一张表而不是散落在 if 里：这张表同时被三个地方读 ——
+     * ① 把"目标条数"换算成页数；② 每页请求的 count 上限；③ 旧前端只传 pages 时反推目标条数。
+     * 三个地方如果各写一套，改一个平台就会只改对一半。
+     *
+     * <p>数值来源（不是拍脑袋，是读采集端源码 + 历史数据核对出来的）：
+     * <ul>
+     *   <li>BOSS：{@code BossClient} 列表页固定 15 条/页（{@code crawl_task} 历史 fetched=15×pages 可佐证）；</li>
+     *   <li>智联：{@code zhilian_client.py:297} {@code page_size = filters.get("page_size") or 20}；</li>
+     *   <li>猎聘：{@code liepin_client.py:137} {@code page_size = filters.get("page_size") or 40}。</li>
+     * </ul>
+     *
+     * <p>前端 {@code SpiderControl.vue} 里有一份同样的对应关系用于显示换算提示，
+     * <b>改这里要同步改那边</b>（前端拿不到后端的常量，除非为此单开一个接口，不划算）。
+     */
+    private static final Map<String, Integer> PLATFORM_PAGE_SIZE = Map.of(
+            "zhipin", 15,
+            "zhilian", 20,
+            "liepin", 40);
+
+    /** 平台不在表里时的单页条数兜底（理论上只可能发生在新增平台但忘了登记）。 */
+    private static final int DEFAULT_PAGE_SIZE = 15;
+
+    /** 新默认：用户什么都不说时要 30 条。 */
+    private static final int DEFAULT_TARGET_COUNT = 30;
+
+    /** 目标条数上限，与前端 {@code el-input-number :max="100"} 对齐。 */
+    private static final int MAX_TARGET_COUNT = 100;
+
+    /** 页数上限。5 页是风控红线（约 75/100/200 条），不要因为"想多抓"就放开。 */
+    private static final int MAX_PAGES = 5;
+
     @Override
     public CrawlTask start(CrawlStartRequest request, String authorization) {
         if (request.getQuery() == null || request.getQuery().isBlank()) {
             throw new IllegalArgumentException("搜索关键词不能为空");
         }
-        int pages = request.getPages() == null ? 1 : Math.max(1, Math.min(request.getPages(), 5));
-
         String rawPlatform = request.getPlatform();
         String platform = (rawPlatform == null || rawPlatform.isBlank()) ? "zhipin" : rawPlatform;
         if (!ALLOWED_PLATFORMS.contains(platform)) {
@@ -84,11 +116,29 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
                     "不支持的采集平台：" + platform + "，仅支持 zhipin（BOSS 直聘）/ zhilian（智联招聘）/ liepin（猎聘）");
         }
 
+        // T101：先定"要多少条"，再由该平台的单页条数换算成页数。
+        // 顺序不能反 —— 页数依赖平台，平台还没校验之前算出来的页数一定是错的。
+        int pageSize = pageSizeOf(platform);
+        int targetCount;
+        int pages;
+        if (request.getCount() != null) {
+            targetCount = clamp(request.getCount(), 1, MAX_TARGET_COUNT);
+            pages = pagesFor(targetCount, pageSize);
+        } else if (request.getPages() != null) {
+            // 旧前端兼容：它只说"5 页"，我们就按该平台单页条数折算成目标条数。
+            pages = clamp(request.getPages(), 1, MAX_PAGES);
+            targetCount = pages * pageSize;
+        } else {
+            targetCount = DEFAULT_TARGET_COUNT;
+            pages = pagesFor(targetCount, pageSize);
+        }
+
         CrawlTask task = new CrawlTask();
         task.setQuery(request.getQuery().trim());
         task.setCity(request.getCity());
         task.setPlatform(platform);
         task.setPages(pages);
+        task.setTargetCount(targetCount);
         task.setStatus(CrawlTask.STATUS_RUNNING);
         task.setFetched(0);
         task.setInserted(0);
@@ -104,10 +154,10 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
         // 这里刻意不挂 @Transactional：insert 提交后再交给线程，
         // 否则后台线程可能比事务先跑，按 id 查不到刚建的任务。
         Long taskId = task.getId();
-        executor.submit(() -> runTask(taskId, platform, delayMin, delayMax, authorization));
+        executor.submit(() -> runTask(taskId, platform, pageSize, targetCount, delayMin, delayMax, authorization));
 
-        log.info("采集任务已创建：taskId={}, query={}, city={}, pages={}, 调用方身份已透传={}",
-                taskId, task.getQuery(), task.getCity(), pages,
+        log.info("采集任务已创建：taskId={}, query={}, city={}, platform={}, 目标={}条, 计划={}页（每页{}条）, 调用方身份已透传={}",
+                taskId, task.getQuery(), task.getCity(), platform, targetCount, pages, pageSize,
                 authorization != null && !authorization.isBlank());
         return task;
     }
@@ -134,12 +184,17 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
 
     // ==================== 后台执行 ====================
 
-    private void runTask(Long taskId, String platform, double delayMin, double delayMax, String authorization) {
+    private void runTask(Long taskId, String platform, int pageSize, int targetCount,
+                         double delayMin, double delayMax, String authorization) {
         CrawlTask task = crawlTaskMapper.selectById(taskId);
         if (task == null) {
             log.warn("采集任务不存在，跳过执行：taskId={}", taskId);
             return;
         }
+
+        // 页数在 start() 里算过一次并落库；这里按同一套规则重算，
+        // 是为了让执行线程不必信任"刚插进去的那一行"（中途被改过也不影响本次执行）。
+        int pages = pagesFor(targetCount, pageSize);
 
         int fetched = 0;
         int inserted = 0;
@@ -147,21 +202,31 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
         int failed = 0;
 
         try {
-            for (int page = 1; page <= task.getPages(); page++) {
+            for (int page = 1; page <= pages; page++) {
                 // 循环一开始就检查：任务可能刚建好就被停掉，
                 // 不判的话会白白抓完第一页才停。
                 if (cancelled.contains(taskId)) {
                     finish(taskId, CrawlTask.STATUS_STOPPED,
-                            fetched, inserted, duplicated, failed, "任务被手动停止");
+                            targetCount, fetched, inserted, duplicated, failed, "任务被手动停止");
                     return;
                 }
 
-                List<Map<String, Object>> items =
-                        collectorClient.searchOnePage(task.getQuery(), task.getCity(), page, platform);
+                // T101：这一页最多还要多少条。
+                // 传大了没意义（采集端只会返回平台这一页有的数量），
+                // 传小了才是真损失 —— 改造前固定传 15，在猎聘（单页 40）上每页白扔 25 条。
+                int remaining = targetCount - fetched;
+                if (remaining <= 0) {
+                    break;
+                }
+                int requestCount = Math.min(remaining, pageSize);
+
+                List<Map<String, Object>> items = collectorClient.searchOnePage(
+                        task.getQuery(), task.getCity(), page, platform, requestCount);
 
                 if (items.isEmpty()) {
-                    // 该页没数据通常意味着已经翻到末尾，属于正常结束
-                    log.info("采集任务第 {} 页无数据，提前结束：taskId={}", page, taskId);
+                    // 该页没数据通常意味着已经翻到末尾（或该城市该关键词库存不足），属于正常结束
+                    log.info("采集任务第 {} 页无数据，提前结束：taskId={}（目标 {} 条，已抓 {} 条）",
+                            page, taskId, targetCount, fetched);
                     break;
                 }
                 fetched += items.size();
@@ -174,22 +239,29 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
                 // 每页都回写进度，前端轮询就能看到实时结果，不用等任务结束
                 updateProgress(taskId, fetched, inserted, duplicated, failed);
 
-                if (page < task.getPages() && cancelled.contains(taskId)) {
+                // 抓满即停：后面的页再抓也是多余的，还多承担一次风控风险
+                if (fetched >= targetCount) {
+                    log.info("已达到目标条数，提前结束：taskId={}, 目标={}, 已抓={}",
+                            taskId, targetCount, fetched);
+                    break;
+                }
+
+                if (page < pages && cancelled.contains(taskId)) {
                     finish(taskId, CrawlTask.STATUS_STOPPED,
-                            fetched, inserted, duplicated, failed, "任务被手动停止");
+                            targetCount, fetched, inserted, duplicated, failed, "任务被手动停止");
                     return;
                 }
 
-                if (page < task.getPages()) {
+                if (page < pages) {
                     sleepRandom(delayMin, delayMax);
                 }
             }
 
-            finish(taskId, CrawlTask.STATUS_SUCCESS, fetched, inserted, duplicated, failed, null);
+            finish(taskId, CrawlTask.STATUS_SUCCESS, targetCount, fetched, inserted, duplicated, failed, null);
 
         } catch (Exception e) {
             log.error("采集任务执行失败：taskId=" + taskId, e);
-            finish(taskId, CrawlTask.STATUS_FAILED, fetched, inserted, duplicated, failed,
+            finish(taskId, CrawlTask.STATUS_FAILED, targetCount, fetched, inserted, duplicated, failed,
                     truncate(messageOf(e), 500));
         } finally {
             cancelled.remove(taskId);
@@ -243,7 +315,7 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
      * NOT_NULL，null 字段不会进 SET 子句——成功时想把上次的失败原因清成 NULL
      * 就清不掉，任务会一直挂着一句过期报错。
      */
-    private void finish(Long taskId, int status, int fetched, int inserted,
+    private void finish(Long taskId, int status, int targetCount, int fetched, int inserted,
                         int duplicated, int failed, String errorMessage) {
         crawlTaskMapper.update(null, new LambdaUpdateWrapper<CrawlTask>()
                 .eq(CrawlTask::getId, taskId)
@@ -255,12 +327,39 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
                 .set(CrawlTask::getErrorMessage, errorMessage)
                 .set(CrawlTask::getFinishedAt, LocalDateTime.now()));
 
-        log.info("采集任务结束：taskId={}, status={}, 拉取={}, 新增={}, 重复={}, 失败={}",
-                taskId, status, fetched, inserted, duplicated, failed);
+        // T101：日志同时给出"目标"与"实际"，这两个数不等是常态（库存不足/风控/末页），
+        // 只打实际拉取数会让人以为"设 100 只给了 40"是 bug。
+        log.info("采集任务结束：taskId={}, status={}, 目标={}条, 实际拉取={}条, 新增={}, 重复={}, 失败={}",
+                taskId, status, targetCount, fetched, inserted, duplicated, failed);
     }
 
-    private void sleepRandom(double min, double max) {
-        double lo = Math.max(0.5, Math.min(min, max));
+    // ==================== T101：条数 ↔ 页数 的换算 ====================
+
+    /** 该平台单页条数；平台没登记时回落到 15（不抛异常：采集照样能跑，只是换算保守）。 */
+    private static int pageSizeOf(String platform) {
+        return PLATFORM_PAGE_SIZE.getOrDefault(platform, DEFAULT_PAGE_SIZE);
+    }
+
+    /**
+     * 目标条数 → 页数：{@code ceil(target / pageSize)}，上限 {@link #MAX_PAGES}。
+     *
+     * <p>用整数运算 {@code (a + b - 1) / b} 而不是 {@code Math.ceil(a / (double) b)}：
+     * 后者要处理浮点，前者对这个取值范围（≤100）永远精确。
+     *
+     * <p>例子：猎聘（40/页）要 100 条 → (100+39)/40 = 3 页；
+     * 智联（20/页）要 30 条 → (30+19)/20 = 2 页；BOSS（15/页）要 30 条 → 2 页。
+     */
+    private static int pagesFor(int targetCount, int pageSize) {
+        int safePageSize = Math.max(1, pageSize);
+        int need = (targetCount + safePageSize - 1) / safePageSize;
+        return Math.max(1, Math.min(need, MAX_PAGES));
+    }
+
+    private static int clamp(int value, int min, int max) {
+        return Math.max(min, Math.min(value, max));
+    }
+
+    private void sleepRandom(double min, double max) {        double lo = Math.max(0.5, Math.min(min, max));
         double hi = Math.max(lo, Math.max(min, max));
         long millis = (long) ((lo + Math.random() * (hi - lo)) * 1000);
 

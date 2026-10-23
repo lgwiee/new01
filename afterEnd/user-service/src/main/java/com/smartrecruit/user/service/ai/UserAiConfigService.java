@@ -144,22 +144,44 @@ public class UserAiConfigService {
             resp.setApiKeyMasked(defaultView.getApiKeyMasked());
         }
 
-        // ④ 当前真正会用的通道（可能因为默认通道没 Key 而落到平台免费额度，甚至没有通道）
+        // ④ 当前通道
         AiCredential credential = resolveCredential(userId);
         resp.setCanUseAI(credential.usable());
         resp.setReason(credential.usable() ? null : credential.reason());
-        resp.setActiveProvider(credential.provider());
+        // T100：activeProvider **永远给一个确定的 provider 名**（默认通道 → 兜底 deepseek 预设）。
+        // 改前这里取 credential.provider()，而默认通道没配 Key 时凭证解析结果是 NONE、
+        // provider 为 null，前端就拿到空串 —— 界面上只能显示"当前通道：（空）"。
+        // "空串到底是没配 Key 还是没设默认"，这是接口该回答的问题，不该丢给前端猜。
+        resp.setActiveProvider(activeProviderName(defaultView));
+        resp.setActiveProviderReady(defaultView != null && defaultView.isHasKey());
         resp.setActiveChannel(credential.channel().getCode());
         return resp;
     }
 
     /**
-     * 保存配置。
+     * {@code activeProvider} 的统一取值（T100）：默认通道优先，否则 deepseek 预设。
      *
-     * <p>apiKey 的三种语义见 {@link AiConfigUpdateRequest}：空串=保持不变，null/{@code __CLEAR__}=清除，
-     * 其它=覆盖。用 {@code LambdaUpdateWrapper} 显式 set 每一列，
-     * 是因为 MyBatis-Plus 的 {@code updateById} 默认忽略 null 字段——
-     * 用它"清除 Key"会变成静默无操作（这是很容易踩的一个坑）。
+     * <p>抽出来是因为 {@link #getConfig} 与 {@link #getQuota} 必须说同一句话 ——
+     * 两个接口给不同的 activeProvider，前端两处显示就会打架。
+     */
+    private static String activeProviderName(AiProviderView defaultView) {
+        if (defaultView != null && hasText(defaultView.getProvider())) {
+            return defaultView.getProvider();
+        }
+        return AiProviderPreset.DEEPSEEK.getCode();
+    }
+
+    /**
+     * 保存配置（旧接口，等价于"保存默认通道"）。
+     *
+     * <p>apiKey 的三态见 {@link AiConfigUpdateRequest}（T100 修正）：
+     * <b>缺字段/null/空串 = 保持不变</b>，只有 {@code __CLEAR__} 才清除，其它 = 覆盖。
+     *
+     * <p>改前 null 也是清除，而 JSON 缺字段就是 null —— 只发 {@code {"model":"..."}}
+     * 会把用户默认通道的 Key 一起清掉（实测事故）。T100 起破坏性操作必须显式表达。
+     *
+     * <p>用 {@code LambdaUpdateWrapper} 显式 set 每一列，是因为 MyBatis-Plus 的
+     * {@code updateById} 默认忽略 null 字段——用它"清除 Key"会变成静默无操作。
      */
     public AiConfigResponse saveConfig(Long userId, AiConfigUpdateRequest req) {
         if (req == null) {
@@ -175,7 +197,7 @@ public class UserAiConfigService {
                         AiProviderPreset.DEEPSEEK.getCode());
 
         // baseUrl/model 留空 = 沿用已保存值/预设（与旧实现"没传就不改"一致）；
-        // apiKey 三态由 providerService 统一处理（null/__CLEAR__=清除，空串=不改）。
+        // apiKey 三态由 providerService 统一处理（null/空串=不改，只有 __CLEAR__=清除）。
         userAiProviderService.save(userId, targetProvider, req.getBaseUrl(), req.getModel(),
                 req.getApiKey(), true);
 
@@ -371,7 +393,10 @@ public class UserAiConfigService {
         AiCredential credential = resolveCredential(userId);
         resp.setCanUseAI(credential.usable());
         resp.setChannel(credential.channel().getCode());
-        resp.setActiveProvider(credential.provider());
+        // T100：与 getConfig 同一口径 —— 即使默认通道没 Key 也给出 provider 名，
+        // 并用 activeProviderReady 单独表达"这一家配好了没有"。
+        resp.setActiveProvider(activeProviderName(defaultProvider));
+        resp.setActiveProviderReady(hasOwnKey);
         if (credential.usable()) {
             resp.setReason(credential.channel() == AiChannel.OWN_KEY
                     ? "正在使用你自己的 API Key"

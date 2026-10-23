@@ -24,10 +24,16 @@ public class AiQuotaResponse {
     private String channel;
 
     /**
-     * 当前实际会使用的 provider（T98）：{@code deepseek} / {@code zhipu} / {@code openai}。
-     * 走平台免费额度时固定为 {@code deepseek}（内置 Key 只有那一家）；没有可用通道时为 null。
+     * 当前<b>默认通道</b>的 provider（T98；T100 起保证非空）：
+     * {@code deepseek} / {@code zhipu} / {@code openai}；没有任何默认通道时取 {@code deepseek} 预设。
+     *
+     * <p>它与 {@link #channel} 是两个维度：provider 说"默认是哪一家"，
+     * channel 说"这一次走的是自己的 Key、平台免费额度，还是根本没有可用通道"。
      */
     private String activeProvider;
+
+    /** 默认通道是否已配好 Key（T100，与 {@code AiConfigResponse#activeProviderReady} 同义）。 */
+    private boolean activeProviderReady;
 
     private boolean hasOwnKey;
 

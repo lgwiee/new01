@@ -53,8 +53,49 @@ public interface JobService {
     /** 删除岗位，同时清掉 job_skill 关联，避免留下孤儿数据。 */
     void deleteJob(Long jobId);
 
-    /** 岗位上下线：1=上线, 0=下线。 */
-    void updateStatus(Long jobId, Integer status);
+    /**
+     * 岗位上下线：1=上线, 0=下线（T102 起带原因）。
+     *
+     * <p>下架时写 {@code offline_at=NOW() + offline_reason}（不传原因记 {@code manual}）；
+     * 上线时把这两个字段清空并把 {@code miss_count} 归零 ——
+     * 归零是为了"恢复后若再次 404，从 1 重新数"，否则恢复出来的岗位
+     * 会在下一次上报里立刻又被判下架。
+     */
+    void updateStatus(Long jobId, Integer status, String reason);
+
+    /**
+     * 采集器上报"这一条打不开了"（T102 / 任务2-2）。
+     *
+     * <p>动作：{@code miss_count + 1}；当 {@code miss_count >= 3} 且当前在招时，
+     * 置 {@code status=0, offline_at=NOW(), offline_reason=detail_404 或上报值}。
+     *
+     * <p><b>为什么不一次 404 就下架</b>：平台抽风、网络超时、登录态抖动都会造成单次 404。
+     * 连中三次才判定，是"宁可晚一点下架，也别误杀在招岗位"。
+     *
+     * @return 上报后的状态快照（missCount / 是否已下架），给采集器一份即时回执
+     */
+    Map<String, Object> reportMiss(Long jobId, String reason);
+
+    /**
+     * 采集器上报"这一条还在"（T102 / 任务2-1）。
+     *
+     * <p>动作：{@code last_seen_at=NOW(), miss_count=0}。<b>不改 status</b> ——
+     * 已下架的岗位不会因为"又能打开了"自动复活，那是人来决定的（任务2-4）。
+     *
+     * @return {@code {jobId, lastSeenAt, missCount, status}}
+     */
+    Map<String, Object> reportSeen(Long jobId);
+
+    /**
+     * 每日扫描：把超过 {@code days} 天没在任何列表里出现的在招岗位标记为下架（T102 / 任务2-3）。
+     *
+     * <p>只改 {@code status=1} 的行，原因固定 {@code not_in_list_7d}。
+     * 可重复执行：已经下架的不会再命中。
+     *
+     * @param days 天数阈值（默认 7）
+     * @return {@code {candidates, offline, days}}；candidates 是这一轮命中的候选数
+     */
+    Map<String, Object> offlineStaleJobs(int days);
 
     /** 岗位类型分布（饼图数据）。 */
     List<Map<String, Object>> typeDistribution();

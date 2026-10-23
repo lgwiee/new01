@@ -71,6 +71,41 @@ public class Job {
     @TableField("status")
     private Integer status;
 
+    // ==================== T102：下架闭环 ====================
+
+    /**
+     * 最近一次被<b>成功看到</b>的时间（不是采集时间）。
+     *
+     * <p>两个写入点：① 采集入库时"它出现在列表里"；② 采集器上报"详情页还在"。
+     * 它是每日扫描判"7 天没出现"的唯一依据 —— 用 {@code created_at} 会永远不满足条件，
+     * 用 {@code updated_at} 则会被任何一次无关的写库刷新（S6 事故就是栽在这上面）。
+     */
+    @TableField("last_seen_at")
+    private LocalDateTime lastSeenAt;
+
+    /**
+     * 连续未命中次数：详情 404 / 页面提示"已下线" 时 +1，成功看到时清零。
+     *
+     * <p>做成计数而不是"见到 404 就下架"，是因为单次 404 很可能是平台抽风或网络抖动；
+     * 连中三次才判定，是"宁可晚一点下架，也别误杀在招岗位"。
+     */
+    @TableField("miss_count")
+    private Integer missCount;
+
+    /** 下架时间；NULL = 在招（或"用户投稿待审"这种从未上线过的状态）。 */
+    @TableField("offline_at")
+    private LocalDateTime offlineAt;
+
+    /**
+     * 下架原因。取值只有 {@code detail_404} / {@code not_in_list_7d} / {@code manual}。
+     *
+     * <p><b>不允许静默置 0</b>：任何由系统下架的行都必须写原因，否则运营看到一条
+     * "已下架但不知道为什么"的岗位，只能去翻日志。历史例外是 T78 的用户投稿待审
+     * （status=0 但从没上过线），它们的 reason 为 NULL，前端用 source 区分。
+     */
+    @TableField("offline_reason")
+    private String offlineReason;
+
     @TableField("published_at")
     private LocalDateTime publishedAt;
 

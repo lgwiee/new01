@@ -2,6 +2,7 @@ package com.smartrecruit.job.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.smartrecruit.common.enums.NotificationType;
@@ -383,7 +384,16 @@ public class JobServiceImpl implements JobService {
         // status 为 null 也一并挡掉：job.status 是 NOT NULL DEFAULT 1，
         // 出现 null 只可能来自"DDL 变更 / 手工插入"这类异常数据，
         // 那种数据同样不该走公开读路径。
-        if (!adminPreview && !Integer.valueOf(1).equals(job.getStatus())) {
+        //
+        // T102 补一个例外：**已下架**（offline_reason 非空）的岗位对所有人可见，
+        // 但带着 status=0 返回，让前端显示「该岗位已下架（原因 · 时间）」。
+        // 理由：这类岗位本来就公开过（用户可能从收藏、历史记录、外部链接点进来），
+        // 告诉他"下架了"比"岗位不存在"有用得多，也不会泄露任何未公开信息。
+        // 而"用户投稿待审"（status=0 但 reason 为空）仍然返回"岗位不存在"，
+        // T78 的防枚举口径一个字没变。
+        boolean offlineVisible = !Integer.valueOf(1).equals(job.getStatus())
+                && job.getOfflineReason() != null && !job.getOfflineReason().isBlank();
+        if (!adminPreview && !offlineVisible && !Integer.valueOf(1).equals(job.getStatus())) {
             log.warn("拒绝非管理员读取未上线岗位：jobId={}, status={}", jobId, job.getStatus());
             throw new RuntimeException(ResultCode.JOB_NOT_FOUND.getMessage());
         }
@@ -410,6 +420,12 @@ public class JobServiceImpl implements JobService {
         response.setDescription(job.getDescription());
         response.setPublishedAt(job.getPublishedAt());
         response.setSkills(skills);
+
+        // T102：把下架状态一起带出去 —— 前端靠它决定显示"已下架（原因·时间）"
+        // 还是正常岗位详情。在招时 status=1、两个 offline 字段为 null。
+        response.setStatus(job.getStatus());
+        response.setOfflineReason(job.getOfflineReason());
+        response.setOfflineAt(job.getOfflineAt());
 
         // T19：招聘方身份 + 岗位可信度。
         // 用与列表页相同的 buildContext()，保证"列表页看到的等级"与"点进去看到的"一致。
@@ -704,7 +720,7 @@ public class JobServiceImpl implements JobService {
     }
 
     @Override
-    public void updateStatus(Long jobId, Integer status) {
+    public void updateStatus(Long jobId, Integer status, String reason) {
         if (status == null || (status != 0 && status != 1)) {
             throw new IllegalArgumentException("职位状态只能是 0（下线）或 1（上线）");
         }
@@ -713,11 +729,28 @@ public class JobServiceImpl implements JobService {
             throw new RuntimeException(ResultCode.JOB_NOT_FOUND.getMessage());
         }
 
-        Job update = new Job();
-        update.setId(jobId);
-        update.setStatus(status);
-        update.setUpdatedAt(LocalDateTime.now());
-        jobMapper.updateById(update);
+        LocalDateTime now = LocalDateTime.now();
+        LambdaUpdateWrapper<Job> update = new LambdaUpdateWrapper<>();
+        update.eq(Job::getId, jobId)
+                .set(Job::getStatus, status)
+                .set(Job::getUpdatedAt, now);
+
+        if (status == 0) {
+            // T102：下架必须同时留下"何时、为什么"。
+            // 只写 status=0 会造出"已下架但不知道为什么"的行 —— 那种行运营没法判断
+            // 要不要恢复，只能去翻日志，等于把闭环断在最后一步。
+            update.set(Job::getOfflineAt, now)
+                    .set(Job::getOfflineReason, normalizeOfflineReason(reason));
+        } else {
+            // 恢复：清空下架痕迹，并把 miss_count 归零。
+            // 归零是关键 —— 否则一条因为"连 3 次 404"下架的岗位，恢复后再遇到
+            // 一次 404 就立刻凑满阈值又被下架，用户看到的就是"点了恢复没反应"。
+            update.set(Job::getOfflineAt, null)
+                    .set(Job::getOfflineReason, null)
+                    .set(Job::getMissCount, 0)
+                    .set(Job::getLastSeenAt, now);
+        }
+        jobMapper.update(null, update);
 
         // T92：上下线改变了"在招岗位池"，推荐结果必须跟着变。
         // 删筛选项/统计缓存 + bump 池版本号（match-service 的推荐缓存靠它失效）。
@@ -728,6 +761,128 @@ public class JobServiceImpl implements JobService {
         // T78 ④-5：状态改完之后才通知投稿人（顺序不能反 —— 先通知"已通过"、
         // 结果状态没改成功，就是一条撒谎的通知）。
         notifySubmitter(job, status);
+
+        log.info("岗位状态变更：jobId={}, {}→{}, reason={}", jobId, job.getStatus(), status,
+                status == 0 ? normalizeOfflineReason(reason) : "恢复上线");
+    }
+
+    // ==================== T102：下架闭环 ====================
+
+    /** 下架原因：管理员手动。 */
+    public static final String OFFLINE_REASON_MANUAL = "manual";
+    /** 下架原因：详情页连续打不开（采集器上报）。 */
+    public static final String OFFLINE_REASON_DETAIL_404 = "detail_404";
+    /** 下架原因：超过 N 天没在任何列表里出现（每日扫描）。 */
+    public static final String OFFLINE_REASON_NOT_IN_LIST_7D = "not_in_list_7d";
+
+    /** 连续几次未命中才判定下架。做成常量是为了让文档、日志、采集器口径只有一处。 */
+    public static final int MISS_THRESHOLD = 3;
+
+    /** 每日扫描单批上限：一次锁太多行会拖慢列表查询。 */
+    private static final int STALE_BATCH_LIMIT = 500;
+
+    @Override
+    public Map<String, Object> reportMiss(Long jobId, String reason) {
+        Job job = jobMapper.selectById(jobId);
+        if (job == null) {
+            throw new RuntimeException(ResultCode.JOB_NOT_FOUND.getMessage());
+        }
+
+        // 用 SQL 自增而不是"读-改-写"：采集器重试时会并发上报同一条，
+        // 读改写会互相覆盖，少记一次就意味着晚一次下架。
+        LambdaUpdateWrapper<Job> inc = new LambdaUpdateWrapper<>();
+        inc.eq(Job::getId, jobId).setSql("miss_count = miss_count + 1");
+        jobMapper.update(null, inc);
+
+        Job latest = jobMapper.selectById(jobId);
+        int miss = latest.getMissCount() == null ? 0 : latest.getMissCount();
+        boolean offlineNow = false;
+
+        if (miss >= MISS_THRESHOLD && Integer.valueOf(1).equals(latest.getStatus())) {
+            String finalReason = hasText(reason)
+                    ? truncate(reason.trim(), 200) : OFFLINE_REASON_DETAIL_404;
+            jobMapper.offlineBatch(List.of(jobId), LocalDateTime.now(), finalReason);
+            offlineNow = true;
+            jobCache.evictOnJobChange();
+            jobCache.bumpPoolVersion();
+            log.warn("岗位连续 {} 次未命中，已自动下架：jobId={}, reason={}", miss, jobId, finalReason);
+        } else {
+            log.info("岗位未命中上报：jobId={}, missCount={}/{}", jobId, miss, MISS_THRESHOLD);
+        }
+
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("jobId", jobId);
+        data.put("missCount", miss);
+        data.put("offline", offlineNow);
+        data.put("status", offlineNow ? 0 : latest.getStatus());
+        return data;
+    }
+
+    @Override
+    public Map<String, Object> reportSeen(Long jobId) {
+        Job job = jobMapper.selectById(jobId);
+        if (job == null) {
+            throw new RuntimeException(ResultCode.JOB_NOT_FOUND.getMessage());
+        }
+
+        LocalDateTime now = LocalDateTime.now();
+        LambdaUpdateWrapper<Job> update = new LambdaUpdateWrapper<>();
+        update.eq(Job::getId, jobId)
+                .set(Job::getLastSeenAt, now)
+                .set(Job::getMissCount, 0);
+        jobMapper.update(null, update);
+
+        // 刻意不改 status：已下架的岗位不会因为"又能打开了"自动复活。
+        // 任务2-4 的取舍 —— 自动恢复会让"今天恢复、明天又下架"来回抖，
+        // 而这种抖动对用户来说比"多等一天"更难受。
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("jobId", jobId);
+        data.put("lastSeenAt", now);
+        data.put("missCount", 0);
+        data.put("status", job.getStatus());
+        return data;
+    }
+
+    @Override
+    public Map<String, Object> offlineStaleJobs(int days) {
+        int thresholdDays = days <= 0 ? 7 : days;
+        List<Long> ids = jobMapper.selectStaleIds(thresholdDays, STALE_BATCH_LIMIT);
+        int offline = 0;
+        if (!ids.isEmpty()) {
+            offline = jobMapper.offlineBatch(ids, LocalDateTime.now(), OFFLINE_REASON_NOT_IN_LIST_7D);
+            jobCache.evictOnJobChange();
+            jobCache.bumpPoolVersion();
+            log.info("每日下架扫描：{} 天未出现，候选 {} 条，实际下架 {} 条",
+                    thresholdDays, ids.size(), offline);
+        } else {
+            log.info("每日下架扫描：{} 天未出现，无候选", thresholdDays);
+        }
+
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("days", thresholdDays);
+        data.put("candidates", ids.size());
+        data.put("offline", offline);
+        return data;
+    }
+
+    /** 下架原因归一：空值→manual，超长按列宽截断（不为长度报 400，那会让人干脆不写）。 */
+    private static String normalizeOfflineReason(String reason) {
+        if (reason == null || reason.isBlank()) {
+            return OFFLINE_REASON_MANUAL;
+        }
+        return truncate(reason.trim(), 200);
+    }
+
+    private static boolean hasText(String s) {
+        return s != null && !s.isBlank();
+    }
+
+    /** 按字符截断（不是字节），中文不会被切坏。 */
+    private static String truncate(String value, int maxLength) {
+        if (value == null) {
+            return null;
+        }
+        return value.length() <= maxLength ? value : value.substring(0, maxLength);
     }
 
     /**
@@ -1153,6 +1308,11 @@ public class JobServiceImpl implements JobService {
         }
         response.setBySource(rows);
         response.setTotal(total);
+
+        // T102：已下架情况。与上面的 bySource 不同口径 —— bySource 只数 status=1，
+        // 这里数的是"已经下架、且说得出原因"的那部分，两者没有重叠。
+        response.setOfflineCount(jobMapper.countOffline());
+        response.setOfflineByReason(jobMapper.countOfflineByReason());
 
         // 等级分布按 L1→L5 固定顺序输出（Map 直接吐出来会是乱序，卡片上跳来跳去很难读）。
         // 库里 level 为 NULL 的行（理论上 T92 已全量回填）单独归到 UNKNOWN ——

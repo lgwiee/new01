@@ -58,6 +58,20 @@ public class DataQualityResponse {
     /** 口径说明，随数据一起返回（文档没人看，接口返回天天见）。 */
     private String note;
 
+    // ==================== T102：下架情况 ====================
+
+    /**
+     * 已下架岗位数。
+     *
+     * <p>口径：{@code status=0 AND offline_reason IS NOT NULL} ——
+     * <b>不含</b> T78 用户投稿待审（status=0 但从未上线、没有下架原因）。
+     * 那批是"还没进门"，不是"已经出门"，混在一起会让管理员以为平台大量岗位失效。
+     */
+    private long offlineCount;
+
+    /** 已下架按原因分组，如 {@code [{reason:"detail_404",cnt:4}, …]}。 */
+    private List<Map<String, Object>> offlineByReason;
+
     /** 一行 = 一个采集来源。 */
     @Data
     public static class SourceQualityRow {

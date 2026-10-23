@@ -7,7 +7,9 @@ import com.smartrecruit.job.entity.Job;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
+import org.apache.ibatis.annotations.Update;
 
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
 
@@ -265,4 +267,82 @@ public interface JobMapper extends BaseMapper<Job> {
      * @return 每项形如 {date: "2026-09-11", count: 15}
      */
     List<Map<String, Object>> countByDate(@Param("days") int days);
+
+    // ==================== T102：下架闭环 ====================
+
+    /**
+     * 批量刷新「最近一次被看到」：采集入库时，本批出现过的岗位都算"看到了"。
+     *
+     * <p><b>为什么按 source_url 而不是 id</b>：采集入库的入口拿到的就是 URL，
+     * 重复判断也是用 URL 的 MD5，没有 id。用 source_url 顺手且与去重口径一致。
+     *
+     * <p>只更新 {@code last_seen_at} 与 {@code miss_count}，<b>不动 status</b>：
+     * "列表里又出现了"不等于"应该自动恢复上线"（T102 / 任务2-4：不自动恢复，
+     * 避免"今天恢复明天又下架"的抖动）。要不要恢复由人决定。
+     *
+     * @param urls   本批出现过的岗位 URL
+     * @param seenAt 看到的时间（由调用方传同一个值，保证同一批的 last_seen_at 完全一致）
+     * @return 受影响行数
+     */
+    @Update({
+            "<script>",
+            "UPDATE job SET last_seen_at = #{seenAt}, miss_count = 0",
+            " WHERE status = 1 AND source_url IN",
+            "<foreach collection='urls' item='url' open='(' separator=',' close=')'>#{url}</foreach>",
+            "</script>"
+    })
+    int touchSeenBySourceUrls(@Param("urls") List<String> urls, @Param("seenAt") LocalDateTime seenAt);
+
+    /**
+     * 每日扫描的候选集：在招、但超过 {@code days} 天没被看到过。
+     *
+     * <p>走 {@code idx_status_seen(status, last_seen_at)}。
+     * {@code last_seen_at IS NULL} 也算候选 —— 迁移时已用 created_at 兜底过一轮，
+     * 之后新增的行都会带值，真出现 NULL 只可能是手工插入，按"从未确认过"处理是合理的。
+     *
+     * @param limit 单批上限，避免一次锁太多行
+     */
+    @Select("SELECT id FROM job "
+            + " WHERE status = 1 "
+            + "   AND (last_seen_at IS NULL OR last_seen_at < DATE_SUB(NOW(), INTERVAL #{days} DAY)) "
+            + " ORDER BY id LIMIT #{limit}")
+    List<Long> selectStaleIds(@Param("days") int days, @Param("limit") int limit);
+
+    /**
+     * 批量下架（只对仍在招的行生效，重复调用安全）。
+     *
+     * <p>用显式 SET 而不是 updateById：{@code offline_at} 这类"可能要保持 NULL"的列，
+     * 在别的场景下需要能被置空，而 updateById 会忽略 null。
+     */
+    @Update({
+            "<script>",
+            "UPDATE job SET status = 0, offline_at = #{offlineAt}, offline_reason = #{reason},",
+            "       updated_at = #{offlineAt}",
+            " WHERE status = 1 AND id IN",
+            "<foreach collection='ids' item='id' open='(' separator=',' close=')'>#{id}</foreach>",
+            "</script>"
+    })
+    int offlineBatch(@Param("ids") List<Long> ids,
+                     @Param("offlineAt") LocalDateTime offlineAt,
+                     @Param("reason") String reason);
+
+    /**
+     * 已下架岗位数（数据质量卡片）。
+     *
+     * <p>口径：{@code status=0 AND offline_reason IS NOT NULL} —— 只数"真的下架过"的，
+     * 不把 T78 用户投稿待审（status=0 且 reason 为空）算进去，否则卡片上的数字
+     * 会被"待审队列"污染，管理员会以为平台上大量岗位失效了。
+     */
+    @Select("SELECT COUNT(*) FROM job WHERE status = 0 AND offline_reason IS NOT NULL")
+    long countOffline();
+
+    /**
+     * 按原因分组的已下架数（用于卡片展开时看构成）。
+     *
+     * @return 每项形如 {reason: "detail_404", cnt: 4}
+     */
+    @Select("SELECT offline_reason AS reason, COUNT(*) AS cnt FROM job "
+            + " WHERE status = 0 AND offline_reason IS NOT NULL "
+            + " GROUP BY offline_reason ORDER BY cnt DESC")
+    List<Map<String, Object>> countOfflineByReason();
 }

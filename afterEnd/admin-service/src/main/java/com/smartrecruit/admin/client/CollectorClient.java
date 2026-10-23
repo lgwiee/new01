@@ -33,7 +33,19 @@ import java.util.Map;
 public class CollectorClient {
 
     private static final String SEARCH_PATH = "/api/jobs/search";
-    private static final int PAGE_SIZE = 15;
+
+    /**
+     * 单页请求的<b>默认</b>条数（T101 之前这里是写死的唯一取值）。
+     *
+     * <p>它现在只是"调用方没说时要多少"的兜底，不再代表平台能力：
+     * 各平台单页实际能返回多少由平台决定 —— BOSS 15 / 智联 20 / 猎聘 40
+     * （见 {@code CrawlTaskServiceImpl#PLATFORM_PAGE_SIZE} 与采集端
+     * {@code liepin_client.py:137}、{@code zhilian_client.py:297}）。
+     *
+     * <p>改造前这里只有这一个值，且被无条件传给采集端，于是猎聘明明一页能出 40 条，
+     * 也被截成 15 条 —— 那是"总量上不去"的直接原因。
+     */
+    private static final int DEFAULT_PAGE_SIZE = 15;
 
     private final RestClient restClient;
     private final String baseUrl;
@@ -52,18 +64,35 @@ public class CollectorClient {
     }
 
     /**
-     * 抓取指定页。
+     * 抓取指定页（条数取 {@link #DEFAULT_PAGE_SIZE}）。
+     *
+     * <p>保留这个重载是为了不让旧的调用点一下子全改；新代码请用带 count 的那个。
+     */
+    public List<Map<String, Object>> searchOnePage(String query, String city, int page, String platform) {
+        return searchOnePage(query, city, page, platform, DEFAULT_PAGE_SIZE);
+    }
+
+    /**
+     * 抓取指定页，并限定这一页最多要多少条（T101）。
+     *
+     * <p><b>count 是"总截断"而不是"页码大小"</b>：采集端拿到平台这一页的原始结果后
+     * 才用 {@code collected[:count]} 截断（见 {@code api_server.py} 的 {@code truncated = collected[:count]}）。
+     * 所以传得比平台单页还小，就是主动丢掉这一页的后半部分 —— 改造前固定传 15，
+     * 在猎聘（单页 40）上等于每页白扔 25 条。
      *
      * @param platform 采集平台：zhipin（BOSS 直聘）/ zhilian（智联招聘）/ liepin（猎聘）。
      *                透传给采集端的 {@code /api/jobs/search?platform=...}，由采集端决定走哪个渠道。
+     * @param count    本页最多要多少条；应取 {@code min(剩余条数, 该平台单页条数)}
      * @return 采集端返回的 data 数组里每一条职位（原始 map，不做结构假设）
      */
-    public List<Map<String, Object>> searchOnePage(String query, String city, int page, String platform) {
+    public List<Map<String, Object>> searchOnePage(String query, String city, int page,
+                                                   String platform, int count) {
+        int effectiveCount = count <= 0 ? DEFAULT_PAGE_SIZE : count;
         UriComponentsBuilder builder = UriComponentsBuilder.fromUriString(baseUrl + SEARCH_PATH)
                 .queryParam("query", query)
                 .queryParam("page", page)
                 .queryParam("pages", 1)
-                .queryParam("count", PAGE_SIZE);
+                .queryParam("count", effectiveCount);
         if (city != null && !city.isBlank()) {
             builder.queryParam("city", city);
         }

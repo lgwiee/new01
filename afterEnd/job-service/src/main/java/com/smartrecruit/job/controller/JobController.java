@@ -188,8 +188,37 @@ public class JobController {
     @PutMapping("/{jobId}/status")
     public Result<Void> updateStatus(@PathVariable Long jobId,
                                      @RequestBody JobStatusRequest request) {
-        jobService.updateStatus(jobId, request.getStatus());
+        jobService.updateStatus(jobId, request.getStatus(), request.getReason());
         return Result.success();
+    }
+
+    // ==================== T102：下架闭环的采集器上报 ====================
+    // 这两个端点是给**采集器**（Python 侧的 JD 回填脚本）调用的：
+    //   打不开 → POST /{id}/miss    （连续 3 次自动下架）
+    //   打得开 → POST /{id}/seen    （刷新 last_seen_at，清 miss_count）
+    //
+    // 鉴权：走 admin-only（SecurityConfig 里挂了规则）。采集器用管理员 token 调；
+    // 没带 token 会被过滤器挡在真 HTTP 403，不会走到这里。
+    //
+    // 为什么不放 /internal/**：/internal 假设"内网可信"，而这两个端点会**改变岗位可见性**，
+    // 值得多一道 token。真正不需要 token 的只有下面那个批量扫描。
+
+    /**
+     * 上报"这一条打不开了"（详情 404 / 页面提示已下线 / 没有 JD 锚点）。
+     *
+     * <p>body 可省略；带 {@code {"reason":"…"}} 时用上报的值作为下架原因（默认 {@code detail_404}）。
+     */
+    @PostMapping("/{jobId}/miss")
+    public Result<Map<String, Object>> reportMiss(@PathVariable Long jobId,
+                                                  @RequestBody(required = false) Map<String, String> body) {
+        String reason = body == null ? null : body.get("reason");
+        return Result.success(jobService.reportMiss(jobId, reason));
+    }
+
+    /** 上报"这一条还在"：刷新 last_seen_at 并把 miss_count 清零（不会自动恢复已下架的）。 */
+    @PostMapping("/{jobId}/seen")
+    public Result<Map<String, Object>> reportSeen(@PathVariable Long jobId) {
+        return Result.success(jobService.reportSeen(jobId));
     }
 
     /** 岗位类型分布，供大盘饼图使用 */

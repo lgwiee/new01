@@ -77,7 +77,8 @@ public class AiConfigController {
     /**
      * 保存指定通道（不存在则新建）。
      *
-     * <p>apiKey 三态与旧接口一致：空串=不改，{@code __CLEAR__}/null=清除，其它=覆盖。
+     * <p>apiKey 三态与旧接口一致（T100）：<b>缺字段/null/空串=不改</b>，
+     * 只有 {@code __CLEAR__}=清除，其它=覆盖。
      * <b>本接口不切换默认通道</b>——切换是 {@link #setDefaultProvider} 的事。
      * 只有"该用户还没有任何通道"时，第一条会自动成为默认（否则谁都不是默认，用户会以为没生效）。
      */

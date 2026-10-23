@@ -25,8 +25,37 @@ public class AiConfigResponse {
     /** T98：三个 provider 通道。**永远 3 条**（没配过的也返回，hasKey=false）。 */
     private List<AiProviderView> providers;
 
-    /** 当前实际会使用的 provider（走免费额度时是 deepseek）；没有可用通道时为 null。 */
+    /**
+     * 当前<b>默认通道</b>的 provider 名（{@code deepseek} / {@code zhipu} / {@code openai}）。
+     *
+     * <p><b>T100 起这条永远是确定的字符串，不会是空串或 null</b>：
+     * <ul>
+     *   <li>有默认通道 → 就是它（哪怕它还没配 Key）；</li>
+     *   <li>还没有任何默认通道（全新用户）→ 取 {@code deepseek} 预设。</li>
+     * </ul>
+     * 改前这里直接取"实际解析出的凭证"的 provider，默认通道没配 Key 时解析结果是
+     * {@code AiChannel.NONE}、provider 为 null，前端就拿到一个空串 —— 界面上只能显示
+     * "当前通道：（空）"。让前端去猜"空串代表没配 Key 还是没设置默认"，是接口该负责的事。
+     *
+     * <p>注意它描述的是"<b>默认</b>是那一家"，不是"这一次真的用了那一家"：
+     * 默认通道没配 Key 时会退回平台免费额度，那种情况看 {@link #activeChannel}
+     * （{@code free_trial}）与 {@link #activeProviderReady}。
+     */
     private String activeProvider;
+
+    /**
+     * {@link #activeProvider} 指向的通道<b>是否已经配好 Key</b>（T100 新增）。
+     *
+     * <p>为什么不复用 {@link #canUseAI}：两者回答的问题不同 ——
+     * <ul>
+     *   <li>{@code canUseAI}：<b>整个 AI 功能</b>现在能不能用（默认通道有 Key，
+     *       或者还能用平台免费额度都算 true）；</li>
+     *   <li>{@code activeProviderReady}：<b>默认那一家的 Key 配好了没有</b>
+     *       （只有 hasKey 才算 true，不看免费额度）。</li>
+     * </ul>
+     * 界面上"当前通道：智谱（未配置 Key）"这句话靠它，靠 canUseAI 说不出来。
+     */
+    private boolean activeProviderReady;
 
     /** 当前通道：{@code own_key} / {@code free_trial} / {@code none}。 */
     private String activeChannel;

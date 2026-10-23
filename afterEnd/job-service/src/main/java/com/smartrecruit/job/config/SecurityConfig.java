@@ -73,6 +73,11 @@ public class SecurityConfig {
                 AdminOnlyAuthFilter.rule("DELETE", "/api/job/*"),
                 // 岗位上下线。前端唯一使用方：JobManage.vue 的 updateJobStatus。
                 AdminOnlyAuthFilter.rule("PUT", "/api/job/*/status"),
+                // T102：采集器的两条上报（详情打不开 / 详情还在）。
+                // 它们直接决定岗位**对公众可见不可见**，与上下线同级，所以同口径收口。
+                // 调用方是 Python 采集器的 JD 回填脚本（用管理员 token）。
+                AdminOnlyAuthFilter.rule("POST", "/api/job/*/miss"),
+                AdminOnlyAuthFilter.rule("POST", "/api/job/*/seen"),
                 // 采集/导入入库：既能向库里灌数据，也能触发一次真实采集。
                 // 调用方共两处，详见本类 javadoc（后台采集线程那份已显式透传 token）。
                 AdminOnlyAuthFilter.rule("POST", "/api/job/ingest"),

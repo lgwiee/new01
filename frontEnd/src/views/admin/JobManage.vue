@@ -306,6 +306,10 @@ const handleStatusChange = async (row) => {
     const res = await updateJobStatus(row.id, newStatus)
     if (res?.code === 200) {
       row.status = newStatus === 1 ? 'open' : 'draft'
+      // T102：本地同步下架痕迹，免得"刚点完看不到原因、要刷新才出现"。
+      // 值只用于这一行的展示，真正的 reason 由后端写成 manual（本页面不要求填原因）。
+      row.offlineReason = newStatus === 1 ? null : 'manual'
+      row.offlineAt = newStatus === 1 ? null : new Date().toISOString()
       if (isSubmit) {
         ElMessage.success(newStatus === 1
           ? '投稿已通过并上线，投稿人会收到站内通知'
@@ -430,6 +434,29 @@ const statusText = (row) => {
   if (row.status === 'open') return '已上线'
   return isPendingSubmit(row) ? '待审核' : '已下线'
 }
+
+/**
+ * T102：状态列动作按钮的文案。
+ *
+ * 这里说的是<b>点下去会发生什么</b>，不是当前状态 —— 标签已经负责显示状态了。
+ * 投稿待审的"上线"实质是审核通过，所以单独给它一个更准的词。
+ */
+const statusActionText = (row) => {
+  if (row.status === 'open') return '下架'
+  return isPendingSubmit(row) ? '审核通过' : '恢复上线'
+}
+
+/**
+ * T102：下架原因的中文短标签。
+ *
+ * 只做展示映射，不参与任何判定 —— 判定的唯一真相是后端写的 offline_reason 原值。
+ * 遇到未知值直接显示原值（而不是"未知"），这样后端将来加新原因时前端不用跟着发版。
+ */
+const offlineReasonLabel = (reason) => ({
+  detail_404: '详情 404',
+  not_in_list_7d: '7 天未出现',
+  manual: '手动下架'
+}[reason] || reason)
 
 </script>
 
@@ -602,19 +629,40 @@ const statusText = (row) => {
             </div>
           </template>
         </el-table-column>
-        <el-table-column label="状态" width="100" align="center">
+        <el-table-column label="状态" width="150" align="center">
           <template #default="{ row }">
-            <!-- T78：投稿待审时按钮文案是「待审核」而不是「已下线」——
+            <!-- T78：投稿待审时文案是「待审核」而不是「已下线」——
                  同一个 status=0 现在有两种含义（待审 / 已下架），
                  照旧显示"已下线"会让待审投稿被当成已处理过的岗位跳过。 -->
-            <el-button
-              :type="row.status === 'open' ? 'success' : (isPendingSubmit(row) ? 'warning' : 'info')"
+            <el-tag
               size="small"
-              plain
-              @click="handleStatusChange(row)"
+              effect="light"
+              class="status-tag"
+              :type="row.status === 'open' ? 'success' : (isPendingSubmit(row) ? 'warning' : 'info')"
             >
               {{ statusText(row) }}
+            </el-tag>
+            <!-- T102：标记只负责"显示状态"，动作单独一个按钮。
+                 原来一个按钮既当标签又当开关（点「已上线」其实是下架），
+                 文案和行为对不上——下架与恢复必须各自说清。 -->
+            <el-button
+              text
+              size="small"
+              class="status-action"
+              :type="row.status === 'open' ? 'danger' : 'success'"
+              @click="handleStatusChange(row)"
+            >
+              {{ statusActionText(row) }}
             </el-button>
+            <!-- T102：下架原因必须看得见，否则"为什么下架"只能去翻日志。
+                 投稿待审与在招都没有 offlineReason，所以这里不会显示。 -->
+            <div
+              v-if="row.offlineReason"
+              class="offline-reason"
+              :title="`下架时间：${row.offlineAt ? String(row.offlineAt).replace('T', ' ').substring(0, 19) : '—'}`"
+            >
+              {{ offlineReasonLabel(row.offlineReason) }}
+            </div>
           </template>
         </el-table-column>
         <el-table-column label="操作" width="160" fixed="right" align="center">
@@ -790,8 +838,7 @@ const statusText = (row) => {
   font-size: 11px;
   line-height: 17px;
   color: #b45309;
-  background: #fef3c7;
-}
+  background: #fef3c7;}
 
 /* T23/P1：待刷新面板 */
 .refresh-panel {
@@ -1123,5 +1170,23 @@ const statusText = (row) => {
 .detail-fade-leave-to .detail-panel {
   transform: scale(0.96) translateY(8px);
   opacity: 0;
+}
+/* T102：状态列下方的下架原因小字。
+   刻意用小号灰字而不是红色标签：下架是正常运营动作，不是错误。 */
+.offline-reason {
+  margin-top: 4px;
+  font-size: 11px;
+  color: #a8a29e;
+  line-height: 1.3;
+}
+/* T102：标签与动作按钮要在 150px 列宽里并排不换行。
+   用 inline-flex 而不是直接让 el-button 撑开——el-tag 是 inline-block，
+   默认基线对齐会让两者错开半个字。 */
+.status-tag {
+  vertical-align: middle;
+}
+.status-action {
+  vertical-align: middle;
+  margin-left: 2px;
 }
 </style>

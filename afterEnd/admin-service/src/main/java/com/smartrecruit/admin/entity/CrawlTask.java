@@ -45,8 +45,21 @@ public class CrawlTask {
      */
     private String platform;
 
-    /** 计划采集页数 */
+    /** 计划采集页数（T101 起由目标条数换算而来；保留这一列是为了兼容旧代码与事后排查"为什么只跑了 N 页"） */
     private Integer pages;
+
+    /**
+     * 目标条数（T101）：用户这次想要的上限，1–100。
+     *
+     * <p>为什么单独存一列而不从 pages 反推：pages 是换算结果，同一组 pages
+     * 在不同平台对应的条数完全不同（BOSS 15/页、智联 20/页、猎聘 40/页）。
+     * 只存 pages 的话，"用户当时要多少条"这个信息就永久丢了。
+     *
+     * <p>列默认 15：与旧数据口径一致（旧逻辑固定 15 条/页），
+     * 所以历史任务看起来是"目标 15 条"，不会假装它们当初就有目标条数的概念。
+     */
+    @TableField("target_count")
+    private Integer targetCount;
 
     /** 0=运行中, 1=成功, 2=失败, 3=已停止 */
     private Integer status;

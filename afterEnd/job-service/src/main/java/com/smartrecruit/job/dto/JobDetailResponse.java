@@ -24,6 +24,27 @@ public class JobDetailResponse {
     private LocalDateTime publishedAt;
     private List<String> skills;
 
+    // ==================== T102：下架状态 ====================
+
+    /**
+     * 1 = 在招，0 = 已下架（或用户投稿待审）。
+     *
+     * <p>为什么详情接口要把它返回：前端只有在拿到"已下架 + 原因"时才可能显示
+     * 「该岗位已下架（详情页连续 3 次打不开 · 2026-10-22 11:30）」，
+     * 而不是现在那句含糊的"可能已被下架或链接有误"。
+     *
+     * <p>注意：<b>未审核的用户投稿不会走到这里</b> —— 服务端对非管理员仍然返回
+     * "岗位不存在"（不泄露"存在但未审"）。只有 {@link #offlineReason} 非空的
+     * （= 真正下架过的）才会带着 status=0 返回给普通用户。
+     */
+    private Integer status;
+
+    /** 下架原因：{@code detail_404} / {@code not_in_list_7d} / {@code manual}；在招为 null。 */
+    private String offlineReason;
+
+    /** 下架时间；在招为 null。 */
+    private LocalDateTime offlineAt;
+
     /**
      * 行业。列已在 job 表建好，但采集端还没抓这一项，所以现在恒为 null —— 详见 {@code Job.industry}。
      */

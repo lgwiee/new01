@@ -7,9 +7,25 @@ import { startSpider, stopSpider, getTaskList, checkCollectorHealth, startCollec
 const form = ref({
   query: 'Java开发',
   city: '长沙',
-  pages: 1,
+  // T101：入参从「页数」改成「条数」。30 是后端约定
+  // （两个都不传时的默认值），这里显式给上，避免"页面默认值"和"服务端默认值"两套。
+  count: 30,
   platform: 'zhipin'
 })
+
+/**
+ * 各平台单页条数 —— **必须与后端 CrawlTaskServiceImpl#PLATFORM_PAGE_SIZE 保持一致**。
+ *
+ * 来历（不是估的）：BOSS 列表页固定 15 条；智联 zhilian_client.py:297 默认 20；
+ * 猎聘 liepin_client.py:137 默认 40。
+ *
+ * 前端之所以要复制一份：换算提示要在输入框下面就跟着变（用户切平台立刻看到"≈ 2 页"），
+ * 为这一句话单开一个接口不划算。改后端那张表时记得回来改这里。
+ */
+const PAGE_SIZE_BY_PLATFORM = { zhipin: 15, zhilian: 20, liepin: 40 }
+const PAGE_SIZE_FALLBACK = 15
+const MAX_PAGES = 5
+const MAX_COUNT = 100
 
 // T88-J：采集平台下拉。value 与采集端 /api/jobs/search?platform= 对齐，
 // 默认 zhipin（BOSS 直聘），保持旧行为。
@@ -37,6 +53,35 @@ const statusOf = (status) => STATUS_MAP[status] || { text: '未知', type: 'info
 
 /** 平台文案（2026-10-21：任务列表要能看出抓的是哪个站）。 */
 const platformLabel = (p) => ({ zhipin: 'BOSS', zhilian: '智联', liepin: '猎聘' }[p] || p || '-')
+
+// ── T101：条数 ↔ 页数 的实时换算 ─────────────────────────────────────
+/** 当前选中平台的单页条数 */
+const currentPageSize = computed(
+  () => PAGE_SIZE_BY_PLATFORM[form.value.platform] || PAGE_SIZE_FALLBACK
+)
+
+/**
+ * 目标条数会跑几页。
+ * 算法与后端 pagesFor 一致：向上取整、上限 5 页。
+ * 这里算出来的值同时用于两处：输入框下方的换算提示、提交时带的兼容字段 pages。
+ */
+const plannedPages = computed(() => {
+  const target = Number(form.value.count) || 1
+  const need = Math.ceil(target / currentPageSize.value)
+  return Math.max(1, Math.min(need, MAX_PAGES))
+})
+
+/** 输入框下方的换算提示：`≈ 3 页 · 猎聘 单页 40 条 · 每页间隔 3–5 秒` */
+const countHint = computed(
+  () => `≈ ${plannedPages.value} 页 · ${platformLabel(form.value.platform)} 单页 ${currentPageSize.value} 条 · 每页间隔 3–5 秒`
+)
+
+/** 「单次最多 5 页」折算成各平台条数，写进说明里，让"上限从哪来"可核对 */
+const maxByPlatformText = computed(() =>
+  platformOptions
+    .map((opt) => `${platformLabel(opt.value)}约 ${MAX_PAGES * (PAGE_SIZE_BY_PLATFORM[opt.value] || PAGE_SIZE_FALLBACK)} 条`)
+    .join(' / ')
+)
 
 const fmtTime = (value) => (value ? String(value).replace('T', ' ').substring(0, 19) : '-')
 
@@ -127,7 +172,11 @@ const handleStart = async () => {
     const res = await startSpider({
       query: form.value.query.trim(),
       city: form.value.city,
-      pages: form.value.pages,
+      // T101：count 是新口径（目标条数）。
+      // pages 继续带上：一是给还没升级的后端兜底，二是万一 count 被旧后端忽略，
+      // 按页数跑也能得到相近的量（换算规则两边一致）。
+      count: form.value.count,
+      pages: plannedPages.value,
       platform: form.value.platform
     })
     if (res.code === 200) {
@@ -220,6 +269,19 @@ const freshRateOverall = computed(() => {
 const credibilityText = computed(() => {
   const c = quality.value?.credibility || {}
   return Object.keys(c).map(k => `${k} ${c[k]}`).join(' · ')
+})
+
+/**
+ * T102：已下架的原因构成，如「详情 404 4 / 7 天未出现 2 / 手动下架 1」。
+ *
+ * 为什么要把原因摊开：只显示一个总数，管理员看到"已下架 7 条"没法判断
+ * 是平台大面积失效还是自己手动下过几条 —— 这两种情况的应对完全不同。
+ */
+const offlineReasonText = computed(() => {
+  const rows = quality.value?.offlineByReason || []
+  if (!rows.length) return ''
+  const label = { detail_404: '详情 404', not_in_list_7d: '7 天未出现', manual: '手动下架' }
+  return rows.map(r => `${label[r.reason] || r.reason} ${r.cnt}`).join(' / ')
 })
 
 onMounted(() => {
@@ -343,6 +405,12 @@ onBeforeUnmount(() => {
           <span>
             新鲜度：7 天内 {{ quality.fresh?.last7d }} · 8–30 天 {{ quality.fresh?.last30d }} · 30 天以上 {{ quality.fresh?.older }}
           </span>
+          <!-- T102：已下架条数。放在"在线岗位"旁边成对出现 ——
+               "在线 1234 / 已下架 56"比单看其中一个数有用得多。 -->
+          <span class="quality-offline">
+            已下架：<b>{{ quality.offlineCount ?? 0 }}</b> 条
+            <template v-if="offlineReasonText">（{{ offlineReasonText }}）</template>
+          </span>
         </div>
         <p class="quality-note">{{ quality.note }}</p>
       </template>
@@ -374,9 +442,16 @@ onBeforeUnmount(() => {
             />
           </el-select>
         </div>
-        <div class="spider-control__field spider-control__field--narrow">
-          <label class="spider-control__label">页数</label>
-          <el-input-number v-model="form.pages" :min="1" :max="5" :step="1" controls-position="right" />
+        <div class="spider-control__field spider-control__field--count">
+          <label class="spider-control__label">条数</label>
+          <el-input-number
+            v-model="form.count"
+            :min="1"
+            :max="MAX_COUNT"
+            :step="10"
+            controls-position="right"
+          />
+          <p class="spider-control__convert">{{ countHint }}</p>
         </div>
         <div class="spider-control__field spider-control__field--action">
           <el-button
@@ -389,9 +464,12 @@ onBeforeUnmount(() => {
           </el-button>
         </div>
       </div>
-      <p class="spider-control__hint">
-        单次最多 5 页，每页约 15 条，页间隔 3–5 秒。频率过高会触发平台风控，请勿短时间内重复采集同一关键词。
-      </p>
+      <div class="spider-control__hint spider-control__hint--detail">
+        <p><b>条数是目标上限</b>：实际能拿到多少取决于该城市该关键词的岗位库存与平台风控。</p>
+        <p>单次最多 5 页（{{ maxByPlatformText }}）。</p>
+        <p>任务会<b>逐页入库</b>，进度在下方表格实时刷新，无需等全部跑完。</p>
+        <p class="spider-control__hint--warn">页间隔固定 3–5 秒，频率过高会触发平台风控，请勿短时间内重复采集同一关键词。</p>
+      </div>
     </div>
 
     <!-- 运行中任务 -->
@@ -405,7 +483,7 @@ onBeforeUnmount(() => {
           <div class="running-item__head">
             <div class="running-item__title">
               <span class="running-item__query">{{ task.query }}</span>
-              <span class="running-item__meta">{{ task.city || '默认城市' }} · 计划 {{ task.pages }} 页</span>
+              <span class="running-item__meta">{{ task.city || '默认城市' }} · 计划 {{ task.targetCount ?? 0 }} 条 · 已抓 {{ task.fetched ?? 0 }} 条</span>
             </div>
             <el-button
               type="danger"
@@ -461,7 +539,10 @@ onBeforeUnmount(() => {
         <el-table-column label="平台" width="100" align="center">
           <template #default="{ row }">{{ platformLabel(row.platform) }}</template>
         </el-table-column>
-        <el-table-column prop="pages" label="页数" width="80" align="center" />
+        <!-- T101：页数 → 目标条数 + 已抓（页数仍然落库，但那是手段，不是用户关心的量） -->
+        <el-table-column label="目标条数" width="100" align="center">
+          <template #default="{ row }">{{ row.targetCount ?? '-' }}</template>
+        </el-table-column>
         <el-table-column label="状态" width="100" align="center">
           <template #default="{ row }">
             <!-- 2026-10-21：失败任务必须能看原因（悬停显示 errorMessage），
@@ -482,7 +563,7 @@ onBeforeUnmount(() => {
             </div>
           </template>
         </el-table-column>
-        <el-table-column label="抓取" width="80" align="center">
+        <el-table-column label="已抓" width="80" align="center">
           <template #default="{ row }">{{ row.fetched ?? 0 }}</template>
         </el-table-column>
         <el-table-column label="新增" width="80" align="center">
@@ -823,6 +904,20 @@ onBeforeUnmount(() => {
   min-width: 150px;
 }
 
+/* T101：条数字段要额外放一行「≈ N 页」换算提示，比 --narrow 宽一档；
+   提示允许换行 —— 硬撑一行在 1024px 下会把三个字段挤成一团。 */
+.spider-control__field--count {
+  flex: 0 0 250px;
+  min-width: 250px;
+}
+
+.spider-control__convert {
+  margin: 0;
+  font-size: 12px;
+  color: #a8a29e;
+  line-height: 1.5;
+}
+
 .spider-control__field--action {
   flex: 0 0 auto;
   min-width: auto;
@@ -839,6 +934,19 @@ onBeforeUnmount(() => {
   font-size: 12px;
   color: #a8a29e;
   line-height: 1.6;
+}
+
+/* T101：说明从一行变成四句，段间距要收住，否则一块提示占掉半屏 */
+.spider-control__hint--detail p {
+  margin: 0 0 4px;
+}
+
+.spider-control__hint--detail p:last-child {
+  margin-bottom: 0;
+}
+
+.spider-control__hint--warn {
+  color: #b45309;
 }
 
 /* 运行中任务 */

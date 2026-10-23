@@ -168,17 +168,24 @@ public class UserAiProviderService {
                 : (existing != null && hasText(existing.getModel())
                 ? existing.getModel() : preset.getPresetModel());
 
+        // T100：**只有 __CLEAR__ 才清除**。null 与空串在这里同义 = "不动这把 Key"。
+        // 改前 null 也算清除，而 JSON 字段缺失就是 null，于是
+        // {"model":"deepseek-chat"} 会把用户配好的 Key 一起清掉（真实事故）。
+        // 详见 AiConfigUpdateRequest 的类注释。
         boolean touchKey = false;
         String cipher = null;
-        if (apiKey == null || AiConfigUpdateRequest.CLEAR_FLAG.equals(apiKey.trim())) {
+        if (apiKey != null && AiConfigUpdateRequest.CLEAR_FLAG.equals(apiKey.trim())) {
             touchKey = true;
             log.info("用户 {} 清除 {} 通道的 Key", userId, preset.getCode());
-        } else if (!apiKey.isBlank()) {
+        } else if (apiKey != null && !apiKey.isBlank()) {
             touchKey = true;
             cipher = keyCipherService.encrypt(apiKey.trim());
             // 只记脱敏值：日志里出现完整 Key 是验收红线。
             log.info("用户 {} 保存 {} 通道的 Key（{}）",
                     userId, preset.getCode(), KeyCipherService.mask(apiKey.trim()));
+        } else {
+            log.debug("用户 {} 保存 {} 通道时未携带 Key（null/空串），保持原 Key 不变",
+                    userId, preset.getCode());
         }
 
         boolean firstChannel = list(userId).isEmpty();
