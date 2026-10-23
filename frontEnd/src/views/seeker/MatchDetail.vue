@@ -6,6 +6,8 @@ import { Location, Money, ArrowLeft, TopRight } from '@element-plus/icons-vue'
 import { getRecommendDetail, explainMatch, getMatchHistory, saveMatch, toggleFavorite, toggleIgnore } from '@/api/match'
 import { useUserStore } from '@/store/user'
 import { getJobCredibility } from '@/api/job'
+// T104：信任度 L1–L5 解释悬窗（那行可信度提示末尾，图标形态）
+import CredibilityLegend from '@/components/business/CredibilityLegend.vue'
 import { createApplication } from '@/api/application'
 import {
   parseScoreDetail,
@@ -634,8 +636,12 @@ onMounted(loadDetail)
           </div>
 
           <!-- T19：可信度提示。贴在岗位信息区末尾，与匹配维度分析分开，
-               避免被误读成"匹配分里扣了这一项"。 -->
-          <p v-if="credTip" class="match-cred">{{ credTip }}</p>
+               避免被误读成"匹配分里扣了这一项"。
+               T104：行末挂 ⓘ 图标，指向 L1–L5 的解释。 -->
+          <p v-if="credTip" class="match-cred">
+            <span class="match-cred__text">{{ credTip }}</span>
+            <CredibilityLegend variant="icon" />
+          </p>
         </div>
 
         <div class="job-section" v-if="detail.description">
@@ -1303,11 +1309,25 @@ onMounted(loadDetail)
 }
 
 /* T19：可信度提示，中性灰 —— 是提示不是警告 */
+/* T104：可信度提示行改成"文案 + ⓘ 图标"两段。图标固定 16px、不参与伸缩，
+   行高仍由 12px/1.6 的文字决定，不会把区块撑高。 */
 .match-cred {
   margin: 12px 0 0;
   font-size: 12px;
   color: #78716c;
   line-height: 1.6;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.match-cred__text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.match-cred .cred-legend {
+  flex: none;
 }
 
 .skill-tag {

@@ -62,8 +62,45 @@ public class Job {
     @TableField("welfare")
     private String welfare;
 
+    /**
+     * <b>结构化标签串</b>：`行业：…；规模：…；融资阶段：…；招聘者：…；职位：…；技能：…`。
+     *
+     * <p>它由 {@code JobIngestServiceImpl#buildDescription} 按采集字段拼出来，
+     * T19 的 {@code JobDescriptionParser} / {@code EmployerTypeClassifier} 靠它解析
+     * 融资阶段与招聘方身份。<b>不要往里塞 JD 正文</b> —— 那是 {@link #jdText}。
+     *
+     * <p>T103 之前这里被 T100 塞过一次 JD（`raw_text.jd` 回填），后果是
+     * "详情页的职位描述其实是标签串"与"数据质量把长标签串算成有 JD"两个问题同时存在。
+     * T103 起分工固定：本列只放标签串，JD 正文一律进 {@link #jdText}。
+     */
     @TableField("description")
     private String description;
+
+    /**
+     * <b>JD 正文</b>（岗位职责 / 任职要求原文）。T103 新增。
+     *
+     * <p>为什么单独一列而不是复用 description：
+     * <ol>
+     *   <li>数据质量面板要回答"有多少条岗位真的有 JD"，而标签串长度也能超过 80 ——
+     *       同列存储让这个口径永远算不准（修前实测 boss 121 条、zhilian 56 条长标签串被误计）；</li>
+     *   <li>详情页"职位描述"要显示给人看，标签串给用户看等于没写；</li>
+     *   <li>T19 的解析输入必须是标签串，混进 JD 正文会改变等级判定（静默错误）。</li>
+     * </ol>
+     *
+     * <p>列类型 MEDIUMTEXT：实测最长 JD 4551 字符，TEXT 的 64KB 上限迟早不够。
+     */
+    @TableField("jd_text")
+    private String jdText;
+
+    /**
+     * JD 来源：{@code detail} / {@code detail_list} / {@code manual} / {@code raw_fallback}。
+     *
+     * <p>必须留着这一列，否则回填出错时无法回答"这条正文是从哪来的"：
+     * {@code raw_fallback} = 从 {@code raw_text.jd} 里挖出来的（存量回填与新采集的兜底），
+     * {@code detail} = 采集端明确给的 JD 字段，{@code manual} = 用户投稿填的。
+     */
+    @TableField("jd_source")
+    private String jdSource;
 
     @TableField("raw_text")
     private String rawText;

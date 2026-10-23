@@ -48,22 +48,36 @@ import java.util.regex.Pattern;
 public class JobIngestServiceImpl implements JobIngestService {
 
     /**
-     * 「有 JD」的字符数下界（T100）。
+     * 「有 JD」的字符数下界（T100 / T103）。
      *
      * <p><b>必须与 {@code JobServiceImpl#JD_MIN_LENGTH}（数据质量卡片的口径）同值</b>：
-     * 这里是"入库时判断要不要从 raw_text 回退"，那里是"面板上算不算有 JD"。
+     * 这里是"JD 正文够不够长、值不值得当正文存"，那里是"面板上算不算有 JD"。
      * 两处不同值会造出"入库认为有、面板认为没有"的数据 —— 而且不报错，只是数字对不上。
      * 改动时两处一起改。
      */
     private static final int JD_MIN_LENGTH = 80;
 
     /**
-     * description 的截断上限（按字符，不是字节）。
+     * JD 正文的截断上限（按字符）。
      *
-     * <p>列类型是 TEXT（65535 <b>字节</b>），utf8mb4 下汉字最多 4 字节/字；
-     * 取 16000 字符（最坏 64000 字节）留出余量，避免 Data too long 把整条入库搞挂。
+     * <p>jd_text 是 MEDIUMTEXT（16MB），装得下任何真实的 JD；16000 只是防御性上限，
+     * 与 T100 给 description 定的上限同值，避免某天采集端返回一整篇网页时
+     * 把详情接口的响应体撑到几 MB。<b>实测最长 JD 4551 字符，现有数据一条都不会被截断。</b>
      */
-    private static final int MAX_DESCRIPTION_CHARS = 16000;
+    private static final int MAX_JD_TEXT_CHARS = 16000;
+
+    /**
+     * 标签串的字段前缀。JD 正文**不会**以这些开头，标签串**一定**是其中之一。
+     *
+     * <p>用它来区分"这段文字是标签串还是正文"：只挡 {@code 行业：} 是不够的 ——
+     * {@link #buildDescription} 在行业为空时从 {@code 规模：} 起头（如
+     * {@code 规模：50-99人；招聘者：詹女士}），那样就会被当成 JD 存进 jd_text。
+     */
+    private static final String[] TAG_PREFIXES = {"行业：", "规模：", "融资阶段：", "招聘者：", "职位："};
+
+    /** JD 正文的标志词。命中任意一个基本就能确认"这是岗位职责/任职要求"。 */
+    private static final String[] JD_KEYWORDS = {"岗位职责", "任职要求", "工作职责", "职位描述"};
+
 
     /**
      * 从"非标准 JSON 文本"里抠 {@code "jd": "..."} 的兜底正则。
@@ -248,9 +262,13 @@ public class JobIngestServiceImpl implements JobIngestService {
     /**
      * raw_text 落库：保留平台原始 JSON，并在末尾附上平台返回的**职位描述正文**（若有）。
      *
-     * <p>为什么正文不直接写进 {@code job.description} 列：那一列是 T19 可信度引擎
-     * 解析用的**结构化标签串**（`行业：…；规模：…；技能：…`），语义与"职位描述正文"不同，
-     * 顶替会破坏 L1–L5 与企业主体/招聘方身份的既有解析。所以正文并存到 raw_text。
+     * <p><b>正文有两个落点，各管一件事</b>：{@code job.jd_text} 是给人看/给统计算的正文
+     * （见 {@link #resolveJdText}），这里的追加只是让 raw_text 保持"平台返回了什么就存什么"的
+     * 原始凭证形态。T103 之前正文只能藏在 raw_text 里（因为 description 是标签串），
+     * 现在它有正经的列了。
+     *
+     * <p>注意：追加之后 raw_text 不再是合法 JSON，所以 t103 / t100 那种
+     * "从 raw_text.jd 回填"的 SQL 兜不到这类行 —— 不需要兜，入库时已经直接写了 jd_text。
      */
     private String mergeRawText(BossJobItem item) {
         String raw = item.getRawText();
@@ -282,7 +300,14 @@ public class JobIngestServiceImpl implements JobIngestService {
         job.setIndustry(truncate(item.getIndustry(), 50));
         job.setCompanyScale(truncate(item.getScale(), 30));
         job.setWelfare(truncate(joinList(item.getWelfare()), 100));
-        job.setDescription(resolveDescription(item));
+        // T103：一列两用的拆分点。
+        //   description 只放结构化标签串 —— T19 的 JobDescriptionParser 靠它解析融资阶段、
+        //   招聘方身份，掺进 JD 正文会让等级判定偏移（静默错误，不报错只是结论变了）；
+        //   JD 正文单独进 jd_text，并记下来源，方便回答"这段正文是哪来的"。
+        job.setDescription(buildDescription(item));
+        JdPayload jd = resolveJdText(item);
+        job.setJdText(jd.text());
+        job.setJdSource(jd.source());
         job.setRawText(mergeRawText(item));
         job.setStatus(1);
         // T102：新入库 = 刚刚在列表里被看到过，下架判定的起算点就从这一刻开始。
@@ -319,9 +344,10 @@ public class JobIngestServiceImpl implements JobIngestService {
     /**
      * 用结构化信息拼一段摘要（30~50 字）。
      *
-     * <p>搜索结果本身不含 JD 正文，这是**兜底摘要**，不是 JD。
-     * T100 起它只是"候选值"：{@link #resolveDescription} 发现它过短时，
-     * 会改用 {@code raw_text.jd} 的正文。
+     * <p>搜索结果本身不含 JD 正文，这是**标签串**，不是 JD。
+     * T103 起它只写 {@code job.description}，JD 正文一律走 {@link #resolveJdText}：
+     * 之前 T100 让它"过短时改塞 raw_text.jd"，把标签串和正文混进了同一列，
+     * 结果是数据质量面板把长标签串也算成有 JD（修前 boss 121 条、zhilian 56 条）。
      */
     private String buildDescription(BossJobItem item) {
         StringBuilder sb = new StringBuilder();
@@ -335,34 +361,91 @@ public class JobIngestServiceImpl implements JobIngestService {
     }
 
     /**
-     * description 的最终值（T100 增加 {@code raw_text.jd} 回退）。
+     * JD 正文与它的来源（{@code job.jd_text} + {@code job.jd_source}）。
      *
-     * <p><b>为什么要回退</b>：猎聘采集把 JD 正文塞在 {@code raw_text} 里
-     * （{@code {"jd": "岗位职责…", "job": {...}}}），而 {@link #buildDescription}
-     * 只能拼出 30~50 字的结构化摘要。结果：{@code source=liepin} 的 478 条里
-     * description 没有一条 ≥80 字，数据质量面板显示「猎聘 JD 0%」——
-     * 数据其实在库里，只是放错了列。
-     *
-     * <p><b>回退是有条件的</b>，不是无条件覆盖：
-     * <ol>
-     *   <li>现拼的摘要为空或字符数 &lt; {@link #JD_MIN_LENGTH}（即"过短，不足以算有 JD"）；</li>
-     *   <li>且 {@code raw_text} 里真的能取到 jd 正文。</li>
-     * </ol>
-     * 两条都满足才顶替；否则保留摘要 —— 这样 BOSS 那种"摘要有内容"的来源行为完全不变。
-     *
-     * <p><b>raw_text 本身一个字节都不改</b>：它是原始凭证，清洗只写 description。
+     * <p>用一个 record 而不是两个方法：正文与来源是同一份判断的两个结果，
+     * 拆成两次查找会出现"正文算出一份、来源算出另一份"的不一致（而且白跑一遍提取）。
      */
-    private String resolveDescription(BossJobItem item) {
-        String summary = buildDescription(item);
-        boolean tooShort = summary == null || summary.trim().length() < JD_MIN_LENGTH;
-        if (!tooShort) {
-            return summary;
+    private record JdPayload(String text, String source) {
+        private static final JdPayload EMPTY = new JdPayload(null, null);
+    }
+
+    /**
+     * 决定这条岗位的 JD 正文（T103）。
+     *
+     * <p><b>取值顺序</b>：
+     * <ol>
+     *   <li>请求里明确的 JD 字段（{@code BossJobItem.description}，智联的检索响应自带）
+     *       —— 先过一遍 {@link #isJdLike}，像 JD 才收，来源记 {@code detail}；</li>
+     *   <li>否则从 {@code raw_text.jd} 里挖（猎聘把正文塞在原始 JSON 里），
+     *       来源记 {@code raw_fallback} —— 它确实是"从原始凭证里回退出来的"，
+     *       记成 detail 会让人以为采集端给了正经的 JD 字段。</li>
+     * </ol>
+     *
+     * <p><b>为什么不再往 description 里回退</b>：那一列现在是纯标签串。
+     * 一旦 JD 混进去，"有没有 JD"这个口径就永远算不准 —— 而这正是 T103 要修的问题。
+     *
+     * <p>两处都取不到就返回 {@link JdPayload#EMPTY}（null/source null），
+     * 前端详情页对 null 不渲染"职位描述"区块，与之前没有正文时的行为一致。
+     */
+    private JdPayload resolveJdText(BossJobItem item) {
+        // 1) 采集端明确给的正文
+        String fromField = item.getDescription();
+        if (fromField != null && !fromField.isBlank()) {
+            String text = truncate(fromField, MAX_JD_TEXT_CHARS);
+            if (isJdLike(text)) {
+                return new JdPayload(text, "detail");
+            }
+            // 不像 JD 就丢掉，**绝不能塞回 description**（那会污染 T19 的解析输入）。
+            // 记一条日志是为了排障：某个来源的 description 字段语义变了，日志里能看出来。
+            log.debug("采集端 description 不像 JD，已丢弃: title={}, len={}",
+                    item.getTitle(), text.length());
         }
+
+        // 2) raw_text.jd 兜底
         String jd = extractJdFromRawText(item.getRawText());
-        if (jd == null || jd.isBlank()) {
-            return summary;
+        if (jd != null && !jd.isBlank()) {
+            String text = truncate(jd, MAX_JD_TEXT_CHARS);
+            if (isJdLike(text)) {
+                return new JdPayload(text, "raw_fallback");
+            }
         }
-        return truncate(jd, MAX_DESCRIPTION_CHARS);
+        return JdPayload.EMPTY;
+    }
+
+    /**
+     * 这段文字像不像 JD 正文（T103 口径，与 t103_job_jd_text.sql 的 SQL 判定一一对应）。
+     *
+     * <p>两个条件<b>任一成立</b>即算像：
+     * <ul>
+     *   <li>含 {@code 岗位职责 / 任职要求 / 工作职责 / 职位描述} 之一 —— 最硬的证据；</li>
+     *   <li>长度 ≥ {@link #JD_MIN_LENGTH} 且不以标签前缀开头 —— 长正文未必写小标题
+     *       （实测猎聘 JD 开头常是"关于岗位…"这种段落）。</li>
+     * </ul>
+     *
+     * <p><b>反例同样重要</b>：{@code 行业：通信设备；规模：2000-5000人；招聘者：龚先生}
+     * 可能超过 80 字，但它<b>以标签前缀开头</b>，所以不算 JD。
+     * 只按长度判会把长标签串当成正文写进 jd_text —— 那是本任务明令禁止的。
+     */
+    private static boolean isJdLike(String text) {
+        if (text == null || text.isBlank()) {
+            return false;
+        }
+        for (String kw : JD_KEYWORDS) {
+            if (text.contains(kw)) {
+                return true;
+            }
+        }
+        if (text.trim().length() < JD_MIN_LENGTH) {
+            return false;
+        }
+        String head = text.trim();
+        for (String prefix : TAG_PREFIXES) {
+            if (head.startsWith(prefix)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**

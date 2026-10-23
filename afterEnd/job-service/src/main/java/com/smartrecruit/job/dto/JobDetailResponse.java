@@ -20,7 +20,27 @@ public class JobDetailResponse {
     private String experienceRequired;
     private String educationRequired;
     private String welfare;
+
+    /**
+     * 结构化标签串（`行业：…；规模：…；招聘者：…`）。
+     *
+     * <p><b>T103 起它不再是"给人看的职位描述"</b>：详情页必须读 {@link #jdText}。
+     * 仍然保留在这里，是为了兼容老前端与排障（"这条岗位的标签串是什么"）。
+     */
     private String description;
+
+    /**
+     * JD 正文（岗位职责 / 任职要求原文）。T103 新增。
+     *
+     * <p>为什么只在<b>详情</b>返回、列表不带：这是一段最长数千字的正文，
+     * 列表一页 20 条会把包体从几十 KB 顶到几百 KB，
+     * 而列表卡片根本不显示它（T91 瘦身的口径）。
+     */
+    private String jdText;
+
+    /** JD 来源：{@code detail} / {@code detail_list} / {@code manual} / {@code raw_fallback}；无正文为 null。 */
+    private String jdSource;
+
     private LocalDateTime publishedAt;
     private List<String> skills;
 

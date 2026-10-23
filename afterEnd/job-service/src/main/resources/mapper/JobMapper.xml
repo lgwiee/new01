@@ -313,8 +313,13 @@
     <select id="selectDataQualityBySource" resultType="java.util.Map">
         SELECT j.source AS source,
                COUNT(DISTINCT j.id) AS jobs,
+               <!-- T103：「有 JD」只看 jd_text。
+                    以前这里量的是 j.description，而 description 存的是
+                    `行业：…；规模：…；招聘者：…` 这类标签串 —— 它也能超过 80 字，
+                    于是长标签串被算成"有 JD"（修前 boss 121 条 / zhilian 56 条）。
+                    jd_text 按定义只放正文，长度才有意义。 -->
                COUNT(DISTINCT CASE
-                   WHEN j.description IS NOT NULL AND CHAR_LENGTH(j.description) &gt;= #{jdMinLen}
+                   WHEN j.jd_text IS NOT NULL AND CHAR_LENGTH(j.jd_text) &gt;= #{jdMinLen}
                    THEN j.id END) AS withJd,
                COUNT(DISTINCT s.job_id) AS withSkills
         FROM job j

@@ -13,6 +13,8 @@ import { getRecommend, getMatchHistory, toggleFavorite, toggleIgnore } from '@/a
 import { getJobCredibilityBatch } from '@/api/job'
 import { getAiQuota } from '@/api/user'
 import { parseScoreDetail, bandMeta, bandOfScore } from '@/utils/matchScore'
+// T104：信任度 L1–L5 解释悬窗（卡片那行可信度提示末尾，图标形态）
+import CredibilityLegend from '@/components/business/CredibilityLegend.vue'
 
 gsap.registerPlugin(ScrollTrigger)
 
@@ -778,8 +780,12 @@ onUnmounted(() => {
                   </span>
                 </div>
 
-                <!-- T19：可信度提示。独立于五维匹配展示，不参与匹配分。 -->
-                <p v-if="credTip(match.jobId)" class="match-cred">{{ credTip(match.jobId) }}</p>
+                <!-- T19：可信度提示。独立于五维匹配展示，不参与匹配分。
+                     T104：行末挂 ⓘ 图标 —— 用户看得到「L4·信号可疑」却不知道等级含义。 -->
+                <p v-if="credTip(match.jobId)" class="match-cred">
+                  <span class="match-cred__text">{{ credTip(match.jobId) }}</span>
+                  <CredibilityLegend variant="icon" />
+                </p>
               </div>
 
               <!-- Reasons (维度评分) -->
@@ -1273,11 +1279,25 @@ onUnmounted(() => {
 
 /* T19：可信度提示。用中性灰而非红色 —— 它是提示，不是警告，
    配色一旦太抢眼就会被读成"这个岗位有问题"。 */
+/* T104：可信度提示行改成"文案 + ⓘ 图标"两段。图标固定 16px、不参与伸缩，
+   行盒高度仍由 12px/1.6 的文字决定 —— 不会把卡片多撑出一行。 */
 .match-cred {
   margin: 8px 0 0;
   font-size: 12px;
   color: #78716c;
   line-height: 1.6;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.match-cred__text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.match-cred .cred-legend {
+  flex: none;
 }
 
 .match-meta__item {

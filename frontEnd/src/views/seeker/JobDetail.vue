@@ -5,6 +5,8 @@ import { ArrowLeft, Money, Location, Briefcase, Loading, TopRight, Search, Warni
 import { getJobDetail, getJobCredibility } from '@/api/job'
 import CompanyVerifyPanel from '@/components/business/CompanyVerifyPanel.vue'
 import LinkCheckPanel from '@/components/business/LinkCheckPanel.vue'
+// T104：信任度 L1–L5 解释悬窗（徽标右侧，图标形态）
+import CredibilityLegend from '@/components/business/CredibilityLegend.vue'
 
 /**
  * 岗位详情页。
@@ -261,6 +263,8 @@ onMounted(load)
             <span v-if="job.credibilityLevel" :class="credibilityClass(job.credibilityLevel)">
               {{ job.credibilityLevel }} {{ job.credibilityLabel }}
             </span>
+            <!-- T104：徽标只写四个字母，紧挨着给一个"这是什么意思"的入口 -->
+            <CredibilityLegend v-if="job.credibilityLevel" variant="icon" />
             <span v-if="sourceLabel(job.source)" class="source-tag">{{ sourceLabel(job.source) }}</span>
           </div>
 
@@ -431,9 +435,13 @@ onMounted(load)
           </div>
         </section>
 
-        <section v-if="job.description" class="detail-section">
+        <!-- T103：读 jdText（真 JD 正文），**不回退 description**。
+             description 现在是 `行业：…；规模：…；招聘者：…` 的标签串 ——
+             以前这里读它，用户看到的"职位描述"其实是一行标签，根本没有岗位职责。
+             没有正文（jdText 为空）时整块不渲染，比显示一段标签更诚实。 -->
+        <section v-if="job.jdText" class="detail-section">
           <h2 class="section-title">职位描述</h2>
-          <div class="detail-desc">{{ job.description }}</div>
+          <div class="detail-desc">{{ job.jdText }}</div>
         </section>
       </template>
     </div>
@@ -540,7 +548,8 @@ onMounted(load)
   color: #44403c;
 }
 
-.detail-badges { display: flex; gap: 8px; }
+/* T104：补 align-items:center —— 16px 的 ⓘ 与 20px 的徽标同一基线，否则图标会贴顶 */
+.detail-badges { display: flex; align-items: center; gap: 8px; }
 
 /* T23/P0：三个时间并排列出，dt 是固定宽度的标签，dd 是值。 */
 .time-meta {

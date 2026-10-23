@@ -70,9 +70,10 @@ public class BossJobItem {
      * （{@code jobDetailData.position.desc.description}，实测 20/20 有内容），
      * 所以不需要单独请求 detail 端点。BOSS 侧不提供该字段，故为可选。
      *
-     * <p><b>注意不要用它顶替 {@code job.description} 列</b>：那一列是
-     * T19 可信度引擎解析用的**结构化标签串**（行业/规模/融资阶段/招聘者/技能）。
-     * 本字段由 {@code JobIngestServiceImpl} 落到 {@code raw_text} 里保存。
+     * <p><b>T103 起它落到 {@code job.jd_text}</b>（不是 {@code job.description}）。
+     * 那一列是 T19 可信度引擎解析用的**结构化标签串**（行业/规模/融资阶段/招聘者/技能），
+     * 掺进正文会让等级判定偏移。本字段会先过一遍"像不像 JD"的判定
+     * （{@code JobIngestServiceImpl#isJdLike}），不像就丢掉，绝不写回 description。
      */
     private String description;
 }

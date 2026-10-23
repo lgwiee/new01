@@ -13,12 +13,16 @@ import java.util.Map;
  *
  * <p><b>三个口径写死在这里（改动前先看这里）</b>：
  * <ol>
- *   <li><b>「有 JD」</b>：{@code description} 非空 且 <b>字符数 ≥ jdMinLength（默认 80）</b>。
+ *   <li><b>「有 JD」</b>：{@code jd_text} 非空 且 <b>字符数 ≥ jdMinLength（默认 80）</b>。
  *       用字符数（{@code CHAR_LENGTH}）不是字节数 —— utf8mb4 下一个汉字 3 字节，
  *       按字节算会把 27 个汉字当成 81，阈值形同虚设。
  *       阈值 80 是"够写清岗位职责与任职要求"的经验下界，
  *       <b>它不是从数据里推导出来的</b>，所以原样回显在 {@code jdMinLength} 里，
- *       让人知道这个数字是哪来的。</li>
+ *       让人知道这个数字是哪来的。
+ *       <p><b>T103 换列</b>：以前量的是 {@code description}，但那一列同时存着
+ *       {@code 行业：…；规模：…；招聘者：…} 标签串 —— 长标签串（实测最长 200+ 字）
+ *       会被算成"有 JD"，于是面板上的数字既不代表正文数量，也和详情页看到的对不上。
+ *       现在只量 {@code jd_text}。</li>
  *   <li><b>「有技能」</b>：这条岗位在 {@code job_skill} 里至少有一条记录
  *       （{@code COUNT(DISTINCT job_id)}，与验收 SQL 同口径）。</li>
  *   <li><b>统计范围</b>：只数 {@code status = 1} 的在线岗位，
@@ -78,7 +82,7 @@ public class DataQualityResponse {
         private String source;
         /** 岗位数 */
         private long jobs;
-        /** 有 JD 的岗位数 */
+        /** 有 JD 的岗位数（T103 起口径 = {@code jd_text} 非空且字符数 ≥ {@code jdMinLength}） */
         private long withJd;
         /** 有技能标签的岗位数 */
         private long withSkills;

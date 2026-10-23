@@ -4,6 +4,8 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { getJobList, getFilterOptions, getJobDetail, getJobCredibility } from '@/api/job'
 import JobSubmitPanel from '@/components/business/JobSubmitPanel.vue'
+// T104：信任度 L1–L5 解释悬窗（筛选标签行末尾，文字形态）
+import CredibilityLegend from '@/components/business/CredibilityLegend.vue'
 import {
   Search,
   Location,
@@ -763,6 +765,8 @@ onMounted(() => {
                 :class="{ 'filter-tag--active': activeFilters.credibilityLevel === lv }"
                 @click="setFilter('credibilityLevel', lv)"
               >{{ lv }}</button>
+              <!-- T104：L1–L5 是什么意思。标签本身只有四个字母，用户没有解释入口。 -->
+              <CredibilityLegend variant="link" />
             </div>
 
             <!-- T23/P3：来源。T17 时因只有 boss 一个值被去掉，智联接入后重新有意义。
@@ -1070,7 +1074,9 @@ onMounted(() => {
                   </div>
                 </section>
 
-                <section v-if="selectedJob.description" class="detail-section">
+                <!-- T103：读 jdText（真 JD 正文）。description 是标签串
+                     （行业/规模/招聘者），显示在"职位描述"下面等于没写。 -->
+                <section v-if="selectedJob.jdText" class="detail-section">
                   <h4 class="detail-section__title">职位描述</h4>
                   <!-- T78 §0-3（R4-2）：这里原本是
                        v-html="selectedJob.description.replace(/\n/g, '<br>')"
@@ -1083,7 +1089,7 @@ onMounted(() => {
                        所以"原来的换行观感"没丢，丢掉的只有"能执行标签"这件事。
                        这是双保险的第二层；第一层在后端入库前净化
                        （job-service PlainTextSanitizer）。 -->
-                  <div class="detail-desc">{{ selectedJob.description }}</div>
+                  <div class="detail-desc">{{ selectedJob.jdText }}</div>
                 </section>
 
                 <section v-if="selectedJob.welfare" class="detail-section">

@@ -352,7 +352,7 @@ onBeforeUnmount(() => {
         <el-icon class="spider-control__cardIcon"><DataAnalysis /></el-icon>
         数据质量
         <span v-if="quality" class="quality-subtitle">
-          共 {{ quality.total }} 条在线岗位 · 「有 JD」按描述 ≥ {{ quality.jdMinLength }} 字计
+          共 {{ quality.total }} 条在线岗位 · 「有 JD」按 JD 正文（jd_text）≥ {{ quality.jdMinLength }} 字计
         </span>
       </div>
 

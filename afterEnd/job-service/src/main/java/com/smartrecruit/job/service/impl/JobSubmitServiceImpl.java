@@ -51,6 +51,12 @@ public class JobSubmitServiceImpl implements JobSubmitService {
     /** 投稿来源标识。管理端"待审队列"就是按它 + status=0 筛。 */
     public static final String SOURCE_USER_SUBMIT = "user_submit";
 
+    /**
+     * T103：{@code job.jd_source} 的取值之一 —— 用户投稿填写的 JD。
+     * 另两个取值 {@code detail} / {@code raw_fallback} 由 {@code JobIngestServiceImpl} 写入。
+     */
+    private static final String JD_SOURCE_MANUAL = "manual";
+
     // ==================== 逐字段长度上限（与库列宽对齐，宁严不宽） ====================
     // 为什么在应用层卡：MySQL 8 默认严格模式，超长会抛 "Data too long for column"，
     // 而 GlobalExceptionHandler 对数据库异常只回一句"服务器内部错误"（刻意脱敏），
@@ -135,6 +141,16 @@ public class JobSubmitServiceImpl implements JobSubmitService {
         job.setCity(city);
         job.setSalaryRange(salaryRange);
         job.setDescription(safeDescription);
+        // T103：投稿表单里用户填的那一栏，本身**就是 JD 正文**，所以同时写 jd_text。
+        //
+        // 为什么 description 也保留这段正文（而不是留空）：
+        //   1) T19 的 JobDescriptionParser 现在解析的就是它 —— 留空会让投稿岗位的
+        //      身份/等级解析输入从"一段纯文本"变成 null，虽然没有可辨识字段时两者结果
+        //      都是空，但那是"碰巧一样"，不该靠碰巧；
+        //   2) 可回滚：T103 之前这条岗位长什么样，回滚后还是什么样。
+        // 投稿是唯一一处 description 与 jd_text 内容相同的路径，因为它没有采集字段可拼标签串。
+        job.setJdText(safeDescription);
+        job.setJdSource(JD_SOURCE_MANUAL);
         // 经验/学历/行业/规模/福利一律**留空**：投稿表单里没有这些字段，
         // 编造默认值会让可信度分级与筛选维度出现假数据（项目一贯口径：宁缺不编）。
         job.setStatus(0);

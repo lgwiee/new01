@@ -418,6 +418,10 @@ public class JobServiceImpl implements JobService {
         response.setCompanyScale(job.getCompanyScale());
         response.setWelfare(job.getWelfare());
         response.setDescription(job.getDescription());
+        // T103：JD 正文单独一列，详情页"职位描述"读这个。
+        // description 仍然透传（老前端 / 排障要看标签串），但**不是**给人看的正文。
+        response.setJdText(job.getJdText());
+        response.setJdSource(job.getJdSource());
         response.setPublishedAt(job.getPublishedAt());
         response.setSkills(skills);
 
@@ -1261,10 +1265,15 @@ public class JobServiceImpl implements JobService {
     // ==================== T96 任务2：管理端「数据质量」 ====================
 
     /**
-     * 「有 JD」的字符数下界。
+     * 「有 JD」的字符数下界（T100 定，T103 换口径后沿用同一个值）。
      *
      * <p>80 是"够写清岗位职责 + 任职要求"的经验值，<b>不是从数据里推出来的</b>，
      * 所以它会被原样回显在响应里，而不是埋在代码里变成一个魔法数字。
+     *
+     * <p><b>T103 改的是"在哪一列上量这个长度"</b>：以前量 {@code description}，
+     * 而那一列同时存着标签串（`行业：…；规模：…；招聘者：…`），
+     * 长标签串也被算成有 JD（修前实测 boss 121 条、zhilian 56 条纯标签串被计入）。
+     * 现在只量 {@code jd_text} —— 它按定义只放正文。
      */
     private static final int JD_MIN_LENGTH = 80;
 
@@ -1348,7 +1357,9 @@ public class JobServiceImpl implements JobService {
         response.setFresh(fresh);
 
         response.setNote("仅统计 status=1 的在线岗位（与 /api/job/freshness-stats 同口径）；"
-                + "「有 JD」= description 非空且字符数 ≥ " + JD_MIN_LENGTH + "（按字符不是字节）；"
+                + "「有 JD」= jd_text 非空且字符数 ≥ " + JD_MIN_LENGTH + "（按字符不是字节；"
+                + "T103 起只看 jd_text 这一列，不再按 description 算 —— "
+                + "description 存的是行业/规模/招聘者这类标签串，它的长度不代表有 JD）；"
                 + "「有技能」= job_skill 中存在该岗位的记录；"
                 + "新鲜度按采集时间 created_at 分三桶（≤7 天 / 8–30 天 / >30 天），三者互斥。"
                 + "覆盖率低说明采集源返回字段不全，不是系统算错。");
