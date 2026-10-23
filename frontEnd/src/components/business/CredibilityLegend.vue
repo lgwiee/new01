@@ -27,7 +27,7 @@
  * <p><b>阈值一律来自 @/constants/credibility</b>，组件里不写任何数字 ——
  * 悬窗和后端算分口径一旦错位，它会变成最有说服力的错误信息。
  */
-import { ref, watch, onMounted, onBeforeUnmount } from 'vue'
+import { ref, watch, computed, onMounted, onBeforeUnmount } from 'vue'
 import {
   CREDIBILITY_LEVELS,
   CREDIBILITY_BASE_SCORE,
@@ -46,8 +46,26 @@ const props = defineProps({
     type: String,
     default: 'link',
     validator: (v) => ['link', 'icon'].includes(v)
+  },
+  /**
+   * 覆盖默认弹出方向，T106 新增。
+   *
+   * <p>不传 = 沿用原行为（icon 向上、link 向下起），所以列表页/匹配页一个像素都不变。
+   *
+   * <p>为什么需要它：详情页投递区的 ⓘ 挂在页面很靠上的位置，向上弹需要 489px，
+   * 上面只剩 300 多 —— 实测 popover 停在 top 且 top=-17，标题被视口裁掉一行。
+   * 传 'bottom' 让它往下弹，那里空间足够。
+   */
+  placement: {
+    type: String,
+    default: ''
   }
 })
+
+/** 默认方向：icon 向上避免盖住卡片内容；link 从左侧展开。传了 placement 就以传的为准。 */
+const effectivePlacement = computed(() => props.placement
+  || (props.variant === 'icon' ? 'top' : 'bottom-start'))
+
 
 const visible = ref(false)
 /** 点击固定。固定后 hover 移开不关闭，直到 Esc / 点外部 / 再点一次。 */
@@ -201,7 +219,7 @@ const POPPER_OPTIONS = {
     v-if="!isNarrow"
     :visible="visible"
     :width="400"
-    :placement="props.variant === 'icon' ? 'top' : 'bottom-start'"
+    :placement="effectivePlacement"
     :offset="10"
     :popper-options="POPPER_OPTIONS"
     popper-class="cred-legend-popper"

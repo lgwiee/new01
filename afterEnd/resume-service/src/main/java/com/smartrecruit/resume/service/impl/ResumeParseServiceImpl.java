@@ -88,10 +88,13 @@ public class ResumeParseServiceImpl implements ResumeParseService {
         try {
             updateParseState(resume, 0, null);
 
-            if (apiKey == null || apiKey.isBlank()) {
-                throw new IllegalStateException("未配置 ai.api.api-key，无法调用 DeepSeek 解析");
-            }
-
+            // ── T106：先取正文、先判"有没有字"，再管 Key ──────────────────
+            // 顺序是刻意的。改前三步是「查 Key → 取正文 → 判空」，于是**没配 Key 时**
+            // 一份"根本不是简历"的 txt 会先撞上 Key 检查，用户拿到的是
+            // 「未配置 ai.api.api-key，无法调用 DeepSeek 解析」—— 既把内部配置项名
+            // 抖给了前端，又完全没说到点子上（真正的问题是文件里没简历内容）。
+            // 现在把两步纯本地、零成本的判断提到最前面：判定为非简历就直接返回，
+            // 压根不碰 Key，也永远不会有计费调用。
             String text = extractText(resume);
             log.info("简历正文提取完成：resumeId={}, 长度={}", resumeId, text.length());
 
@@ -106,6 +109,16 @@ public class ResumeParseServiceImpl implements ResumeParseService {
                 updateParseState(resume, 2,
                         ResumeErrorCodes.wrap(ResumeErrorCodes.NOT_RECOGNIZED, NOT_RESUME_BY_TEXT));
                 return;
+            }
+
+            // ── T106：到这里才检查 Key ────────────────────────────────
+            // 文案是给用户看的，说"服务暂不可用"就够；具体缺哪个配置项
+            // （ai.api.api-key）只进日志 —— 前端拿到配置项名既没用，也算泄露内部信息。
+            // parse_status 仍是 2（失败），错误码没变，只是措辞换了。
+            if (apiKey == null || apiKey.isBlank()) {
+                log.error("简历解析服务不可用：未配置 ai.api.api-key，无法调用 DeepSeek。resumeId={}",
+                        resumeId);
+                throw new IllegalStateException("简历解析服务暂不可用，请稍后重试");
             }
 
             AiResumeParseResult parsed = deepSeekClient.parse(ResumeParsePrompt.SYSTEM_PROMPT, text, apiKey);
