@@ -72,6 +72,29 @@ public class CrawlTask {
 
     private Integer failed;
 
+    /**
+     * T108：这次任务是否开了「带 JD 采集」（BOSS 详情补正文）。
+     *
+     * <p>落库而不是靠前端记着：任务跑完、页面刷新、换个人来看，
+     * 都得能回答"这批 JD 是哪次任务抓的"。DB 列 {@code with_detail}
+     * TINYINT NOT NULL DEFAULT 0，旧数据自动是 0（那时确实没有这个概念）。
+     */
+    @TableField("with_detail")
+    private Integer withDetail;
+
+    /**
+     * T108：本次新增岗位里，{@code jd_text} 非空的条数。
+     *
+     * <p>为什么必须单独一列：只开 {@link #inserted} 是看不出带 JD 采集有没有成效的 ——
+     * 详情全失败时岗位照样入库，inserted 照样是 15，任务照样显示"成功"，
+     * 但 JD 覆盖率一点没涨。这是静默失败，必须在任务列表上直接暴露成数字。
+     *
+     * <p>注意它不是 {@link #inserted} 的子集计数那么简单：重复跳过的行不计入
+     * （那批早就入过库，算进来会让这个数虚高）。
+     */
+    @TableField("with_jd_count")
+    private Integer withJdCount;
+
     /** 失败或中断原因，成功时为 null */
     @TableField("error_message")
     private String errorMessage;

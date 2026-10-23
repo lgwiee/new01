@@ -1,0 +1,97 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.smartrecruit.job.mapper.JobOfflineReportMapper">
+
+    <!-- ==========================================================================
+         T107 管理端「标注核实」队列。
+
+         为什么用 XML 而不是 @Select：筛选条件是动态的（状态 / 平台 / 时间范围 / 关键词），
+         注解里写 script 会把 SQL 埋进 Java 字符串，改条件时要数引号。
+         本文件的列别名**一律写成 camelCase**，不依赖 map-underscore-to-camel-case 的开关
+         （那边只转换下划线命名，驼峰别名原样返回，两边都不会漂移）。
+
+         排序（工单指定，逐字对应）：
+           reportedCount DESC   优先看被多人标注的
+           firstReportedAt ASC  同次数时，挂得最久的先处理
+           r.id ASC             最后兜一个稳定键，防止同值时分页抖动（翻页出现重复/漏行）
+         ========================================================================== -->
+    <sql id="reviewSelect">
+        SELECT
+            r.id                AS id,
+            r.job_id            AS jobId,
+            j.title             AS jobTitle,
+            j.company_name      AS companyName,
+            j.source            AS source,
+            j.status            AS jobStatus,
+            j.offline_reason    AS jobOfflineReason,
+            r.user_id           AS userId,
+            u.username          AS username,
+            r.reason            AS reason,
+            r.status            AS status,
+            r.created_at        AS createdAt,
+            r.reviewed_at       AS reviewedAt,
+            r.reviewed_by       AS reviewedBy,
+            ru.username         AS reviewedByUsername,
+            r.review_note       AS reviewNote,
+            (SELECT COUNT(*) FROM job_offline_report x  WHERE x.job_id = r.job_id)                    AS reportedCount,
+            (SELECT MIN(x2.created_at) FROM job_offline_report x2 WHERE x2.job_id = r.job_id)         AS firstReportedAt,
+            (SELECT COUNT(*) FROM job_offline_report x3 WHERE x3.job_id = r.job_id AND x3.status = 0) AS pendingCount,
+            EXISTS(SELECT 1 FROM user_report_stat s
+                    WHERE s.user_id = r.user_id
+                      AND s.banned_until IS NOT NULL
+                      AND s.banned_until > NOW())                                                     AS userBanned
+        FROM job_offline_report r
+        LEFT JOIN job j       ON j.id  = r.job_id
+        LEFT JOIN sys_user u  ON u.id  = r.user_id
+        LEFT JOIN sys_user ru ON ru.id = r.reviewed_by
+    </sql>
+
+    <select id="selectReviewPage" resultType="com.smartrecruit.job.dto.OfflineReportRow">
+        <include refid="reviewSelect"/>
+        <where>
+            <if test="status != null">
+                AND r.status = #{status}
+            </if>
+            <if test="source != null and source != ''">
+                AND j.source = #{source}
+            </if>
+            <!-- 时间范围按「标注时间」筛，闭区间：to 当天的 23:59:59 也算在内。
+                 用 r.created_at &lt; DATE_ADD(to, INTERVAL 1 DAY) 而不是 &lt;= to：
+                 to 是 DATE，直接比较会把当天 00:00:00 之后的全部排除掉，
+                 用户选"到今天"却看不到今天的记录 —— 这种差一天最难被发现。 -->
+            <if test="from != null">
+                AND r.created_at &gt;= #{from}
+            </if>
+            <if test="to != null">
+                AND r.created_at &lt; DATE_ADD(#{to}, INTERVAL 1 DAY)
+            </if>
+            <if test="keyword != null and keyword != ''">
+                AND (j.title LIKE CONCAT('%', #{keyword}, '%')
+                     OR j.company_name LIKE CONCAT('%', #{keyword}, '%'))
+            </if>
+        </where>
+        ORDER BY reportedCount DESC, firstReportedAt ASC, r.id ASC
+    </select>
+
+    <!-- 单行回显：管理端点完"确认下架/驳回/忽略"后把这一行的新状态返回给前端，
+         前端就地更新，不用整页重载（重载会丢掉当前的筛选与页码）。 -->
+    <select id="selectReviewRow" resultType="com.smartrecruit.job.dto.OfflineReportRow">
+        <include refid="reviewSelect"/>
+        WHERE r.id = #{id}
+    </select>
+
+    <!-- 顶部统计。一次查询拿全三个数字 —— 三条独立 SQL 之间会有毫秒级时间差，
+         管理员会看到"待核实 5 / 今日恶意 3"这种对不上的组合。 -->
+    <select id="selectStats" resultType="java.util.Map">
+        SELECT
+            (SELECT COUNT(*) FROM job_offline_report WHERE status = 0)                             AS pending,
+            (SELECT COUNT(DISTINCT job_id) FROM job_offline_report WHERE status = 0)               AS pendingJobs,
+            (SELECT COUNT(*) FROM job_offline_report WHERE created_at &gt;= CURDATE())                AS todayNew,
+            (SELECT COUNT(*) FROM job_offline_report
+              WHERE status = 2 AND reviewed_at &gt;= CURDATE()
+                AND review_note LIKE CONCAT('%', #{marker}, '%'))                                  AS todayMalicious,
+            (SELECT COUNT(*) FROM user_report_stat
+              WHERE banned_until IS NOT NULL AND banned_until &gt; NOW())                            AS bannedUsers
+    </select>
+
+</mapper>

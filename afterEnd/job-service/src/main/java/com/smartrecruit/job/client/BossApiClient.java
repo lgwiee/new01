@@ -93,6 +93,22 @@ public class BossApiClient {
             builder.queryParam("delay_max", request.getDelayMax());
         }
 
+        // T108：带 JD 采集。只在明确开启时才传 with_detail ——
+        // 采集端该参数默认 false，多传一个 false 只是把默认值又写了一遍；
+        // 而一旦这里把默认值写成 true，"忘记改回来"就会变成每页慢 5 倍的隐蔽故障。
+        if (Boolean.TRUE.equals(request.getWithDetail())) {
+            builder.queryParam("with_detail", true);
+            // detail_limit 不传：采集端口径是「0 = 与本页条数相同」，
+            // 正是我们要的"这一页有多少补多少"，传死值反而会截断。
+            // 详情间隔只在调用方显式给了才透传，否则用采集端的 4.0/6.0。
+            if (request.getDetailDelayMin() != null) {
+                builder.queryParam("detail_delay_min", request.getDetailDelayMin());
+            }
+            if (request.getDetailDelayMax() != null) {
+                builder.queryParam("detail_delay_max", request.getDetailDelayMax());
+            }
+        }
+
         // encode() 之后一定是纯 ASCII，URI.create 安全
         URI uri = URI.create(builder.encode(StandardCharsets.UTF_8).toUriString());
         log.info("调用采集端: {}", uri);

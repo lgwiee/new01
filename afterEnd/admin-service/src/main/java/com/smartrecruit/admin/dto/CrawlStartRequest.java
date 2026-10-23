@@ -65,4 +65,21 @@ public class CrawlStartRequest {
 
     /** 页间停顿的上限秒数，默认 5.0 */
     private Double delayMax = 5.0;
+
+    /**
+     * T108：是否让采集端<b>逐条取详情补 JD 正文</b>。默认 <b>false</b>。
+     *
+     * <p>为什么默认关：BOSS 列表页不带 JD，补正文要一条一条打详情接口，
+     * 每条间隔 4~6 秒。一页 15 条 = 1~1.5 分钟，30 条就是 3 分钟；
+     * 而且每多打一次详情就多一次撞风控的机会。把它默认开等于把采集时间放大 5 倍，
+     * 用户只会觉得"系统变慢了"，不会想到是开关的锅。
+     *
+     * <p><b>仅 BOSS 支持</b>：智联的检索响应自带正文（T34 已接），猎聘走 raw_text 兜底。
+     * 平台不是 zhipin 时传 true 会被 service 直接拒掉（400），
+     * 而不是让它跑一轮再回一个 {@code aborted} —— 那样用户要等到任务结束才知道白跑。
+     *
+     * <p>注意：这个开关<b>不影响</b> {@link #delayMin}/{@link #delayMax}（翻页间隔），
+     * 详情间隔由采集端自己的 {@code detail_delay_min/max}（默认 4.0/6.0）控制，两套参数各管一段。
+     */
+    private Boolean withDetail = false;
 }

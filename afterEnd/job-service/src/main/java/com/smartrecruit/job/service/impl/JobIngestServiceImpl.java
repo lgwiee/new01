@@ -124,6 +124,10 @@ public class JobIngestServiceImpl implements JobIngestService {
         int inserted = 0;
         int duplicated = 0;
         int failed = 0;
+        // T108：本次新增的岗位里真正带上了 JD 正文的条数。
+        // 只算新增行：重复跳过的那批早就入过库，把它们算进来会让
+        // "本轮写入 JD 的条数"看起来比实际抓到的多。
+        int withJdCount = 0;
         List<String> failures = new ArrayList<>();
         // T92：本次真正写进去的岗位，最后统一算可信度。
         // 为什么不在循环里逐条算 —— 见下面的 computeAndPersistAll 调用处。
@@ -157,6 +161,12 @@ public class JobIngestServiceImpl implements JobIngestService {
                 spiderLogMapper.insert(new SpiderLog(urlHash, item.getSourceUrl(), 1));
                 insertedJobs.add(job);
                 inserted++;
+                // T108：jd_text 是否有值是"带 JD 采集"唯一的成效指标。
+                // 判断放在这里而不是 convertToJob 里返回个标志位：这一层才知道
+                // 这条是不是"新增"，而统计口径要的是新增。
+                if (job.getJdText() != null && !job.getJdText().isBlank()) {
+                    withJdCount++;
+                }
 
             } catch (Exception e) {
                 failed++;
@@ -206,10 +216,10 @@ public class JobIngestServiceImpl implements JobIngestService {
             log.warn("本次入库失败明细: {}", failures);
         }
 
-        log.info("入库完成：拉取 {} 条，新增 {} 条，重复 {} 条，失败 {} 条",
-                items.size(), inserted, duplicated, failed);
+        log.info("入库完成：拉取 {} 条，新增 {} 条，重复 {} 条，失败 {} 条（其中新增带 JD {} 条）",
+                items.size(), inserted, duplicated, failed, withJdCount);
 
-        return new IngestResponse(items.size(), inserted, duplicated, failed);
+        return new IngestResponse(items.size(), inserted, duplicated, failed, withJdCount);
     }
 
     /**

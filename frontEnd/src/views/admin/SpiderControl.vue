@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
+import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Promotion, VideoPause, RefreshRight, Monitor, VideoPlay, DataAnalysis } from '@element-plus/icons-vue'
 import { startSpider, stopSpider, getTaskList, checkCollectorHealth, startCollector, getDataQuality } from '@/api/admin'
@@ -10,8 +10,27 @@ const form = ref({
   // T101：入参从「页数」改成「条数」。30 是后端约定
   // （两个都不传时的默认值），这里显式给上，避免"页面默认值"和"服务端默认值"两套。
   count: 30,
-  platform: 'zhipin'
+  platform: 'zhipin',
+  // T108：带 JD 采集。默认关 —— BOSS 列表页不带 JD，补正文要逐条打详情，
+  // 每页 15 条约多花 1–2 分钟，而且多一次详情就多一次撞风控的机会。
+  withDetail: false
 })
+
+/**
+ * T108：只有 BOSS 能带 JD。
+ * 智联的检索响应自带正文（不用补），猎聘走原始 JSON 兜底 —— 给它们开这个开关，
+ * 采集端会回 aborted，后端也会直接 400 拒掉。所以切到非 BOSS 平台时自动关掉，
+ * 而不是让用户带着一个已经失效的开关去点"启动采集"。
+ */
+watch(
+  () => form.value.platform,
+  (platform) => {
+    if (platform !== 'zhipin') form.value.withDetail = false
+  }
+)
+
+/** 开关是否可用（仅 BOSS 平台） */
+const jdSwitchEnabled = computed(() => form.value.platform === 'zhipin')
 
 /**
  * 各平台单页条数 —— **必须与后端 CrawlTaskServiceImpl#PLATFORM_PAGE_SIZE 保持一致**。
@@ -177,7 +196,11 @@ const handleStart = async () => {
       // 按页数跑也能得到相近的量（换算规则两边一致）。
       count: form.value.count,
       pages: plannedPages.value,
-      platform: form.value.platform
+      platform: form.value.platform,
+      // T108：只在 BOSS + 开关打开时才为 true。
+      // 显式传 false 而不是省略：后端的默认值也是 false，写出来是为了让
+      // "这次任务没带 JD"在请求体里就是可核对的，不依赖两边的默认值恰好一致。
+      withDetail: jdSwitchEnabled.value && form.value.withDetail === true
     })
     if (res.code === 200) {
       ElMessage.success('采集任务已启动')
@@ -453,6 +476,18 @@ onBeforeUnmount(() => {
           />
           <p class="spider-control__convert">{{ countHint }}</p>
         </div>
+        <!-- T108：带 JD 采集开关。默认关 —— 它不是"更完整的选项"，
+             而是"慢 5 倍、风控风险更高"的代价，必须由人明确选择。 -->
+        <div class="spider-control__field spider-control__field--jd">
+          <label class="spider-control__label">同时抓取职位描述（JD，BOSS 专用，较慢）</label>
+          <el-switch v-model="form.withDetail" :disabled="!jdSwitchEnabled" />
+          <p v-if="form.withDetail" class="spider-control__jdHint">
+            每页约多花 1–2 分钟；连续 2 条失败会自动停
+          </p>
+          <p v-else-if="!jdSwitchEnabled" class="spider-control__convert">
+            仅 BOSS 直聘支持（智联自带正文、猎聘走原始 JSON）
+          </p>
+        </div>
         <div class="spider-control__field spider-control__field--action">
           <el-button
             type="primary"
@@ -484,6 +519,8 @@ onBeforeUnmount(() => {
             <div class="running-item__title">
               <span class="running-item__query">{{ task.query }}</span>
               <span class="running-item__meta">{{ task.city || '默认城市' }} · 计划 {{ task.targetCount ?? 0 }} 条 · 已抓 {{ task.fetched ?? 0 }} 条</span>
+              <!-- T108：运行中也要能看出这次在补 JD，否则"怎么这么慢"永远解释不清 -->
+              <el-tag v-if="task.withDetail === 1" size="small" type="warning" effect="plain">带 JD</el-tag>
             </div>
             <el-button
               type="danger"
@@ -495,7 +532,7 @@ onBeforeUnmount(() => {
               停止采集
             </el-button>
           </div>
-          <div class="running-item__progress">
+          <div class="running-item__progress" :class="{ 'is-jd': task.withDetail === 1 }">
             <div class="progress-cell">
               <span class="progress-cell__num">{{ task.fetched ?? 0 }}</span>
               <span class="progress-cell__label">已抓取</span>
@@ -511,6 +548,11 @@ onBeforeUnmount(() => {
             <div class="progress-cell">
               <span class="progress-cell__num progress-cell__num--danger">{{ task.failed ?? 0 }}</span>
               <span class="progress-cell__label">失败</span>
+            </div>
+            <!-- T108：只有开了带 JD 的任务才多这一格 -->
+            <div v-if="task.withDetail === 1" class="progress-cell">
+              <span class="progress-cell__num progress-cell__num--jd">{{ task.withJdCount ?? 0 }}</span>
+              <span class="progress-cell__label">已补 JD</span>
             </div>
           </div>
         </div>
@@ -546,9 +588,12 @@ onBeforeUnmount(() => {
         <el-table-column label="状态" width="100" align="center">
           <template #default="{ row }">
             <!-- 2026-10-21：失败任务必须能看原因（悬停显示 errorMessage），
-                 之前只显示一个"失败"红标，用户完全不知道为什么失败 -->
+                 之前只显示一个"失败"红标，用户完全不知道为什么失败。
+                 T108：判定条件从 status===2 放宽成"有 errorMessage 就显示" ——
+                 带 JD 采集被安全阀中止时，任务状态仍是"成功"（数据已入库），
+                 但中止原因写在 errorMessage 里，条件写死 2 会把它藏掉。 -->
             <el-tooltip
-              :disabled="row.status !== 2 || !row.errorMessage"
+              :disabled="!row.errorMessage"
               :content="row.errorMessage || ''"
               placement="top"
             >
@@ -560,6 +605,11 @@ onBeforeUnmount(() => {
                  Connection refused / 8000 即判定），不用悬停也能看懂。 -->
             <div v-if="looksLikeCollectorDown(row)" class="collector-down-hint">
               采集端未启动，点上方「启动采集端」
+            </div>
+            <!-- T108：成功但带备注 = 带 JD 采集被安全阀中止（数据已入库、JD 没补全）。
+                 绿色"成功"配上这句话，才不会让人以为 JD 也抓全了。 -->
+            <div v-if="row.status === 1 && row.errorMessage" class="collector-abort-hint">
+              采集提前中止，悬停看原因
             </div>
           </template>
         </el-table-column>
@@ -577,6 +627,20 @@ onBeforeUnmount(() => {
         <el-table-column label="失败" width="80" align="center">
           <template #default="{ row }">
             <span :class="{ 'num-danger': (row.failed ?? 0) > 0 }">{{ row.failed ?? 0 }}</span>
+          </template>
+        </el-table-column>
+        <!-- T108：带 JD 标记 + 本轮补到的条数。
+             为什么要单独一列：开了带 JD 之后，只看"新增"是看不出成效的 ——
+             详情全失败时岗位照样入库，新增照样是 15，但 JD 一条没补上。 -->
+        <el-table-column label="带 JD" width="104" align="center">
+          <template #default="{ row }">
+            <template v-if="row.withDetail === 1">
+              <el-tag size="small" type="warning" effect="plain">带 JD</el-tag>
+              <div v-if="row.status !== 0" class="jd-count">
+                补到 {{ row.withJdCount ?? 0 }} 条
+              </div>
+            </template>
+            <span v-else class="op-done">—</span>
           </template>
         </el-table-column>
         <el-table-column label="开始时间" width="170">
@@ -701,6 +765,22 @@ onBeforeUnmount(() => {
   font-size: 12px;
   color: #ef4444;
   line-height: 1.4;
+}
+
+/* T108：成功但带备注（带 JD 采集被安全阀中止）时的提示，用警示色而非报错红 */
+.collector-abort-hint {
+  margin-top: 4px;
+  font-size: 12px;
+  color: #b45309;
+  line-height: 1.4;
+}
+
+/* T108：「带 JD」列下方补到的条数 */
+.jd-count {
+  margin-top: 2px;
+  font-size: 12px;
+  color: #78716c;
+  white-space: nowrap;
 }
 
 .spider-control__stat strong {
@@ -911,6 +991,22 @@ onBeforeUnmount(() => {
   min-width: 250px;
 }
 
+/* T108：带 JD 开关。标签本身就是一句完整的话（含"较慢"的代价提示），
+   所以给到 280px，否则在 1024px 下会被压成两行、和 switch 错位。 */
+.spider-control__field--jd {
+  flex: 0 0 280px;
+  min-width: 280px;
+}
+
+/* 开启后的代价提示：用警示色（#b45309），和普通灰色说明区分开 ——
+   这句话是在提醒"会变慢 + 会自动停"，不是中性信息。 */
+.spider-control__jdHint {
+  margin: 0;
+  font-size: 12px;
+  color: #b45309;
+  line-height: 1.5;
+}
+
 .spider-control__convert {
   margin: 0;
   font-size: 12px;
@@ -993,6 +1089,11 @@ onBeforeUnmount(() => {
   gap: 8px;
 }
 
+/* T108：开了带 JD 的任务多一格「已补 JD」，列数跟着变 */
+.running-item__progress.is-jd {
+  grid-template-columns: repeat(5, 1fr);
+}
+
 .progress-cell {
   display: flex;
   flex-direction: column;
@@ -1021,6 +1122,11 @@ onBeforeUnmount(() => {
 
 .progress-cell__num--danger {
   color: #ef4444;
+}
+
+/* T108：已补 JD 用橙色（数据质量卡片的 JD 就是这个色，保持同一套语义） */
+.progress-cell__num--jd {
+  color: #f97316;
 }
 
 .progress-cell__label {

@@ -54,6 +54,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -697,13 +698,70 @@ public class JobServiceImpl implements JobService {
         if (request.getSource() != null && !request.getSource().isBlank()) {
             wrapper.eq(Job::getSource, request.getSource().trim());
         }
-        wrapper.orderByDesc(Job::getCreatedAt).orderByDesc(Job::getId);
+
+        // T107：只看"有用户标注"的岗位。
+        // 用 inSql 而不是 join：MP 的 LambdaQueryWrapper 不支持 join，而这里只需要
+        // "id 出现在标注表里"这一个条件；子查询走 idx_job，1447 行的量级下等价于一次索引查找。
+        // 判据不看标注状态（理由见 JobQueryRequest#hasReport 的注释）。
+        if (Boolean.TRUE.equals(request.getHasReport())) {
+            wrapper.inSql(Job::getId, "SELECT job_id FROM job_offline_report GROUP BY job_id");
+        }
+
+        // T107：排序。只认 reportCount 一个值（避免把前端传来的字符串直接拼进 ORDER BY），
+        // 其余情况保持原排序 —— 不传 sortBy 时与改前完全一致。
+        //
+        // 为什么"按标注数排序"不能用 wrapper.orderByDesc 实现：标注数是一个跨表聚合值，
+        // job 表里没有这一列。用 last() 拼一段常量 SQL 是这里能做真实（跨页）排序的最小代价；
+        // 排序里再兜 created_at / id 两个键，是为了让同标注数的行有稳定顺序，
+        // 否则翻页时会出现"第 1 页看到过的行又出现在第 2 页"。
+        if ("reportCount".equalsIgnoreCase(request.getSortBy())) {
+            wrapper.last("ORDER BY (SELECT COUNT(*) FROM job_offline_report r WHERE r.job_id = job.id) DESC, "
+                    + "created_at DESC, id DESC");
+        } else {
+            wrapper.orderByDesc(Job::getCreatedAt).orderByDesc(Job::getId);
+        }
 
         IPage<Job> result = jobMapper.selectPage(page, wrapper);
         // T23/P0：管理端也要能看出"哪些行太久没刷"。只补新鲜度，不跑身份与可信度 ——
         // 管理端列表不需要那两个，跑它们意味着每次翻页多打 3 条 SQL。
         applyFreshness(result.getRecords());
+        // T107：补标注数（一次 group by，与条数无关；不逐行查）
+        applyReportCounts(result.getRecords());
         return result;
+    }
+
+    /**
+     * T107：给管理端当前页的岗位补「被标注次数 / 待核实数」。
+     *
+     * <p>一次 {@code GROUP BY job_id} 拿全，和 {@code countSkillsByJob} 同一个思路：
+     * 逐行查的话，一页 10 条就是 10 次 SQL，翻一页再 10 次。
+     *
+     * <p>查不到的岗位<b>填 0</b> 而不是留 null —— 前端表格里 null 会显示成空白，
+     * 而"0 次标注"和"这个字段没加载"是两件完全不同的事，不能让它们长得一样。
+     */
+    private void applyReportCounts(List<Job> jobs) {
+        if (jobs == null || jobs.isEmpty()) {
+            return;
+        }
+        List<Long> ids = jobs.stream().map(Job::getId).filter(Objects::nonNull).toList();
+        if (ids.isEmpty()) {
+            return;
+        }
+        Map<Long, int[]> stats = new HashMap<>();
+        for (Map<String, Object> row : jobMapper.countReportsByJobIds(ids)) {
+            Object jobId = row.get("jobId");
+            if (!(jobId instanceof Number idNum)) {
+                continue;
+            }
+            int total = row.get("cnt") instanceof Number c ? c.intValue() : 0;
+            int pending = row.get("pendingCnt") instanceof Number p ? p.intValue() : 0;
+            stats.put(idNum.longValue(), new int[]{total, pending});
+        }
+        for (Job job : jobs) {
+            int[] s = stats.get(job.getId());
+            job.setReportCount(s == null ? 0 : s[0]);
+            job.setPendingReportCount(s == null ? 0 : s[1]);
+        }
     }
 
     @Override

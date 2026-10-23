@@ -236,4 +236,23 @@ public class Job {
     /** 新鲜度档位：FRESH / AGING / STALE / VERY_STALE / UNKNOWN */
     @TableField(exist = false)
     private String freshnessLevel;
+
+    // ==================== T107：用户标注数（计算字段，不落库） ====================
+    // 与上面同样用 exist=false：标注数住在 job_offline_report 里，
+    // 它是一条**派生统计**，不是 job 行的属性。为了"列表能显示标注数"而给 job 加列，
+    // 就要在每个标注/核实动作里维护计数 —— 那是一份必然和明细对不上的冗余。
+
+    /**
+     * 该岗位被用户标注的总次数（所有状态都算）。
+     *
+     * <p>只在**管理端列表**填充（{@code JobServiceImpl#applyReportCounts}），
+     * 求职端列表不查它 —— 求职者不需要知道"多少人报过这条岗位下架"，
+     * 而且那会让列表多一次聚合查询。
+     */
+    @TableField(exist = false)
+    private Integer reportCount;
+
+    /** 该岗位当前还有几条待核实（管理端列表用；0 表示队列里没有它的待办）。 */
+    @TableField(exist = false)
+    private Integer pendingReportCount;
 }

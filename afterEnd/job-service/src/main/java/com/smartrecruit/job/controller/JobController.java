@@ -24,11 +24,16 @@ import com.smartrecruit.job.dto.JobQueryRequest;
 import com.smartrecruit.job.dto.JobStatusRequest;
 import com.smartrecruit.job.dto.JobSubmitRequest;
 import com.smartrecruit.job.dto.JobSubmitResponse;
+import com.smartrecruit.job.dto.OfflineReportRequest;
+import com.smartrecruit.job.dto.OfflineReportResponse;
+import com.smartrecruit.job.dto.OfflineReportStatusResponse;
 import com.smartrecruit.job.dto.RefreshRequest;
 import com.smartrecruit.job.entity.Job;
+import com.smartrecruit.job.exception.OfflineReportException;
 import com.smartrecruit.job.exception.SubmitRateLimitedException;
 import com.smartrecruit.job.util.RefreshConstants;
 import com.smartrecruit.job.service.JobIngestService;
+import com.smartrecruit.job.service.JobOfflineReportService;
 import com.smartrecruit.job.service.JobService;
 import com.smartrecruit.job.service.JobSubmitService;
 import lombok.RequiredArgsConstructor;
@@ -50,6 +55,8 @@ public class JobController {
     private final JobIngestService jobIngestService;
     /** T78 ④：用户投稿（与采集入库是两件事，见 JobSubmitService 的类注释）。 */
     private final JobSubmitService jobSubmitService;
+    /** T107：用户标注"这个岗位已下架"（只进核实队列，不直接改岗位状态）。 */
+    private final JobOfflineReportService offlineReportService;
 
     /**
      * 求职端岗位列表（T91 起瘦身：返回 {@link JobListItemVO}，不含 rawText ——
@@ -219,6 +226,64 @@ public class JobController {
     @PostMapping("/{jobId}/seen")
     public Result<Map<String, Object>> reportSeen(@PathVariable Long jobId) {
         return Result.success(jobService.reportSeen(jobId));
+    }
+
+    // ==================== T107：岗位下架标注（用户端） ====================
+    // 这条链路与上面两条"采集器上报"是**完全不同的主体**：
+    //   /miss、/seen 是采集器用管理员 token 报"我爬到的页面还在不在"；
+    //   /offline-report 是**求职者**用他自己的 token 报"我点进去发现它下架了"。
+    // 两者都会影响岗位的可见性，但语义不同 —— 用户标注**不直接改 status**，
+    // 只进核实队列，由管理员确认（避免一个人点一下就把岗位摘掉）。
+
+    /**
+     * 标注"这个岗位已下架"（登录用户）。
+     *
+     * <p><b>幂等</b>：同一用户对同一岗位重复提交，返回<b>既有记录</b>（{@code duplicate=true}），
+     * 不报错、也不消耗当天限额 —— 用户点第二下不该被当成第二次上报。
+     *
+     * <p><b>返回</b> {@code {reportId, remainingToday, duplicate, status, message}}；
+     * 超限返回业务码 <b>429 + REPORT_LIMIT_EXCEEDED</b>，被封禁返回 <b>403 + REPORT_BANNED</b>
+     * （HTTP 仍为 200，与本项目"业务上不同意走 body.code"的主口径一致，见 {@code TokenAuth}）。
+     *
+     * <p>身份只从 token 取：请求体里没有 userId，路径里的 jobId 由服务端校验是否存在。
+     */
+    @PostMapping("/{jobId}/offline-report")
+    public Result<OfflineReportResponse> reportOffline(
+            @PathVariable Long jobId,
+            @RequestBody(required = false) OfflineReportRequest body,
+            @RequestHeader(value = JwtUtils.HEADER_NAME, required = false) String authorization) {
+        Long userId = TokenAuth.userId(authorization);
+        if (userId == null) {
+            return TokenAuth.unauthorized();
+        }
+        try {
+            return Result.success(offlineReportService.report(jobId, userId,
+                    body == null ? null : body.getReason()));
+        } catch (OfflineReportException e) {
+            // 只接自己那一个异常类型：429 是"今天标够了"，403 是"你被限制了"，
+            // 两者的用户动作完全不同（明天再来 vs 找管理员），不能混成一个 500。
+            log.info("[T107] 标注被拒绝：jobId={}, userId={}, code={}, reason={}",
+                    jobId, userId, e.getCodeName(), e.getMessage());
+            return Result.error(e.getCode(), e.getCodeName() + ": " + e.getMessage());
+        }
+    }
+
+    /**
+     * 查询"我对这个岗位的标注状态"（登录用户）。
+     *
+     * <p>为什么需要一个 GET：详情页一打开就要决定入口长什么样 ——
+     * 「标注：这个岗位已下架」/「已标注，等待核实」/ 置灰的"已被限制"。
+     * 这三态都依赖服务端（换设备、清缓存、管理员解除封禁之后前端本地存的全是假的）。
+     */
+    @GetMapping("/{jobId}/offline-report")
+    public Result<OfflineReportStatusResponse> offlineReportStatus(
+            @PathVariable Long jobId,
+            @RequestHeader(value = JwtUtils.HEADER_NAME, required = false) String authorization) {
+        Long userId = TokenAuth.userId(authorization);
+        if (userId == null) {
+            return TokenAuth.unauthorized();
+        }
+        return Result.success(offlineReportService.status(jobId, userId));
     }
 
     /** 岗位类型分布，供大盘饼图使用 */

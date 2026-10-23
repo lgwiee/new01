@@ -133,6 +133,17 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
             pages = pagesFor(targetCount, pageSize);
         }
 
+        // T108：「带 JD 采集」只有 BOSS 走得通。
+        // 采集端对非 zhipin 平台会返回 aborted="with_detail 仅支持 BOSS(zhipin)"，
+        // 但那是跑完一轮之后才知道 —— 与其让用户等一个必然失败的任务，
+        // 不如在这里直接拒掉（400）。这是"明确报错 > 静默降级"的一次应用。
+        boolean withDetail = Boolean.TRUE.equals(request.getWithDetail());
+        if (withDetail && !"zhipin".equals(platform)) {
+            throw new IllegalArgumentException(
+                    "「带 JD 采集」仅支持 BOSS 直聘（zhipin）—— 智联的检索响应本来就带正文，"
+                            + "猎聘走原始 JSON 兜底，都不需要逐条打详情。当前平台：" + platform);
+        }
+
         CrawlTask task = new CrawlTask();
         task.setQuery(request.getQuery().trim());
         task.setCity(request.getCity());
@@ -144,6 +155,10 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
         task.setInserted(0);
         task.setDuplicated(0);
         task.setFailed(0);
+        // T108：开关本身也要落库 —— 任务跑完之后，页面刷新/换人来看，
+        // 仍然要能回答"这批 JD 是哪次任务抓的、这次任务开没开带 JD"。
+        task.setWithDetail(withDetail ? 1 : 0);
+        task.setWithJdCount(0);
         task.setStartedAt(LocalDateTime.now());
         task.setCreatedAt(LocalDateTime.now());
         crawlTaskMapper.insert(task);
@@ -154,11 +169,12 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
         // 这里刻意不挂 @Transactional：insert 提交后再交给线程，
         // 否则后台线程可能比事务先跑，按 id 查不到刚建的任务。
         Long taskId = task.getId();
-        executor.submit(() -> runTask(taskId, platform, pageSize, targetCount, delayMin, delayMax, authorization));
+        executor.submit(() -> runTask(taskId, platform, pageSize, targetCount, delayMin, delayMax,
+                withDetail, authorization));
 
-        log.info("采集任务已创建：taskId={}, query={}, city={}, platform={}, 目标={}条, 计划={}页（每页{}条）, 调用方身份已透传={}",
+        log.info("采集任务已创建：taskId={}, query={}, city={}, platform={}, 目标={}条, 计划={}页（每页{}条）, 带JD={}, 调用方身份已透传={}",
                 taskId, task.getQuery(), task.getCity(), platform, targetCount, pages, pageSize,
-                authorization != null && !authorization.isBlank());
+                withDetail, authorization != null && !authorization.isBlank());
         return task;
     }
 
@@ -185,7 +201,7 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
     // ==================== 后台执行 ====================
 
     private void runTask(Long taskId, String platform, int pageSize, int targetCount,
-                         double delayMin, double delayMax, String authorization) {
+                         double delayMin, double delayMax, boolean withDetail, String authorization) {
         CrawlTask task = crawlTaskMapper.selectById(taskId);
         if (task == null) {
             log.warn("采集任务不存在，跳过执行：taskId={}", taskId);
@@ -200,6 +216,10 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
         int inserted = 0;
         int duplicated = 0;
         int failed = 0;
+        // T108：本轮新增岗位里带 JD 正文的累计条数（可跨页累加）。
+        int withJd = 0;
+        // T108：采集端安全阀的触发原因。非 null 表示"带 JD 采集提前停了"。
+        String abortReason = null;
 
         try {
             for (int page = 1; page <= pages; page++) {
@@ -207,7 +227,7 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
                 // 不判的话会白白抓完第一页才停。
                 if (cancelled.contains(taskId)) {
                     finish(taskId, CrawlTask.STATUS_STOPPED,
-                            targetCount, fetched, inserted, duplicated, failed, "任务被手动停止");
+                            targetCount, fetched, inserted, duplicated, failed, withJd, "任务被手动停止");
                     return;
                 }
 
@@ -220,8 +240,9 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
                 }
                 int requestCount = Math.min(remaining, pageSize);
 
-                List<Map<String, Object>> items = collectorClient.searchOnePage(
-                        task.getQuery(), task.getCity(), page, platform, requestCount);
+                CollectorClient.PageResult pageResult = collectorClient.searchPage(
+                        task.getQuery(), task.getCity(), page, platform, requestCount, withDetail);
+                List<Map<String, Object>> items = pageResult.getItems();
 
                 if (items.isEmpty()) {
                     // 该页没数据通常意味着已经翻到末尾（或该城市该关键词库存不足），属于正常结束
@@ -235,9 +256,28 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
                 inserted += intOf(result, "inserted");
                 duplicated += intOf(result, "duplicated");
                 failed += intOf(result, "failed");
+                // T108：job-service 现在会回报"新增里带 JD 的有几条"。
+                // 老版本 job-service 的响应里没有这个键，intOf 返回 0 —— 不会炸，
+                // 只是这一列显示 0，与"确实一条没抓到"看起来一样，属于已知的兼容代价。
+                withJd += intOf(result, "withJd");
 
                 // 每页都回写进度，前端轮询就能看到实时结果，不用等任务结束
-                updateProgress(taskId, fetched, inserted, duplicated, failed);
+                updateProgress(taskId, fetched, inserted, duplicated, failed, withJd);
+
+                // T108：安全阀检查放在入库<b>之后</b>。
+                // 采集端中止时，页面上那批列表数据是完整的（只是后面的 JD 没补上），
+                // 先入库再停，才不会把"已经拿到手的十五条岗位"白白丢掉。
+                if (withDetail) {
+                    String aborted = pageResult.getAborted();
+                    if (aborted != null) {
+                        abortReason = aborted;
+                        log.warn("带 JD 采集被安全阀中止：taskId={}, page={}, 原因={}, 本页尝试={}, 成功={}",
+                                taskId, page, aborted,
+                                pageResult.getDetailAttempted(), pageResult.getDetailOk());
+                        // 不能再往下翻页：风控状态下继续请求只会把账号问题拖得更严重。
+                        break;
+                    }
+                }
 
                 // 抓满即停：后面的页再抓也是多余的，还多承担一次风控风险
                 if (fetched >= targetCount) {
@@ -248,7 +288,7 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
 
                 if (page < pages && cancelled.contains(taskId)) {
                     finish(taskId, CrawlTask.STATUS_STOPPED,
-                            targetCount, fetched, inserted, duplicated, failed, "任务被手动停止");
+                            targetCount, fetched, inserted, duplicated, failed, withJd, "任务被手动停止");
                     return;
                 }
 
@@ -257,12 +297,22 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
                 }
             }
 
-            finish(taskId, CrawlTask.STATUS_SUCCESS, targetCount, fetched, inserted, duplicated, failed, null);
+            if (abortReason != null) {
+                // 中止原因必须写进 error_message。
+                // 写成"成功"是因为岗位数据确实入库了，但**绝不能把原因吞掉** ——
+                // 否则页面上就是一个绿色的"成功 15 条、JD 0 条"，没人知道是风控掐断的。
+                finish(taskId, fetched == 0 ? CrawlTask.STATUS_FAILED : CrawlTask.STATUS_SUCCESS,
+                        targetCount, fetched, inserted, duplicated, failed, withJd,
+                        "带 JD 采集已中止：" + abortReason);
+            } else {
+                finish(taskId, CrawlTask.STATUS_SUCCESS, targetCount, fetched, inserted, duplicated,
+                        failed, withJd, null);
+            }
 
         } catch (Exception e) {
             log.error("采集任务执行失败：taskId=" + taskId, e);
             finish(taskId, CrawlTask.STATUS_FAILED, targetCount, fetched, inserted, duplicated, failed,
-                    truncate(messageOf(e), 500));
+                    withJd, truncate(messageOf(e), 500));
         } finally {
             cancelled.remove(taskId);
         }
@@ -299,13 +349,15 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
         return result.getData() == null ? Collections.emptyMap() : result.getData();
     }
 
-    private void updateProgress(Long taskId, int fetched, int inserted, int duplicated, int failed) {
+    private void updateProgress(Long taskId, int fetched, int inserted, int duplicated, int failed,
+                                int withJdCount) {
         crawlTaskMapper.update(null, new LambdaUpdateWrapper<CrawlTask>()
                 .eq(CrawlTask::getId, taskId)
                 .set(CrawlTask::getFetched, fetched)
                 .set(CrawlTask::getInserted, inserted)
                 .set(CrawlTask::getDuplicated, duplicated)
-                .set(CrawlTask::getFailed, failed));
+                .set(CrawlTask::getFailed, failed)
+                .set(CrawlTask::getWithJdCount, withJdCount));
     }
 
     /**
@@ -316,7 +368,7 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
      * 就清不掉，任务会一直挂着一句过期报错。
      */
     private void finish(Long taskId, int status, int targetCount, int fetched, int inserted,
-                        int duplicated, int failed, String errorMessage) {
+                        int duplicated, int failed, int withJdCount, String errorMessage) {
         crawlTaskMapper.update(null, new LambdaUpdateWrapper<CrawlTask>()
                 .eq(CrawlTask::getId, taskId)
                 .set(CrawlTask::getStatus, status)
@@ -324,13 +376,16 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
                 .set(CrawlTask::getInserted, inserted)
                 .set(CrawlTask::getDuplicated, duplicated)
                 .set(CrawlTask::getFailed, failed)
+                .set(CrawlTask::getWithJdCount, withJdCount)
                 .set(CrawlTask::getErrorMessage, errorMessage)
                 .set(CrawlTask::getFinishedAt, LocalDateTime.now()));
 
         // T101：日志同时给出"目标"与"实际"，这两个数不等是常态（库存不足/风控/末页），
         // 只打实际拉取数会让人以为"设 100 只给了 40"是 bug。
-        log.info("采集任务结束：taskId={}, status={}, 目标={}条, 实际拉取={}条, 新增={}, 重复={}, 失败={}",
-                taskId, status, targetCount, fetched, inserted, duplicated, failed);
+        // T108：带 JD 的条数一并打出来 —— 它是"带 JD 采集到底有没有用"的唯一证据。
+        log.info("采集任务结束：taskId={}, status={}, 目标={}条, 实际拉取={}条, 新增={}, 重复={}, 失败={}, 新增带JD={}{}",
+                taskId, status, targetCount, fetched, inserted, duplicated, failed, withJdCount,
+                errorMessage == null ? "" : ", 备注=" + errorMessage);
     }
 
     // ==================== T101：条数 ↔ 页数 的换算 ====================

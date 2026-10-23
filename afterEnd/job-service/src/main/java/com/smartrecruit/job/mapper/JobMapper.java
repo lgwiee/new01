@@ -173,6 +173,30 @@ public interface JobMapper extends BaseMapper<Job> {
     List<Map<String, Object>> countSkillsByJob();
 
     /**
+     * T107：一批岗位各自被用户标注的次数 + 其中待核实的条数。
+     *
+     * <p>一次 group by 拿全（与 {@link #countSkillsByJob} 同一个思路）：
+     * 管理端列表一页 10 条，逐条查就是 10 次 SQL，翻一页再来 10 次。
+     *
+     * <p>{@code SUM(status = 0)} 在 MySQL 里返回 DECIMAL，用 {@code COUNT(CASE WHEN ...)}
+     * 更稳（整数类型，JDBC 直接映射成 Long），也避免了"0 行时 SUM 返回 NULL"这个坑。
+     *
+     * @param ids 当前页的岗位 id（调用方已保证非空）
+     * @return 每项形如 {@code {jobId: 219, cnt: 3, pendingCnt: 1}}；没有标注的岗位不会出现
+     */
+    @Select({
+            "<script>",
+            "SELECT job_id AS jobId, COUNT(*) AS cnt,",
+            "       COUNT(CASE WHEN status = 0 THEN 1 END) AS pendingCnt",
+            "  FROM job_offline_report",
+            " WHERE job_id IN",
+            "<foreach collection='ids' item='id' open='(' separator=',' close=')'>#{id}</foreach>",
+            " GROUP BY job_id",
+            "</script>"
+    })
+    List<Map<String, Object>> countReportsByJobIds(@Param("ids") List<Long> ids);
+
+    /**
      * T96 任务1：批量可信度专用 —— 一次取回 N 条岗位，<b>只取评估真正要读的列</b>。
      *
      * <p><b>为什么不用 {@code selectBatchIds}</b>：那会 SELECT *，把 {@code raw_text}

@@ -47,6 +47,33 @@ public class IngestRequest {
     /** 翻页最大间隔秒数，默认 5.0 */
     private Double delayMax = 5.0;
 
+    // ==================== T108：带 JD 采集（withDetail） ====================
+
+    /**
+     * 是否让采集端<b>逐条取详情补 JD 正文</b>。
+     *
+     * <p><b>默认必须是 false</b>：BOSS 列表页不带 JD，补正文要一条一条打详情接口，
+     * 每条间隔 4~6 秒 —— 一页 15 条就是 1~1.5 分钟，比不补慢 5 倍以上，
+     * 而且每多打一次详情就多一次撞风控的机会。绝不能默认开。
+     *
+     * <p>只有 {@code platform=boss/zhipin} 支持：智联的检索响应自带正文，
+     * 猎聘走 raw_text 兜底，给它们开这个开关采集端会直接回
+     * {@code aborted="with_detail 仅支持 BOSS(zhipin)"}。
+     */
+    private Boolean withDetail = false;
+
+    /**
+     * 详情请求的间隔下限/上限（秒），null = 不传，用采集端默认 4.0 / 6.0。
+     *
+     * <p>注意这跟 {@link #delayMin}/{@link #delayMax} <b>不是一回事</b>：
+     * 那两个管的是<b>翻页</b>间隔，这两个管的是<b>页内逐条详情</b>的间隔。
+     * 两套参数各管一段，不要合并。
+     */
+    private Double detailDelayMin;
+
+    /** 详情请求的间隔上限（秒），null = 用采集端默认 6.0 */
+    private Double detailDelayMax;
+
     /**
      * 手工导入的原始文本。非空时进入导入模式，忽略 query/city 等采集参数。
      * 文本可以是纯 JSON 数组，也可以混着命令行输出——服务端会自动截取

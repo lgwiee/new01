@@ -93,7 +93,20 @@ public class SecurityConfig {
                 // 一是无谓占带宽，二是缓存文件是全站共用的判定依据，
                 // "谁能改这份数据"就该跟"谁能改库"同级 —— 所以按管理员收口。
                 // 注意：检查本身（GET /api/job/link-check）不出网，只需登录，不在此列。
-                AdminOnlyAuthFilter.rule("POST", "/api/job/link-check/refresh")
+                AdminOnlyAuthFilter.rule("POST", "/api/job/link-check/refresh"),
+
+                // ===== T107：管理端「标注核实」队列 =====
+                // 这一组端点会改**岗位可见性**（确认下架 → status=0 并写 offline_reason）、
+                // 写用户封禁（banned_until，最长到 9999-12-31）、发站内通知，
+                // 权限等级与 PUT /api/job/*/status 同级，必须 admin-only。
+                //
+                // 为什么用 ** 一次覆盖整组，而不是像上面那样逐条登记：
+                // 它们属于**同一个功能**（list / stats / {id} / confirm-offline / reject / ignore / unban），
+                // 逐条登记意味着以后新增一个动作（比如"批量确认"）时，
+                // 忘登记就等于开了一扇匿名可写的窗 —— 而这扇窗不会报错。
+                // 反过来，用户端的 POST/GET /api/job/{jobId}/offline-report **不在**这条规则里
+                // （路径段数不同，AntPathMatcher 不会误命中），它只需登录，由下面的 LoginRequiredAuthFilter 兜。
+                AdminOnlyAuthFilter.rule("*", "/api/job/admin/offline-report/**")
         ));
     }
 

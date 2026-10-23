@@ -87,6 +87,22 @@ public class CollectorClient {
      */
     public List<Map<String, Object>> searchOnePage(String query, String city, int page,
                                                    String platform, int count) {
+        return searchPage(query, city, page, platform, count, false).getItems();
+    }
+
+    /**
+     * 抓取指定页，并带回采集端的「详情补 JD」执行情况（T108）。
+     *
+     * <p>为什么返回值要包一层 {@link PageResult} 而不是继续只给 data 数组：
+     * 开了 {@code with_detail} 之后，采集端会在 {@code pagination.detail} 里说明
+     * 补了几条、失败几条、<b>以及是否触发安全阀提前中止</b>（风控码 36/32 或连续 2 条失败）。
+     * 那个 {@code aborted} 是"为什么这批 JD 是空的"的唯一答案 —— 只取 data 的话它被丢掉，
+     * 任务会显示成"成功、0 条 JD"，属于把错误吞成正常。
+     *
+     * @param withDetail 是否让采集端逐条补 JD（仅 BOSS 支持）。false 时不传该参数。
+     */
+    public PageResult searchPage(String query, String city, int page, String platform,
+                                 int count, boolean withDetail) {
         int effectiveCount = count <= 0 ? DEFAULT_PAGE_SIZE : count;
         UriComponentsBuilder builder = UriComponentsBuilder.fromUriString(baseUrl + SEARCH_PATH)
                 .queryParam("query", query)
@@ -98,6 +114,13 @@ public class CollectorClient {
         }
         if (platform != null && !platform.isBlank()) {
             builder.queryParam("platform", platform);
+        }
+        if (withDetail) {
+            // detail_limit 不传（0 = 与本页条数相同，正是要的）；
+            // 详情间隔用采集端默认 4.0–6.0s。单页 15 条 ≈ 90s，
+            // 仍在 {@code collector.timeout-seconds} 默认 180s 之内。
+            // 若将来放宽详情间隔，必须同步放大这个读超时，否则整页会被超时掐死。
+            builder.queryParam("with_detail", true);
         }
 
         // encode() 之后一定是纯 ASCII，URI.create 不会二次编码
@@ -122,6 +145,10 @@ public class CollectorClient {
             throw new RuntimeException("采集端返回失败：" + (error == null ? "未知错误" : error));
         }
 
+        return new PageResult(extractItems(response), extractDetailMeta(response));
+    }
+
+    private List<Map<String, Object>> extractItems(Map<String, Object> response) {
         Object data = response.get("data");
         if (!(data instanceof List<?> list)) {
             return Collections.emptyList();
@@ -130,6 +157,78 @@ public class CollectorClient {
         @SuppressWarnings("unchecked")
         List<Map<String, Object>> items = (List<Map<String, Object>>) list;
         return items;
+    }
+
+    /**
+     * 取 {@code pagination.detail}（T108）。没开 with_detail 时采集端给 null，
+     * 这里返回 null —— 调用方据此区分"没开"与"开了但一条都没补成"。
+     */
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> extractDetailMeta(Map<String, Object> response) {
+        Object pagination = response.get("pagination");
+        if (!(pagination instanceof Map<?, ?> p)) {
+            return null;
+        }
+        Object detail = ((Map<String, Object>) p).get("detail");
+        return detail instanceof Map<?, ?> d ? (Map<String, Object>) d : null;
+    }
+
+    /**
+     * 一页的抓取结果：数据 + 采集端对「详情补 JD」的自述。
+     *
+     * <p>{@link #getAborted()} 是安全阀的出口，措辞由采集端给（如
+     * "平台风控码 36，立即停止（不再继续请求）"、"连续 2 条详情失败，停止"），
+     * 这里<b>只搬运不改写</b> —— 风控码是硬信息，Java 侧重新组织语言只会丢掉细节。
+     */
+    public static class PageResult {
+
+        private final List<Map<String, Object>> items;
+        private final Map<String, Object> detail;
+
+        public PageResult(List<Map<String, Object>> items, Map<String, Object> detail) {
+            this.items = items;
+            this.detail = detail;
+        }
+
+        public List<Map<String, Object>> getItems() {
+            return items;
+        }
+
+        /** {@code pagination.detail} 原样；未开启带 JD 采集时为 null。 */
+        public Map<String, Object> getDetail() {
+            return detail;
+        }
+
+        /** 安全阀触发原因；没触发或未开启时为 null。 */
+        public String getAborted() {
+            if (detail == null) {
+                return null;
+            }
+            Object aborted = detail.get("aborted");
+            if (aborted == null) {
+                return null;
+            }
+            String text = String.valueOf(aborted).trim();
+            return text.isEmpty() || "null".equals(text) ? null : text;
+        }
+
+        /** 本页成功补到 JD 的条数。 */
+        public int getDetailOk() {
+            return intOf(detail, "ok");
+        }
+
+        /** 本页尝试补 JD 的条数（拿不到 security_id 的会被采集端跳过，不计入）。 */
+        public int getDetailAttempted() {
+            return intOf(detail, "attempted");
+        }
+
+        private static int intOf(Map<String, Object> map, String key) {
+            if (map == null) {
+                return 0;
+            }
+            Object value = map.get(key);
+            return value instanceof Number number ? number.intValue() : 0;
+        }
     }
 
     /**
