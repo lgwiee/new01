@@ -106,6 +106,14 @@ const routes = [
         component: () => import('@/views/admin/JobManage.vue')
       },
       {
+        // T107：标注核实队列（用户上报「岗位已下架」→ 管理员确认/驳回）。
+        // 独立一页而不是塞进岗位管理的弹窗：它是**队列型工作台**（有统计、有排序口径、
+        // 有待办数量），塞进列表页会变成"点进去才知道有活干"。
+        path: 'reports',
+        name: 'AdminOfflineReports',
+        component: () => import('@/views/admin/OfflineReportQueue.vue')
+      },
+      {
         path: 'seekers',
         name: 'AdminSeekers',
         component: () => import('@/views/admin/SeekerManage.vue')

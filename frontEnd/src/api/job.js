@@ -100,3 +100,36 @@ export const getLinkCheckStatus = () => request.get('/job/link-check/status')
  * 单次不花钱，但没理由让求职者触发，所以后端按管理员收口（见 SecurityConfig）。
  */
 export const refreshLinkBlocklist = () => request.post('/job/link-check/refresh')
+
+// ==================== T107：岗位下架标注（用户端） ====================
+// 这条链路**不直接改岗位状态**：用户标注只进管理端核实队列，
+// 管理员点「确认下架」才走 T102 的 PUT /job/{id}/status。
+//
+// 三个状态是分开的接口，不要合并：
+//   ① 查状态（GET）—— 一进详情页就要知道"能不能点、点了会怎样"，纯读取；
+//   ② 提交标注（POST）—— 会写库、消耗当天限额；
+//   ③ （管理端那套在 api/admin.js 里，与求职端权限不同）
+
+/**
+ * 提交「这个岗位已下架」的标注。
+ *
+ * 后端可能的返回（都是 HTTP 200，看 body.code —— 与项目主口径一致）：
+ * - 200 + {reportId, remainingToday, duplicate, status, message} 受理成功；
+ * - 200 + code=200 且 duplicate=true：之前标过，返回的是既有记录（幂等，不重复计数）；
+ * - 429 + "REPORT_LIMIT_EXCEEDED: 今日标注已达上限（10 条），明天再来"；
+ * - 403 + "REPORT_BANNED: …"（连续恶意被限制，含永久）；
+ * - 400 + "REPORT_REJECTED: 该岗位已下架，无需标注"。
+ *
+ * @param {number|string} jobId
+ * @param {string} [reason] 原因码：page_unreachable / filled / cancelled / other（或自由文本）
+ */
+export const reportJobOffline = (jobId, reason) =>
+  request.post(`/job/${jobId}/offline-report`, { reason })
+
+/**
+ * 查"我对这个岗位的标注状态"：已标注？今天还剩几次？是否被封禁？
+ *
+ * 为什么不让前端自己记：剩余次数与封禁状态都在服务端（换设备、清缓存、
+ * 管理员手工解除封禁之后，前端本地存的值会立刻变成谎话）。
+ */
+export const getMyOfflineReport = (jobId) => request.get(`/job/${jobId}/offline-report`)

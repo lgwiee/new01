@@ -12,7 +12,8 @@ import {
   Operation,
   Promotion,
   ArrowLeft,
-  Expand
+  Expand,
+  WarningFilled
 } from '@element-plus/icons-vue'
 
 const router = useRouter()
@@ -24,6 +25,9 @@ const isCollapsed = ref(false)
 const menuItems = [
   { path: '/admin/dashboard', label: '数据大盘', icon: Odometer },
   { path: '/admin/jobs', label: '岗位管理', icon: OfficeBuilding },
+  // T107：用户标注「岗位已下架」的核实队列。紧跟岗位管理 —— 它处理的对象就是岗位，
+  // 放在"求职者管理"后面会让人以为它管的是人。
+  { path: '/admin/reports', label: '标注核实', icon: WarningFilled },
   { path: '/admin/seekers', label: '求职者管理', icon: User },
   { path: '/admin/spider', label: '采集控制', icon: Promotion },
   { path: '/admin/tasks', label: '任务监控', icon: Monitor },

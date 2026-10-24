@@ -51,3 +51,41 @@ export const getApplicationWeeklyDigest = () => request.get('/admin/application-
 // axios 全局默认 10s 超时会把这个请求掐死 —— 这里单独放大到 90s。
 export const checkCollectorHealth = () => request.get('/admin/collector/health')
 export const startCollector = () => request.post('/admin/collector/start', {}, { timeout: 90000 })
+
+// ── T107：标注核实队列 ───────────────────────────────────────────────
+// 与岗位管理（getJobManageList）同一套直连方式：数据在 job-service，
+// 接口挂在 /job/admin/offline-report/** 下，由 job-service 的 SecurityConfig
+// 收成 admin-only（与 PUT /job/{id}/status 同权限等级）。
+//
+// 四个操作分开而不是一个"review?action="：
+// action 做成字符串参数，前端某处拼错（'confirm' 拼成 'confirmed'）后端只能回 400，
+// 而四个独立端点走的是四个方法名 —— 拼错就是编译期/网络层的错，不会静默做错事。
+
+/** 队列（分页）。默认排序由后端 SQL 决定：被标注次数 desc、最早标注时间 asc。 */
+export const getOfflineReportList = (params) =>
+  request.get('/job/admin/offline-report/list', { params })
+
+/** 顶部统计：待核实 / 今日新增 / 今日恶意。 */
+export const getOfflineReportStats = () => request.get('/job/admin/offline-report/stats')
+
+/**
+ * 确认下架。后端复用 T102 的 updateStatus（offline_reason=user_report），
+ * 并把同岗位其它待核实记录一并置为「重复忽略」。
+ */
+export const confirmOfflineReport = (id, note) =>
+  request.post(`/job/admin/offline-report/${id}/confirm-offline`, { note })
+
+/** 驳回（不下架）。malicious=true 会进入恶意计数，可能触发通知与封禁。 */
+export const rejectOfflineReport = (id, { malicious = false, note = '' } = {}) =>
+  request.post(`/job/admin/offline-report/${id}/reject`, { malicious, note })
+
+/** 忽略重复：不改岗位状态，只把这条记录标成不用再处理。 */
+export const ignoreOfflineReport = (id, note) =>
+  request.post(`/job/admin/offline-report/${id}/ignore`, { note })
+
+/**
+ * 解除某个用户的标注封禁（清掉 banned_until）。
+ * 工单明确：申诉不做，但管理员要能手工清 —— 这条就是那个按钮。
+ */
+export const unbanReportUser = (userId) =>
+  request.post('/job/admin/offline-report/unban', null, { params: { userId } })

@@ -2,7 +2,8 @@
 import { ref, onMounted, computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ArrowLeft, Money, Location, Briefcase, Loading, TopRight, Search, WarningFilled } from '@element-plus/icons-vue'
-import { getJobDetail, getJobCredibility } from '@/api/job'
+import { ElMessage } from 'element-plus'
+import { getJobDetail, getJobCredibility, getMyOfflineReport, reportJobOffline } from '@/api/job'
 import CompanyVerifyPanel from '@/components/business/CompanyVerifyPanel.vue'
 import LinkCheckPanel from '@/components/business/LinkCheckPanel.vue'
 // T104：信任度 L1–L5 解释悬窗（徽标右侧，图标形态）
@@ -175,6 +176,9 @@ async function load() {
     // （要跑信号规则 + 读核验缓存），失败也不该拖垮整个详情页 —— 所以不 await、
     // 不放进 try 的失败路径，拿不到就只是不显示核验区块。
     loadVerification()
+    // T107：标注入口的状态（已标注 / 剩余次数 / 是否被封禁）。同样不 await：
+    // 它只影响页面最底部那个次要链接，不该拖慢正文渲染。
+    loadReportState()
   } catch (e) {
     error.value = '岗位信息加载失败，可能已被删除或链接有误。'
   } finally {
@@ -205,6 +209,121 @@ const linkCheckVisible = ref(false)
 
 function openLinkCheck() {
   linkCheckVisible.value = true
+}
+
+// ==================== T107：标注「这个岗位已下架」 ====================
+// 位置刻意放在**页面最底部**、样式是次要链接，不是主按钮：
+// 这一页的主行动是「去官网投递」，把"举报下架"做得同样醒目，会让人以为
+// 这个岗位有问题（实际上多数岗位没问题）。
+//
+// 三个状态全部来自服务端（GET /job/{jobId}/offline-report），不在前端本地记：
+//   · 已标注 → 按钮改成「已标注，等待核实」，再点只提示剩余次数；
+//   · 被封禁 → 按钮置灰 + 说明原因（当日 / 永久）；
+//   · 正常   → 可点，弹窗里选原因。
+// 本地存剩余次数会在换设备、清缓存、管理员手工解除封禁之后立刻变成假话。
+const REPORT_REASONS = [
+  { value: 'page_unreachable', label: '页面打不开' },
+  { value: 'filled', label: '已招满' },
+  { value: 'cancelled', label: '职位取消' },
+  { value: 'other', label: '其它' }
+]
+
+const reportState = ref({
+  reported: false,
+  status: null,
+  remainingToday: 10,
+  banned: false,
+  bannedForever: false,
+  bannedUntil: null,
+  message: ''
+})
+const reportDialogVisible = ref(false)
+const reportReason = ref('page_unreachable')
+const reportNote = ref('')
+const reportSubmitting = ref(false)
+
+/** 按钮文案：三态各说各的，别用一句"标注"糊过去。 */
+const reportButtonText = computed(() => {
+  if (reportState.value.banned) return '标注功能已被限制'
+  if (reportState.value.reported) return '已标注，等待核实'
+  return '标注：这个岗位已下架'
+})
+
+/** 按钮下方的补充说明（已标注/被封禁时才出现）。 */
+const reportHint = computed(() => {
+  const s = reportState.value
+  if (s.banned) return s.message || '你当前的标注功能已被限制'
+  if (s.reported) return `管理员核实前无法重复提交；今天还能标注 ${s.remainingToday} 个岗位`
+  return `发现岗位已下架、长期招满或页面打不开时告诉我们（每人每天最多 10 条）`
+})
+
+/** 读服务端状态。失败就保持默认值 —— 不猜、不编。 */
+async function loadReportState() {
+  try {
+    const res = await getMyOfflineReport(route.params.id)
+    if (res?.code === 200 && res.data) {
+      reportState.value = { ...reportState.value, ...res.data }
+    }
+  } catch {
+    // 拿不到状态时不显示"已标注"也不显示"被封禁"，保持可点 + 由提交时的后端判定兜底
+  }
+}
+
+function openReportDialog() {
+  const s = reportState.value
+  if (s.banned) {
+    ElMessage.warning(s.message || '你当前的标注功能已被限制')
+    return
+  }
+  if (s.reported) {
+    // 工单要求：已标注后再点，提示"今天还能标注 N 个"
+    ElMessage.info(`已标注，等待管理员核实。今天还能标注 ${s.remainingToday} 个岗位`)
+    return
+  }
+  reportReason.value = 'page_unreachable'
+  reportNote.value = ''
+  reportDialogVisible.value = true
+}
+
+async function submitReport() {
+  if (reportSubmitting.value) return
+  const opt = REPORT_REASONS.find((r) => r.value === reportReason.value)
+  const note = reportNote.value.trim()
+  // 后端只有一个 reason 字段（varchar 100），所以把"下拉选项 + 备注"合成一句中文：
+  // 只存 code 会把用户写的备注丢掉，只存备注又会丢掉"他选的是哪一类"。
+  const label = opt ? opt.label : reportReason.value
+  const reason = note ? `${label}：${note}` : label
+
+  reportSubmitting.value = true
+  try {
+    const res = await reportJobOffline(route.params.id, reason)
+    if (res?.code === 200 && res.data) {
+      const data = res.data
+      reportState.value.reported = true
+      reportState.value.status = data.status
+      reportState.value.remainingToday = data.remainingToday
+      reportDialogVisible.value = false
+      ElMessage.success(data.duplicate
+        ? '你之前已经标注过这个岗位，正在等管理员核实'
+        : '已标注，等待核实')
+    } else if (res?.code === 429) {
+      // REPORT_LIMIT_EXCEEDED：今天标够了。这是"明天再来"，不是报错
+      reportState.value.remainingToday = 0
+      ElMessage.warning(res.message || '今日标注已达上限（10 条），明天再来')
+    } else if (res?.code === 403) {
+      // REPORT_BANNED：被限制标注。以服务端文案为准（当日 / 永久的说法不同）
+      reportState.value.banned = true
+      reportState.value.message = res.message || '你当前的标注功能已被限制'
+      reportDialogVisible.value = false
+      ElMessage.error(reportState.value.message)
+    } else {
+      ElMessage.error(res?.message || '标注失败，请稍后再试')
+    }
+  } catch (e) {
+    ElMessage.error(e?.response?.data?.message || '标注失败，请稍后再试')
+  } finally {
+    reportSubmitting.value = false
+  }
 }
 
 onMounted(load)
@@ -310,6 +429,9 @@ onMounted(load)
             <span v-if="job.credibilityLevel" :class="credibilityClass(job.credibilityLevel)">
               {{ job.credibilityLevel }} {{ job.credibilityLabel }}
             </span>
+            <!-- T106：投递区这处的徽标也要能解释自己。同一个组件、同一个 variant，
+                 图标固定 16px 见方，行高由 verify-badge（约 24px）决定，不会把本行顶高。 -->
+            <CredibilityLegend v-if="job.credibilityLevel" variant="icon" placement="bottom" />
           </div>
 
           <div class="apply-box__action">
@@ -443,6 +565,46 @@ onMounted(load)
           <h2 class="section-title">职位描述</h2>
           <div class="detail-desc">{{ job.jdText }}</div>
         </section>
+
+        <!-- ==================== T107：标注「这个岗位已下架」 ====================
+             放在页面最底部、用次要样式（虚线描边的文字链接），刻意不抢「去官网投递」。
+             用户标注不直接改岗位状态 —— 它只进管理端核实队列，由管理员确认后才下架。
+             这样一个人点一下不至于把岗位从全站摘掉。 -->
+        <section class="report-entry">
+          <button class="report-link" :class="{ 'report-link--disabled': reportState.banned }"
+                  :disabled="reportState.banned"
+                  @click="openReportDialog">
+            {{ reportButtonText }}
+          </button>
+          <span class="report-entry__hint">{{ reportHint }}</span>
+        </section>
+
+        <!-- 弹窗：原因下拉 + 选填备注。用 el-dialog 而不是自定义遮罩，键盘可达性由组件库保证。 -->
+        <el-dialog v-model="reportDialogVisible" title="标注这个岗位已下架" width="420px"
+                   :close-on-click-modal="!reportSubmitting">
+          <div class="report-form">
+            <label class="report-form__label">原因</label>
+            <el-select v-model="reportReason" class="report-form__select" placeholder="请选择原因">
+              <el-option v-for="r in REPORT_REASONS" :key="r.value" :label="r.label" :value="r.value" />
+            </el-select>
+
+            <label class="report-form__label">备注（选填）</label>
+            <el-input v-model="reportNote" type="textarea" :rows="3" maxlength="60" show-word-limit
+                      placeholder="例如：打开提示岗位已删除 / 该岗位已连续两周无法投递" />
+
+            <p class="report-form__tip">
+              我们会把这个岗位送进管理端核实队列，<b>不会直接下架</b>。
+              虚假标注会影响其他求职者，连续恶意标注会被限制该功能。
+            </p>
+          </div>
+          <template #footer>
+            <button class="report-btn report-btn--ghost" :disabled="reportSubmitting"
+                    @click="reportDialogVisible = false">取消</button>
+            <button class="report-btn" :disabled="reportSubmitting" @click="submitReport">
+              {{ reportSubmitting ? '提交中…' : '提交标注' }}
+            </button>
+          </template>
+        </el-dialog>
       </template>
     </div>
   </div>
@@ -847,4 +1009,91 @@ onMounted(load)
 }
 
 .detail-desc { font-size: 14px; color: #44403c; line-height: 1.8; white-space: pre-wrap; }
+
+/* ===== T107：标注入口 =====
+   次要样式：虚线描边 + 灰字，hover 才变红。它回答的是"这条岗位可能有问题"，
+   不该和橙色的「去官网投递」抢视觉权重（用户来这一页首先是想投递）。 */
+.report-entry {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin: 4px 0 40px;
+  padding: 14px 4px 0;
+  border-top: 1px dashed #e7e5e4;
+}
+
+.report-link {
+  border: 1px dashed #d6d3d1;
+  background: transparent;
+  color: #78716c;
+  font-size: 13px;
+  padding: 6px 14px;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: all 0.18s ease;
+}
+
+.report-link:hover:not(:disabled) {
+  color: #b91c1c;
+  border-color: #fca5a5;
+  background: #fef2f2;
+}
+
+/* 被封禁：置灰 + 不可点。cursor/disabled 两处都写，避免只靠 hover 提示 */
+.report-link:disabled,
+.report-link--disabled {
+  cursor: not-allowed;
+  color: #c7c2bd;
+  border-color: #e7e5e4;
+  background: transparent;
+}
+
+.report-entry__hint {
+  font-size: 12px;
+  color: #a8a29e;
+  line-height: 1.6;
+}
+
+.report-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.report-form__label {
+  font-size: 13px;
+  color: #57534e;
+}
+
+.report-form__select {
+  width: 100%;
+}
+
+.report-form__tip {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: #a8a29e;
+  line-height: 1.7;
+}
+
+.report-btn {
+  background: #f97316;
+  color: #fff;
+  border: none;
+  border-radius: 8px;
+  padding: 8px 18px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  margin-left: 8px;
+}
+
+.report-btn:disabled { opacity: 0.6; cursor: not-allowed; }
+
+.report-btn--ghost {
+  background: #fff;
+  color: #57534e;
+  border: 1px solid #e7e5e4;
+}
 </style>

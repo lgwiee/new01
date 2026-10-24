@@ -16,6 +16,15 @@ const statusFilter = ref('')
  * 本单补上之后，"只看用户投稿（待审队列）"才真的成立。
  */
 const sourceFilter = ref('')
+/**
+ * T107：只看「有用户标注」的岗位。
+ *
+ * <p>它筛的是"在 job_offline_report 里出现过"，<b>不看标注状态</b> ——
+ * 已经被确认下架的也要能查到，否则"我确认过的那些到底是哪些"就查不出来了。
+ */
+const hasReportFilter = ref('')
+/** T107：排序方式。'' = 原排序（采集时间倒序）；'reportCount' = 按标注数倒序。 */
+const sortBy = ref('')
 const currentPage = ref(1)
 const pageSize = ref(10)
 const total = ref(0)
@@ -152,7 +161,11 @@ const loadData = async () => {
       keyword: search.value || undefined,
       status: statusFilter.value !== '' ? parseInt(statusFilter.value) : undefined,
       // T78 ④-3：来源精确匹配（空值不传 ⇒ 后端不拼条件，行为与改前一致）
-      source: sourceFilter.value || undefined
+      source: sourceFilter.value || undefined,
+      // T107：只看有用户标注的岗位（空值不传 ⇒ 后端不拼条件）
+      hasReport: hasReportFilter.value === '1' ? true : undefined,
+      // T107：按标注数排序（只在点了表头排序时传；不传 = 原排序）
+      sortBy: sortBy.value || undefined
     })
     if (res?.code === 200 && res.data) {
       tableData.value = res.data.records.map(job => ({
@@ -174,6 +187,9 @@ const loadData = async () => {
         firstCrawlTime: job.createdAt ? job.createdAt.replace('T', ' ').substring(0, 16) : '',
         freshnessDays: job.freshnessDays ?? null,
         freshnessLevel: job.freshnessLevel || '',
+        // T107：标注数由后端一次 GROUP BY 补上（不是逐行查）；查不到时后端填 0
+        reportCount: job.reportCount ?? 0,
+        pendingReportCount: job.pendingReportCount ?? 0,
         status: job.status === 1 ? 'open' : 'draft'
       }))
       total.value = res.data.total
@@ -295,6 +311,20 @@ const handleSearch = () => {
   currentPage.value = 1
   loadData()
 }
+
+// ==================== T107：标注数列的排序 ====================
+// 只支持一个维度：标注数。后端 sortBy 只认 'reportCount'（不让前端传任意列名进 ORDER BY，
+// 那是一处注入面）。取消排序（order=null）时回到原排序，而不是"保持上一次的排序"。
+const handleSortChange = ({ prop, order }) => {
+  sortBy.value = prop === 'reportCount' && order === 'descending' ? 'reportCount' : ''
+  currentPage.value = 1
+  loadData()
+}
+
+const hasReportOptions = [
+  { label: '全部岗位', value: '' },
+  { label: '有用户标注', value: '1' }
+]
 
 const handleStatusChange = async (row) => {
   const newStatus = row.status === 'open' ? 0 : 1
@@ -496,6 +526,15 @@ const offlineReasonLabel = (reason) => ({
           :value="opt.value"
         />
       </el-select>
+      <!-- T107：只看有用户标注的岗位（配合下面的「标注数」列使用） -->
+      <el-select v-model="hasReportFilter" placeholder="标注筛选" class="job-manage__filter" @change="handleSearch">
+        <el-option
+          v-for="opt in hasReportOptions"
+          :key="opt.value"
+          :label="opt.label"
+          :value="opt.value"
+        />
+      </el-select>
       <el-button :icon="RefreshRight" @click="loadData">刷新</el-button>
     </div>
 
@@ -578,6 +617,7 @@ const offlineReasonLabel = (reason) => ({
         stripe
         style="width: 100%"
         :header-cell-style="{ background: '#fafaf9', color: '#57534e', fontWeight: 600, fontSize: '13px' }"
+        @sort-change="handleSortChange"
       >
         <el-table-column prop="title" label="岗位名称" min-width="180">
           <template #default="{ row }">
@@ -627,6 +667,17 @@ const offlineReasonLabel = (reason) => ({
                 核验
               </el-button>
             </div>
+          </template>
+        </el-table-column>
+        <!-- T107：用户标注数。sortable="custom" = 排序交给后端 ——
+             前端只能排当前这一页 10 条，翻页就乱；后端按子查询排序才是跨页正确的结果。 -->
+        <el-table-column label="标注数" prop="reportCount" width="110" align="center" sortable="custom">
+          <template #default="{ row }">
+            <span v-if="row.reportCount" class="report-count">
+              {{ row.reportCount }} 次
+              <em v-if="row.pendingReportCount" class="report-count__pending">待核 {{ row.pendingReportCount }}</em>
+            </span>
+            <span v-else class="report-count__none">—</span>
           </template>
         </el-table-column>
         <el-table-column label="状态" width="150" align="center">
@@ -1189,4 +1240,21 @@ const offlineReasonLabel = (reason) => ({
   vertical-align: middle;
   margin-left: 2px;
 }
+/* T107：标注数列。次数是主信息，"待核 N" 是补充——
+   两者分开显示，因为"被标过 5 次但都已处理"与"被标 5 次还剩 3 条待办"
+   对管理员是完全不同的优先级。 */
+.report-count { font-size: 13px; color: #44403c; }
+.report-count__pending {
+  display: inline-block;
+  margin-left: 4px;
+  font-style: normal;
+  font-size: 11px;
+  color: #b45309;
+  background: #fffbeb;
+  border: 1px solid #fcd34d;
+  border-radius: 4px;
+  padding: 0 4px;
+  line-height: 16px;
+}
+.report-count__none { color: #d6d3d1; }
 </style>
