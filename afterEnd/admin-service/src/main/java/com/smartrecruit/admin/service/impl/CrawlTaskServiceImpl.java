@@ -244,6 +244,7 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
         int failed = 0;
         // T108：本轮新增岗位里带 JD 正文的累计条数（可跨页累加）。
         int withJd = 0;
+    int backfilledJd = 0;
         // T108：采集端安全阀的触发原因。非 null 表示"带 JD 采集提前停了"。
         String abortReason = null;
 
@@ -253,7 +254,7 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
                 // 不判的话会白白抓完第一页才停。
                 if (cancelled.contains(taskId)) {
                     finish(taskId, CrawlTask.STATUS_STOPPED,
-                            targetCount, fetched, inserted, duplicated, failed, withJd, "任务被手动停止");
+                            targetCount, fetched, inserted, duplicated, failed, withJd, backfilledJd, "任务被手动停止");
                     return;
                 }
 
@@ -293,9 +294,10 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
                     // 老版本 job-service 的响应里没有这个键，intOf 返回 0 —— 不会炸，
                     // 只是这一列显示 0，与"确实一条没抓到"看起来一样，属于已知的兼容代价。
                     withJd += intOf(result, "withJd");
+            backfilledJd += intOf(result, "backfilled");
 
                     // 每页都回写进度，前端轮询就能看到实时结果，不用等任务结束
-                    updateProgress(taskId, fetched, inserted, duplicated, failed, withJd);
+                    updateProgress(taskId, fetched, inserted, duplicated, failed, withJd, backfilledJd);
                 } else {
                     // ── T115 新路径：把这一页按 5 条一批切开，逐批补 JD + 入库 ──
                     // 单批最坏 5×25+60 ≈ 185s，任何一次调用都不会撞读超时；
@@ -305,7 +307,7 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
                     for (int batchNo = 1; batchNo <= batches.size(); batchNo++) {
                         if (cancelled.contains(taskId)) {
                             finish(taskId, CrawlTask.STATUS_STOPPED,
-                                    targetCount, fetched, inserted, duplicated, failed, withJd, "任务被手动停止");
+                                    targetCount, fetched, inserted, duplicated, failed, withJd, backfilledJd, "任务被手动停止");
                             return;
                         }
 
@@ -317,7 +319,8 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
                         duplicated += outcome.duplicated;
                         failed += outcome.failed;
                         withJd += outcome.withJd;
-                        updateProgress(taskId, fetched, inserted, duplicated, failed, withJd);
+                        backfilledJd += outcome.backfilled;
+                        updateProgress(taskId, fetched, inserted, duplicated, failed, withJd, backfilledJd);
 
                         if (outcome.abortReason != null) {
                             abortReason = outcome.abortReason;
@@ -343,7 +346,7 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
 
                 if (page < pages && cancelled.contains(taskId)) {
                     finish(taskId, CrawlTask.STATUS_STOPPED,
-                            targetCount, fetched, inserted, duplicated, failed, withJd, "任务被手动停止");
+                            targetCount, fetched, inserted, duplicated, failed, withJd, backfilledJd, "任务被手动停止");
                     return;
                 }
 
@@ -357,17 +360,17 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
                 // 写成"成功"是因为岗位数据确实入库了，但**绝不能把原因吞掉** ——
                 // 否则页面上就是一个绿色的"成功 15 条、JD 0 条"，没人知道是风控掐断的。
                 finish(taskId, fetched == 0 ? CrawlTask.STATUS_FAILED : CrawlTask.STATUS_SUCCESS,
-                        targetCount, fetched, inserted, duplicated, failed, withJd,
+                        targetCount, fetched, inserted, duplicated, failed, withJd, backfilledJd,
                         "带 JD 采集已中止：" + abortReason);
             } else {
                 finish(taskId, CrawlTask.STATUS_SUCCESS, targetCount, fetched, inserted, duplicated,
-                        failed, withJd, null);
+                        failed, withJd, backfilledJd, null);
             }
 
         } catch (Exception e) {
             log.error("采集任务执行失败：taskId=" + taskId, e);
             finish(taskId, CrawlTask.STATUS_FAILED, targetCount, fetched, inserted, duplicated, failed,
-                    withJd, truncate(messageOf(e), 500));
+                    withJd, backfilledJd, truncate(messageOf(e), 500));
         } finally {
             cancelled.remove(taskId);
         }
@@ -486,6 +489,7 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
             outcome.duplicated = intOf(result, "duplicated");
             outcome.failed = intOf(result, "failed");
             outcome.withJd = intOf(result, "withJd");
+            outcome.backfilled = intOf(result, "backfilled");
         } catch (Exception e) {
             // 入库失败才真的丢数据 —— 按工单口径记满这一批，下一批继续跑。
             outcome.failed = batch.size();
@@ -508,6 +512,8 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
         private int duplicated;
         private int failed;
         private int withJd;
+        /** T124：本批把 JD 补进已有岗位的条数（判重分支产生）。 */
+        private int backfilled;
         /** 非 null = 风控/掉登录/限频，上层要终止整个任务。 */
         private String abortReason;
     }
@@ -551,14 +557,15 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
     }
 
     private void updateProgress(Long taskId, int fetched, int inserted, int duplicated, int failed,
-                                int withJdCount) {
+                                int withJdCount, int backfilledJdCount) {
         crawlTaskMapper.update(null, new LambdaUpdateWrapper<CrawlTask>()
                 .eq(CrawlTask::getId, taskId)
                 .set(CrawlTask::getFetched, fetched)
                 .set(CrawlTask::getInserted, inserted)
                 .set(CrawlTask::getDuplicated, duplicated)
                 .set(CrawlTask::getFailed, failed)
-                .set(CrawlTask::getWithJdCount, withJdCount));
+                .set(CrawlTask::getWithJdCount, withJdCount)
+                .set(CrawlTask::getBackfilledJdCount, backfilledJdCount));
     }
 
     /**
@@ -569,7 +576,7 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
      * 就清不掉，任务会一直挂着一句过期报错。
      */
     private void finish(Long taskId, int status, int targetCount, int fetched, int inserted,
-                        int duplicated, int failed, int withJdCount, String errorMessage) {
+                        int duplicated, int failed, int withJdCount, int backfilledJdCount, String errorMessage) {
         crawlTaskMapper.update(null, new LambdaUpdateWrapper<CrawlTask>()
                 .eq(CrawlTask::getId, taskId)
                 .set(CrawlTask::getStatus, status)
@@ -578,6 +585,7 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
                 .set(CrawlTask::getDuplicated, duplicated)
                 .set(CrawlTask::getFailed, failed)
                 .set(CrawlTask::getWithJdCount, withJdCount)
+                .set(CrawlTask::getBackfilledJdCount, backfilledJdCount)
                 .set(CrawlTask::getErrorMessage, errorMessage)
                 .set(CrawlTask::getFinishedAt, LocalDateTime.now()));
 

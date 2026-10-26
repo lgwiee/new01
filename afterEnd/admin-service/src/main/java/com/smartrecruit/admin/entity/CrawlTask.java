@@ -92,6 +92,10 @@ public class CrawlTask {
      * <p>注意它不是 {@link #inserted} 的子集计数那么简单：重复跳过的行不计入
      * （那批早就入过库，算进来会让这个数虚高）。
      */
+    /** T124：本次把 JD 补进「已有岗位」的条数（与「新增带 JD」分开记）。 */
+    @TableField("backfilled_jd_count")
+    private Integer backfilledJdCount;
+
     @TableField("with_jd_count")
     private Integer withJdCount;
 

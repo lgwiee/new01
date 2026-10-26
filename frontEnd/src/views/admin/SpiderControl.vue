@@ -785,8 +785,11 @@ onBeforeUnmount(() => {
             </div>
             <!-- T108：只有开了带 JD 的任务才多这一格 -->
             <div v-if="task.withDetail === 1" class="progress-cell">
-              <span class="progress-cell__num progress-cell__num--jd">{{ task.withJdCount ?? 0 }}</span>
-              <span class="progress-cell__label">已补 JD</span>
+              <span
+                class="progress-cell__num progress-cell__num--jd"
+                :title="`新增带 JD ${task.withJdCount ?? 0} 条 / 回填已有岗位 ${task.backfilledJdCount ?? 0} 条`"
+              >{{ task.withJdCount ?? 0 }} <small class="progress-cell__sub">/ 回填 {{ task.backfilledJdCount ?? 0 }}</small></span>
+              <span class="progress-cell__label">带 JD（新增 / 回填）</span>
             </div>
           </div>
         </div>
@@ -1359,6 +1362,13 @@ onBeforeUnmount(() => {
 }
 
 /* T108：已补 JD 用橙色（数据质量卡片的 JD 就是这个色，保持同一套语义） */
+.progress-cell__sub {
+  font-size: 11px;
+  font-weight: 500;
+  opacity: 0.7;
+  margin-left: 2px;
+}
+
 .progress-cell__num--jd {
   color: #f97316;
 }

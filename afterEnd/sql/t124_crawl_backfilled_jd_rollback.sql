@@ -1,0 +1,1 @@
+ALTER TABLE crawl_task DROP COLUMN backfilled_jd_count;
