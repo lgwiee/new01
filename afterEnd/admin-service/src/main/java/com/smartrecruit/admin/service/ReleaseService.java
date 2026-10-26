@@ -1,0 +1,985 @@
+package com.smartrecruit.admin.service;
+
+import com.fasterxml.jackson.core.JsonGenerator;
+import com.fasterxml.jackson.core.util.DefaultIndenter;
+import com.fasterxml.jackson.core.util.DefaultPrettyPrinter;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.smartrecruit.admin.config.ReleaseSettings;
+import com.smartrecruit.admin.dto.ReleasePackageView;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.stereotype.Service;
+import org.springframework.web.multipart.MultipartFile;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.time.OffsetDateTime;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.Enumeration;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipException;
+import java.util.zip.ZipFile;
+
+/**
+ * 发布管理（T128）：把「丢一个 zip」变成「清单跟着更新」。
+ *
+ * <h3>它替人做的四件事</h3>
+ * <ol>
+ *   <li><b>收包</b>：先落到同目录的临时文件，校验全过了才原子改名进 dist ——
+ *       绝不"边传边覆盖"。传到一半断网，dist 里那个能用的旧包必须还在。</li>
+ *   <li><b>验包</b>：能当 zip 打开、包内有该层的元数据（{@code app/app-info.json} /
+ *       {@code runtime.json}）、文件名与包内版本一致、版本不降级、大小不超档。</li>
+ *   <li><b>记指纹</b>：算 sha256 并顺手刷新同名 {@code .sha256} 文件
+ *       （{@code <hash> *<文件名>}，与 {@code Get-FileHash} 落盘的格式一致）。</li>
+ *   <li><b>重写清单</b>：按 {@code 刷新发布清单.ps1} 的口径生成 {@code version.json}，
+ *       旧 notes 一条不丢、新的排前面、去重。</li>
+ * </ol>
+ *
+ * <h3>为什么版本号从<b>文件名</b>取、写清单时又从<b>包内</b>取</h3>
+ * 这两处必须分开看，混起来就会出现"清单说 1.2.5、实际发的是 1.2.4"：
+ * <ul>
+ *   <li>列表与版本单调性判断用<b>文件名</b>（{@code TSG-UserTool-App-x.y.z.zip}）——
+ *       上传时已经强制校验过"文件名 x.y.z == 包内 version"，所以两者等价，而文件名不用解压。</li>
+ *   <li>写 {@code version.json} 用<b>包内</b> {@code app-info.version} / {@code minRuntime} ——
+ *       这是启动器真正读的那一份（{@code launcher.py:432} 读 {@code minRuntime}）。</li>
+ * </ul>
+ *
+ * <h3>和脚本的关系</h3>
+ * {@code POST /api/admin/release/manifest} 是 {@code 刷新发布清单.ps1 -Apply} 的等价物：
+ * 同样的取值来源、同样的字段顺序、同样的 notes 合并规则。
+ * 唯一多出来的是「先备份成 {@code version.json.bak-yyyyMMddHHmmss}」——
+ * 脚本用 {@code .bak-HHmmss}，本接口用带日期的（工单指定），两者互不冲突。
+ */
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class ReleaseService {
+
+    /** App 层发布包。 */
+    public static final String KIND_APP = "app";
+
+    /** Runtime 层发布包。 */
+    public static final String KIND_RUNTIME = "runtime";
+
+    private static final String PRODUCT = "TSG-UserTool";
+
+    private static final String MANIFEST_NAME = "version.json";
+
+    private static final String APP_INFO_SUFFIX = "app/app-info.json";
+
+    private static final String RUNTIME_INFO_SUFFIX = "runtime.json";
+
+    private static final String SHA256_SUFFIX = ".sha256";
+
+    /** 包内元数据文件的读取上限。防 zip 炸弹：元数据 json 正常只有几 KB。 */
+    private static final long MAX_METADATA_BYTES = 512L * 1024L;
+
+    private static final Pattern APP_PACKAGE =
+            Pattern.compile("^TSG-UserTool-App-(\\d+\\.\\d+\\.\\d+)\\.zip$");
+
+    private static final Pattern RUNTIME_PACKAGE =
+            Pattern.compile("^TSG-UserTool-Runtime-(\\d+\\.\\d+\\.\\d+)\\.zip$");
+
+    private static final Pattern SHA256_HEX = Pattern.compile("^[0-9a-f]{64}$");
+
+    private static final DateTimeFormatter BACKUP_STAMP = DateTimeFormatter.ofPattern("yyyyMMddHHmmss");
+
+    /**
+     * {@code built_at} 的格式，与 ps1 的 {@code (Get-Date).ToString('yyyy-MM-ddTHH:mm:sszzz')} 一致：
+     * 秒级、带时区偏移、**不带**小数秒。
+     *
+     * <p>为什么刻意去掉小数秒：{@code ISO_OFFSET_DATE_TIME} 直接格式化 now() 会写成
+     * {@code 2026-10-26T22:25:41.2447353+08:00}（7 位纳秒）。这仍然是合法 ISO-8601，
+     * 但和脚本产出的清单长得不一样 —— 而这个文件是**跨语言**被读的
+     * （PowerShell 脚本、Python 启动器），没有必要去赌每个解析器都容忍小数秒。
+     */
+    private static final DateTimeFormatter BUILT_AT = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ssXXX");
+
+    private static final DateTimeFormatter ISO_OFFSET = DateTimeFormatter.ISO_OFFSET_DATE_TIME;
+
+    private final ReleaseSettings settings;
+
+    private final ObjectMapper objectMapper;
+
+    /**
+     * sha256 结果缓存（按 路径 + 大小 + mtime 命中）。
+     *
+     * <p>为什么要有它：列表接口要展示 dist 里每个包的指纹，而 Runtime 包是 255MB ——
+     * 7 个包全量重算一次要读 1.5GB，页面每次刷新都要等好几秒。
+     * 缓存键带上 size 与 mtime，文件一变（重新发布）自然失效，不会返回旧指纹。
+     */
+    private final Map<String, HashCacheEntry> hashCache = new ConcurrentHashMap<>();
+
+    // ==================================================================
+    // 1. 概览：当前清单 + dist 里的包
+    // ==================================================================
+
+    /**
+     * 当前清单 + dist 目录里的包列表（按修改时间倒序）。
+     *
+     * <p>全程只读，不改任何文件。`warnings` 是给人看的"哪里不对"，
+     * 数组为空表示这一屏自洽。
+     */
+    public Map<String, Object> overview() {
+        Path dist = settings.getDistDir();
+        List<String> warnings = new ArrayList<>();
+
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("distDir", dist.toString());
+        data.put("limits", limits());
+
+        boolean exists = Files.isDirectory(dist);
+        data.put("distExists", exists);
+        if (!exists) {
+            warnings.add("发布目录不存在：" + dist + "（检查 app.release.dist-dir 配置）");
+            data.put("manifest", null);
+            data.put("manifestFile", null);
+            data.put("packages", List.of());
+            data.put("latestApp", null);
+            data.put("latestRuntime", null);
+            data.put("warnings", dedupe(warnings));
+            return data;
+        }
+
+        Path manifestPath = dist.resolve(MANIFEST_NAME);
+        JsonNode manifest = null;
+        Map<String, Object> manifestFile = null;
+        if (Files.isRegularFile(manifestPath)) {
+            manifestFile = fileInfo(manifestPath);
+            try {
+                manifest = objectMapper.readTree(Files.readString(manifestPath, StandardCharsets.UTF_8));
+            } catch (Exception e) {
+                // 清单坏了不该让整页 500：页面上还要能看见包列表和「重建清单」按钮
+                warnings.add("version.json 存在但解析失败（" + rootMessage(e) + "），可点「重建清单」重写");
+            }
+        } else {
+            warnings.add("dist 里没有 version.json —— 点「重建清单」会按现有包生成一份");
+        }
+        data.put("manifest", manifest);
+        data.put("manifestFile", manifestFile);
+
+        List<ReleasePackageView> packages = listPackages(warnings);
+        ReleasePackageView latestApp = firstOfKind(packages, KIND_APP);
+        ReleasePackageView latestRuntime = firstOfKind(packages, KIND_RUNTIME);
+        data.put("packages", packages);
+        data.put("latestApp", latestApp);
+        data.put("latestRuntime", latestRuntime);
+
+        // minRuntime 与实际 Runtime 版本的一致性提示。
+        // 口径完全照 刷新发布清单.ps1:68-70 —— 脚本把"两者不等"当告警，
+        // 因为 App 声明的 minRuntime 就是"至少要有这个版本的 Runtime"，
+        // 打包流程里两边是一起升的，出现不等通常是只重打了 App 层。
+        String minRuntime = text(manifest, "minRuntime");
+        if (minRuntime != null && latestRuntime != null && !minRuntime.equals(latestRuntime.version())) {
+            warnings.add("清单 minRuntime(" + minRuntime + ") 与 dist 里最新 Runtime("
+                    + latestRuntime.version() + ") 不一致：" + latestRuntime.name()
+                    + " 已发布，但 App 声明的最低 Runtime 还是 " + minRuntime);
+        }
+        data.put("warnings", dedupe(warnings));
+        return data;
+    }
+
+    // ==================================================================
+    // 2. 上传：校验 + 落盘
+    // ==================================================================
+
+    /**
+     * 收一个发布包。
+     *
+     * <p><b>校验顺序是刻意排的</b>（由便宜到贵，越早拒掉越不浪费）：
+     * kind → 文件非空 → 文件名规范 → 大小上限 → 能当 zip 打开 → 包内元数据 →
+     * 文件名与包内版本一致 → 版本不降级 → 落盘。
+     * 前面每一步都要求"能给出明确原因"，因为页面上要原样展示这句话。
+     *
+     * @param file           表单字段 {@code file}
+     * @param kind           {@code app} 或 {@code runtime}
+     * @param allowDowngrade 允许版本降级（回滚场景，默认 false）
+     * @param operatorId     操作者 userId（只用于审计日志，来自 token）
+     */
+    public Map<String, Object> upload(MultipartFile file, String kind, boolean allowDowngrade, Long operatorId) {
+        String kindNorm = kind == null ? "" : kind.trim().toLowerCase(Locale.ROOT);
+        if (!KIND_APP.equals(kindNorm) && !KIND_RUNTIME.equals(kindNorm)) {
+            throw reject("kind 只能是 app 或 runtime，收到「" + kind + "」");
+        }
+        if (file == null || file.isEmpty()) {
+            throw reject("没有收到文件：表单字段名必须是 file，且文件不能为 0 字节");
+        }
+
+        String fileName = baseName(file.getOriginalFilename());
+        boolean isApp = KIND_APP.equals(kindNorm);
+        Matcher matcher = (isApp ? APP_PACKAGE : RUNTIME_PACKAGE).matcher(fileName);
+        if (!matcher.matches()) {
+            if (isApp) {
+                throw reject("文件名不符合发布规范：" + fileName + "；App 包必须叫 "
+                        + "TSG-UserTool-App-<主>.<次>.<修订>.zip（例如 TSG-UserTool-App-1.2.5.zip）");
+            }
+            throw reject("文件名不符合发布规范：" + fileName + "；Runtime 包必须叫 "
+                    + "TSG-UserTool-Runtime-<主>.<次>.<修订>.zip（例如 TSG-UserTool-Runtime-1.2.3.zip）");
+        }
+        String fileVersion = matcher.group(1);
+
+        long maxBytes = isApp ? settings.maxAppBytes() : settings.maxRuntimeBytes();
+        long maxMb = isApp ? settings.getMaxAppSizeMb() : settings.getMaxRuntimeSizeMb();
+        if (file.getSize() > maxBytes) {
+            throw reject("包太大：" + humanSize(file.getSize()) + "，超过 "
+                    + kindNorm + " 包上限 " + maxMb + " MB");
+        }
+
+        Path dist = settings.getDistDir();
+        try {
+            Files.createDirectories(dist);
+        } catch (IOException e) {
+            throw new IllegalStateException("无法创建/访问发布目录 " + dist + "：" + rootMessage(e), e);
+        }
+
+        Path temp = null;
+        try {
+            temp = Files.createTempFile(dist, ".upload-", ".zip.part");
+            try (InputStream in = file.getInputStream()) {
+                Files.copy(in, temp, StandardCopyOption.REPLACE_EXISTING);
+            }
+
+            // multipart 的 getSize() 在极端情况下可能是 -1（未解析长度），
+            // 所以落盘后再按真实字节复核一次 —— 大小上限是硬约束，不能只信报文头。
+            long size = Files.size(temp);
+            if (size == 0) {
+                throw reject("文件是空的（0 字节）：" + fileName);
+            }
+            if (size > maxBytes) {
+                throw reject("包太大：" + humanSize(size) + "，超过 "
+                        + kindNorm + " 包上限 " + maxMb + " MB");
+            }
+
+            // ── 能当 zip 打开 + 包内元数据 ────────────────────────────────
+            JsonNode meta = readPackagedJson(temp, fileName, isApp
+                    ? APP_INFO_SUFFIX
+                    : RUNTIME_INFO_SUFFIX);
+
+            List<String> warnings = new ArrayList<>();
+            String declaredVersion;
+            if (isApp) {
+                declaredVersion = requireField(meta, "version", fileName + " 内的 " + APP_INFO_SUFFIX);
+                String minRuntime = requireField(meta, "minRuntime", fileName + " 内的 " + APP_INFO_SUFFIX);
+                if (!declaredVersion.equals(fileVersion)) {
+                    // 这一条不是吹毛求疵：清单里的 version 取自包内，
+                    // 而"哪个包最新"是按文件名+时间判断的。两者不一致会直接让清单指向错的版本。
+                    throw reject("包内版本与文件名不一致：文件名写 " + fileVersion
+                            + "，包内 app-info.version 是 " + declaredVersion
+                            + "。请按包内版本重命名后再传（或重新打包）");
+                }
+                ReleasePackageView latestRuntime = firstOfKind(listPackages(new ArrayList<>()), KIND_RUNTIME);
+                if (latestRuntime != null && !minRuntime.equals(latestRuntime.version())) {
+                    warnings.add("包内 minRuntime=" + minRuntime + "，而 dist 里最新 Runtime 是 "
+                            + latestRuntime.version() + "（" + latestRuntime.name() + "）——"
+                            + "若 App 需要新 Runtime，请先上传 Runtime，否则启动器会拦旧 Runtime");
+                }
+            } else {
+                declaredVersion = text(meta, "runtime_version");
+                if (declaredVersion == null || declaredVersion.isBlank()) {
+                    // Runtime 包不强制文件名与 runtime_version 相等（清单不读它），
+                    // 但缺字段要提示：这正是 ps1 里 rtInfo 取不到版本时的情形。
+                    warnings.add("Runtime 包内 " + RUNTIME_INFO_SUFFIX + " 没有 runtime_version 字段"
+                            + "（清单仍会用 sha256，但页面无法核对版本）");
+                } else if (!declaredVersion.trim().equals(fileVersion)) {
+                    warnings.add("Runtime 包内 runtime_version=" + declaredVersion.trim()
+                            + "，与文件名 " + fileVersion + " 不一致（版本以文件名为准）");
+                }
+            }
+
+            // ── 版本单调性 ───────────────────────────────────────────────
+            String currentLatest = latestVersionOfKind(kindNorm);
+            boolean downgrade = currentLatest != null && compareVersions(fileVersion, currentLatest) < 0;
+            if (downgrade && !allowDowngrade) {
+                throw reject("版本降级被拒绝：新包 " + fileVersion + " < dist 里现有最新 "
+                        + currentLatest + "。这是回滚操作，请确认后连带 allowDowngrade=true 再传");
+            }
+            if (downgrade) {
+                warnings.add("已按 allowDowngrade 放行降级：" + fileVersion + " < 现有最新 "
+                        + currentLatest + "。清单重建后会指向这个低版本");
+            }
+            boolean sameVersion = currentLatest != null && compareVersions(fileVersion, currentLatest) == 0;
+
+            // ── 落盘：已有同名包且内容不同则先备份，再原子改名 ────────────
+            Path target = dist.resolve(fileName);
+            String newHash = sha256(temp);
+            boolean replaced = Files.exists(target);
+            String backupName = null;
+            if (replaced) {
+                String oldHash = sha256(target);
+                if (!oldHash.equals(newHash)) {
+                    backupName = fileName + ".bak-" + OffsetDateTime.now().format(BACKUP_STAMP);
+                    moveReplacing(target, dist.resolve(backupName));
+                    Path oldSidecar = sidecarOf(target);
+                    if (Files.exists(oldSidecar)) {
+                        moveReplacing(oldSidecar, dist.resolve(backupName + SHA256_SUFFIX));
+                    }
+                    if (sameVersion) {
+                        warnings.add("同版本覆盖：版本号仍是 " + fileVersion + "，但内容变了"
+                                + "（旧包已备份为 " + backupName + "）。"
+                                + "客户端通常只比版本号，这批用户可能不会重新下载 —— 除非不得已，请升版本号");
+                    }
+                }
+            }
+            moveReplacing(temp, target);
+            temp = null; // 已被移走，finally 里不要再删
+            writeSidecar(target, newHash);
+
+            Map<String, Object> data = new LinkedHashMap<>();
+            data.put("kind", kindNorm);
+            data.put("fileName", fileName);
+            data.put("version", fileVersion);
+            data.put("size", size);
+            data.put("sizeText", humanSize(size));
+            data.put("sha256", newHash);
+            data.put("sha256Prefix", prefix12(newHash));
+            data.put("sidecarName", fileName + SHA256_SUFFIX);
+            data.put("replaced", replaced);
+            data.put("backupName", backupName);
+            data.put("previousLatestVersion", currentLatest);
+            data.put("allowDowngrade", allowDowngrade);
+            data.put("warnings", dedupe(warnings));
+            if (isApp) {
+                data.put("minRuntime", text(meta, "minRuntime"));
+            } else {
+                data.put("runtimeVersion", text(meta, "runtime_version"));
+            }
+
+            // 审计（工单 §5）：谁、什么时候、传了什么、sha256、结果 —— 只写日志，不建表
+            log.info("发布包上传成功：operator={} kind={} file={} size={} sha256={} version={} replaced={} backup={}",
+                    operatorLabel(operatorId), kindNorm, fileName, size, newHash, fileVersion, replaced, backupName);
+            for (String w : warnings) {
+                log.warn("发布包上传告警：operator={} file={} -> {}", operatorLabel(operatorId), fileName, w);
+            }
+            return data;
+        } catch (IOException e) {
+            throw new IllegalStateException("写入发布目录失败：" + rootMessage(e), e);
+        } finally {
+            if (temp != null) {
+                try {
+                    Files.deleteIfExists(temp);
+                } catch (IOException e) {
+                    log.warn("清理上传临时文件失败：{}，原因：{}", temp, e.toString());
+                }
+            }
+        }
+    }
+
+    // ==================================================================
+    // 3. 重建清单（等价于 刷新发布清单.ps1 -Apply）
+    // ==================================================================
+
+    /**
+     * 依据 dist 里现有的包重写 {@code version.json}。
+     *
+     * @param notes      本次发布说明（可空）；非空时排在最前面
+     * @param operatorId 操作者 userId（审计日志）
+     */
+    public Map<String, Object> rebuildManifest(String notes, Long operatorId) {
+        Path dist = settings.getDistDir();
+        if (!Files.isDirectory(dist)) {
+            throw reject("发布目录不存在：" + dist + "，无法重建清单");
+        }
+        List<String> warnings = new ArrayList<>();
+        List<ReleasePackageView> packages = listPackages(warnings);
+
+        ReleasePackageView app = firstOfKind(packages, KIND_APP);
+        ReleasePackageView runtime = firstOfKind(packages, KIND_RUNTIME);
+        if (app == null) {
+            throw reject("dist 里找不到 App 包（TSG-UserTool-App-x.y.z.zip），无法生成清单");
+        }
+        if (runtime == null) {
+            throw reject("dist 里找不到 Runtime 包（TSG-UserTool-Runtime-x.y.z.zip），无法生成清单");
+        }
+
+        Path appPath = dist.resolve(app.name());
+        Path runtimePath = dist.resolve(runtime.name());
+        long appSize = sizeOf(appPath);
+
+        JsonNode appInfo = readPackagedJson(appPath, app.name(), APP_INFO_SUFFIX);
+        String version = requireField(appInfo, "version", app.name() + " 内的 " + APP_INFO_SUFFIX);
+        String minRuntime = requireField(appInfo, "minRuntime", app.name() + " 内的 " + APP_INFO_SUFFIX);
+        JsonNode runtimeInfo = readPackagedJson(runtimePath, runtime.name(), RUNTIME_INFO_SUFFIX);
+        String runtimeVersion = text(runtimeInfo, "runtime_version");
+
+        // 哈希 + .sha256 比对（与 ps1:59-67 同一件事：不一致只告警，不阻断）
+        String appSha;
+        String runtimeSha;
+        try {
+            appSha = sha256(appPath);
+            runtimeSha = sha256(runtimePath);
+        } catch (IOException e) {
+            throw new IllegalStateException("读取发布包计算 sha256 失败：" + rootMessage(e), e);
+        }
+        compareWithSidecar(appPath, appSha, warnings);
+        compareWithSidecar(runtimePath, runtimeSha, warnings);
+        if (runtimeVersion != null && !minRuntime.equals(runtimeVersion.trim())) {
+            warnings.add("app-info.minRuntime(" + minRuntime + ") 与 Runtime 实际版本("
+                    + runtimeVersion.trim() + ") 不一致");
+        }
+
+        Path manifestPath = dist.resolve(MANIFEST_NAME);
+        JsonNode old = null;
+        if (Files.isRegularFile(manifestPath)) {
+            try {
+                old = objectMapper.readTree(Files.readString(manifestPath, StandardCharsets.UTF_8));
+            } catch (Exception e) {
+                // 旧清单坏了也要能重建 —— 这正是这个按钮存在的意义之一。
+                // 但必须说清楚：坏掉的那份里 notes 取不出来，只能靠备份文件找回。
+                warnings.add("旧 version.json 解析失败（" + rootMessage(e)
+                        + "），本次无法继承它的 notes；原文件已备份，可从备份里手工找回");
+            }
+        }
+
+        List<String> oldNotes = notesOf(old);
+        List<String> added = new ArrayList<>();
+        if (notes != null && !notes.isBlank()) {
+            added.add(notes.trim());
+        }
+        added.add("发布 " + version + "：App " + app.name() + " / Runtime " + runtime.name()
+                + "，minRuntime " + minRuntime);
+        // 去重规则与 ps1 的 `Select-Object -Unique` 等价：保留第一次出现的位置
+        LinkedHashSet<String> merged = new LinkedHashSet<>(added);
+        merged.addAll(oldNotes);
+
+        ObjectNode out = objectMapper.createObjectNode();
+        // 字段顺序刻意与 ps1:81-95 的 [ordered] 一致 —— 这样和脚本产物 diff 起来是"零噪音"，
+        // 一眼能看出到底是哪个值变了，而不是满屏重排。
+        out.put("schema", 1);
+        out.put("product", PRODUCT);
+        out.put("version", version);
+        out.put("channel", firstNonBlank(text(old, "channel"), "stable"));
+        out.put("minRuntime", minRuntime);
+        out.put("runtimeUrl", firstNonBlank(text(old, "runtimeUrl"), ""));
+        out.put("runtimeSha256", runtimeSha);
+        out.put("appUrl", firstNonBlank(text(old, "appUrl"), ""));
+        out.put("appSha256", appSha);
+        out.put("appSize", appSize);
+        out.put("built_at", OffsetDateTime.now().format(BUILT_AT));
+        // api_version 沿用旧清单（脚本也是沿用，不取包内值）：它描述的是"接口契约版本"，
+        // 由打包流程手工维护，重建清单不该悄悄改掉它。
+        out.put("api_version", firstNonBlank(text(old, "api_version"), ""));
+        ArrayNode notesArray = out.putArray("notes");
+        for (String note : merged) {
+            notesArray.add(note);
+        }
+
+        String json;
+        try {
+            json = objectMapper.writer(MANIFEST_PRETTY_PRINTER).writeValueAsString(out) + "\n";
+        } catch (Exception e) {
+            throw new IllegalStateException("序列化清单失败：" + rootMessage(e), e);
+        }
+
+        String backupName = null;
+        try {
+            if (Files.isRegularFile(manifestPath)) {
+                backupName = nextBackupName(dist);
+                Files.copy(manifestPath, dist.resolve(backupName));
+            }
+            // 先写临时文件再原子改名：写一半断电也不会留下半份清单
+            Path tempManifest = Files.createTempFile(dist, ".version-", ".json.part");
+            try {
+                Files.writeString(tempManifest, json, StandardCharsets.UTF_8);
+                moveReplacing(tempManifest, manifestPath);
+            } finally {
+                Files.deleteIfExists(tempManifest);
+            }
+        } catch (IOException e) {
+            throw new IllegalStateException("写入 version.json 失败：" + rootMessage(e), e);
+        }
+
+        log.info("发布清单已重建：operator={} version={} app={} sha={} runtime={} sha={} notes +{} / 共 {} backup={}",
+                operatorLabel(operatorId), version, app.name(), prefix12(appSha),
+                runtime.name(), prefix12(runtimeSha), added.size(), merged.size(), backupName);
+        for (String w : warnings) {
+            log.warn("发布清单重建告警：{}", w);
+        }
+
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("manifest", out);
+        data.put("manifestFile", fileInfo(manifestPath));
+        data.put("backupName", backupName);
+        data.put("notesAdded", added);
+        data.put("notesTotal", merged.size());
+        data.put("warnings", dedupe(warnings));
+        return data;
+    }
+
+    // ==================================================================
+    // dist 目录扫描
+    // ==================================================================
+
+    /** dist 里的包列表，按最后修改时间倒序（最新在前）。 */
+    private List<ReleasePackageView> listPackages(List<String> warnings) {
+        Path dist = settings.getDistDir();
+        List<Path> files;
+        try (Stream<Path> stream = Files.list(dist)) {
+            files = stream
+                    .filter(Files::isRegularFile)
+                    .filter(p -> kindOf(p.getFileName().toString()) != null)
+                    .collect(Collectors.toList());
+        } catch (IOException e) {
+            warnings.add("读取发布目录失败：" + rootMessage(e));
+            return List.of();
+        }
+        files.sort(Comparator.comparingLong(ReleaseService::lastModifiedMillis).reversed());
+
+        List<ReleasePackageView> out = new ArrayList<>(files.size());
+        for (Path file : files) {
+            String name = file.getFileName().toString();
+            String kind = kindOf(name);
+            String sidecar = readSidecarHash(file);
+            String prefix;
+            String source;
+            if (sidecar != null) {
+                // 优先用打包时落盘的 .sha256：读 64 个字符，不用把 255MB 再扫一遍
+                prefix = prefix12(sidecar);
+                source = "sidecar";
+            } else {
+                String computed = cachedSha256(file);
+                prefix = computed == null ? "-" : prefix12(computed);
+                source = computed == null ? "unavailable" : "computed";
+                if (computed != null) {
+                    warnings.add("缺少 " + name + SHA256_SUFFIX + "（已现场计算，列表略慢）");
+                }
+            }
+            long size = sizeOf(file);
+            out.add(new ReleasePackageView(name, kind, versionOf(name), size, humanSize(size),
+                    isoTime(lastModifiedMillis(file)), prefix, source));
+        }
+        return out;
+    }
+
+    private String latestVersionOfKind(String kind) {
+        ReleasePackageView latest = firstOfKind(listPackages(new ArrayList<>()), kind);
+        return latest == null ? null : latest.version();
+    }
+
+    private static ReleasePackageView firstOfKind(List<ReleasePackageView> packages, String kind) {
+        for (ReleasePackageView p : packages) {
+            if (kind.equals(p.kind())) {
+                return p;
+            }
+        }
+        return null;
+    }
+
+    private static String kindOf(String fileName) {
+        if (APP_PACKAGE.matcher(fileName).matches()) {
+            return KIND_APP;
+        }
+        if (RUNTIME_PACKAGE.matcher(fileName).matches()) {
+            return KIND_RUNTIME;
+        }
+        return null;
+    }
+
+    private static String versionOf(String fileName) {
+        Matcher app = APP_PACKAGE.matcher(fileName);
+        if (app.matches()) {
+            return app.group(1);
+        }
+        Matcher runtime = RUNTIME_PACKAGE.matcher(fileName);
+        return runtime.matches() ? runtime.group(1) : null;
+    }
+
+    // ==================================================================
+    // zip 读取与校验
+    // ==================================================================
+
+    /**
+     * 从 zip 里读出某个元数据 json。
+     *
+     * <p>"能当 zip 打开"这条判据就在这里：{@link ZipFile} 构造时会校验中央目录，
+     * 一个把后缀改成 .zip 的文本文件会在这里抛 {@link ZipException}。
+     * 不存在对应条目 / 内容不是合法 json / 体积异常大，都给出各自不同的原因 ——
+     * 页面上要能看出到底是哪一步不对。
+     */
+    private JsonNode readPackagedJson(Path zip, String displayName, String entrySuffix) {
+        try (ZipFile zipFile = new ZipFile(zip.toFile())) {
+            ZipEntry target = null;
+            Enumeration<? extends ZipEntry> entries = zipFile.entries();
+            while (entries.hasMoreElements()) {
+                ZipEntry entry = entries.nextElement();
+                if (entry.isDirectory()) {
+                    continue;
+                }
+                String entryName = entry.getName().replace('\\', '/');
+                if (entryName.equals(entrySuffix) || entryName.endsWith("/" + entrySuffix)) {
+                    target = entry;
+                    break;
+                }
+            }
+            if (target == null) {
+                throw reject(displayName + " 不是合法的发布包：包内缺少 " + entrySuffix
+                        + "（App 包要有 app/app-info.json，Runtime 包要有 runtime.json）");
+            }
+            if (target.getSize() > MAX_METADATA_BYTES) {
+                throw reject(displayName + " 里的 " + entrySuffix + " 异常大（" + humanSize(target.getSize())
+                        + "），拒绝解析");
+            }
+            byte[] bytes;
+            try (InputStream in = zipFile.getInputStream(target)) {
+                bytes = in.readNBytes((int) MAX_METADATA_BYTES + 1);
+            }
+            if (bytes.length > MAX_METADATA_BYTES) {
+                throw reject(displayName + " 里的 " + entrySuffix + " 超过 " + humanSize(MAX_METADATA_BYTES) + "，拒绝解析");
+            }
+            JsonNode node;
+            try {
+                node = objectMapper.readTree(new String(bytes, StandardCharsets.UTF_8));
+            } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+                // 包能打开、条目也在，但内容不是合法 JSON —— 与"不是 zip"是两回事，要分开说
+                throw reject(displayName + " 里的 " + entrySuffix + " 不是合法 JSON："
+                        + rootMessage(e));
+            }
+            if (node == null || !node.isObject()) {
+                throw reject(displayName + " 里的 " + entrySuffix + " 不是一个 JSON 对象");
+            }
+            return node;
+        } catch (ZipException e) {
+            throw reject(displayName + " 不是有效的 zip 包（" + rootMessage(e)
+                    + "）：请用打包脚本重新生成，不要直接改文件后缀");
+        } catch (IOException e) {
+            throw new IllegalStateException("读取 " + displayName + " 失败：" + rootMessage(e), e);
+        }
+    }
+
+    // ==================================================================
+    // 小工具
+    // ==================================================================
+
+    private Map<String, Object> limits() {
+        Map<String, Object> limits = new LinkedHashMap<>();
+        limits.put("maxAppSizeMb", settings.getMaxAppSizeMb());
+        limits.put("maxRuntimeSizeMb", settings.getMaxRuntimeSizeMb());
+        return limits;
+    }
+
+    private Map<String, Object> fileInfo(Path path) {
+        Map<String, Object> info = new LinkedHashMap<>();
+        info.put("name", path.getFileName().toString());
+        long size = sizeOf(path);
+        info.put("size", size);
+        info.put("sizeText", humanSize(size));
+        long mtime = lastModifiedMillis(path);
+        info.put("lastModified", isoTime(mtime));
+        return info;
+    }
+
+    private static long sizeOf(Path path) {
+        try {
+            return Files.size(path);
+        } catch (IOException e) {
+            return -1;
+        }
+    }
+
+    private static long lastModifiedMillis(Path path) {
+        try {
+            return Files.getLastModifiedTime(path).toMillis();
+        } catch (IOException e) {
+            return 0L;
+        }
+    }
+
+    private static String isoTime(long millis) {
+        if (millis <= 0) {
+            return null;
+        }
+        return OffsetDateTime.ofInstant(java.time.Instant.ofEpochMilli(millis), java.time.ZoneId.systemDefault())
+                .format(ISO_OFFSET);
+    }
+
+    /** {@code "310.5 KB"} 这种人读的大小。 */
+    static String humanSize(long bytes) {
+        if (bytes < 0) {
+            return "-";
+        }
+        if (bytes < 1024) {
+            return bytes + " B";
+        }
+        double kb = bytes / 1024.0;
+        if (kb < 1024) {
+            return String.format(Locale.ROOT, "%.1f KB", kb);
+        }
+        double mb = kb / 1024.0;
+        if (mb < 1024) {
+            return String.format(Locale.ROOT, "%.1f MB", mb);
+        }
+        return String.format(Locale.ROOT, "%.2f GB", mb / 1024.0);
+    }
+
+    static String prefix12(String sha256) {
+        if (sha256 == null) {
+            return "-";
+        }
+        return sha256.length() <= 12 ? sha256 : sha256.substring(0, 12);
+    }
+
+    /** 语义化版本比较：{@code 1.2.10 > 1.2.9}（按数字比，不是按字符串比）。 */
+    static int compareVersions(String left, String right) {
+        String[] a = left.split("\\.");
+        String[] b = right.split("\\.");
+        int len = Math.max(a.length, b.length);
+        for (int i = 0; i < len; i++) {
+            int x = i < a.length ? parseIntOrZero(a[i]) : 0;
+            int y = i < b.length ? parseIntOrZero(b[i]) : 0;
+            if (x != y) {
+                return Integer.compare(x, y);
+            }
+        }
+        return 0;
+    }
+
+    private static int parseIntOrZero(String value) {
+        try {
+            return Integer.parseInt(value.trim());
+        } catch (NumberFormatException e) {
+            return 0;
+        }
+    }
+
+    private static String text(JsonNode node, String field) {
+        if (node == null) {
+            return null;
+        }
+        JsonNode value = node.get(field);
+        if (value == null || value.isNull()) {
+            return null;
+        }
+        return value.asText();
+    }
+
+    private static String requireField(JsonNode node, String field, String where) {
+        String value = text(node, field);
+        if (value == null || value.isBlank()) {
+            throw new IllegalArgumentException(where + " 缺少必填字段 " + field);
+        }
+        return value.trim();
+    }
+
+    private static String firstNonBlank(String... values) {
+        for (String value : values) {
+            if (value != null && !value.isBlank()) {
+                return value;
+            }
+        }
+        return "";
+    }
+
+    private static List<String> notesOf(JsonNode manifest) {
+        List<String> notes = new ArrayList<>();
+        if (manifest == null) {
+            return notes;
+        }
+        JsonNode node = manifest.get("notes");
+        if (node == null || !node.isArray()) {
+            return notes;
+        }
+        for (JsonNode item : node) {
+            String value = item.asText("");
+            if (!value.isBlank()) {
+                notes.add(value);
+            }
+        }
+        return notes;
+    }
+
+    private static String baseName(String raw) {
+        if (raw == null) {
+            return "";
+        }
+        String name = raw.trim().replace('\\', '/');
+        int idx = name.lastIndexOf('/');
+        return idx >= 0 ? name.substring(idx + 1) : name;
+    }
+
+    private static Path sidecarOf(Path zip) {
+        return Paths.get(zip.toString() + SHA256_SUFFIX);
+    }
+
+    private static String readSidecarHash(Path zip) {
+        Path sidecar = sidecarOf(zip);
+        if (!Files.isRegularFile(sidecar)) {
+            return null;
+        }
+        try {
+            String content = Files.readString(sidecar, StandardCharsets.UTF_8).trim();
+            if (content.isEmpty()) {
+                return null;
+            }
+            String first = content.split("\\s+")[0].toLowerCase(Locale.ROOT);
+            return SHA256_HEX.matcher(first).matches() ? first : null;
+        } catch (IOException e) {
+            return null;
+        }
+    }
+
+    private static void writeSidecar(Path zip, String sha256) throws IOException {
+        // 格式与 Get-FileHash/sha256sum -b 落盘的一致：`<hash> *<文件名>`
+        Files.writeString(sidecarOf(zip), sha256 + " *" + zip.getFileName() + System.lineSeparator(),
+                StandardCharsets.UTF_8);
+    }
+
+    private void compareWithSidecar(Path zip, String actual, List<String> warnings) {
+        Path sidecar = sidecarOf(zip);
+        if (!Files.isRegularFile(sidecar)) {
+            warnings.add("缺少 " + sidecar.getFileName() + "（清单已按现场计算结果写入）");
+            return;
+        }
+        String recorded = readSidecarHash(zip);
+        if (recorded == null) {
+            warnings.add(sidecar.getFileName() + " 内容不是合法 sha256，已忽略");
+            return;
+        }
+        if (!recorded.equals(actual)) {
+            warnings.add(sidecar.getFileName() + " 与实际文件不一致（记录 " + prefix12(recorded)
+                    + "… / 实际 " + prefix12(actual) + "…），已在清单里写入实际值");
+        }
+    }
+
+    private String nextBackupName(Path dist) {
+        String stamp = OffsetDateTime.now().format(BACKUP_STAMP);
+        String candidate = MANIFEST_NAME + ".bak-" + stamp;
+        int seq = 1;
+        while (Files.exists(dist.resolve(candidate))) {
+            candidate = MANIFEST_NAME + ".bak-" + stamp + "-" + seq++;
+        }
+        return candidate;
+    }
+
+    /** 同目录内的原子改名；文件系统不支持时退化为普通替换（并留一行日志）。 */
+    private static void moveReplacing(Path from, Path to) throws IOException {
+        try {
+            Files.move(from, to, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        } catch (AtomicMoveNotSupportedException | UnsupportedOperationException e) {
+            log.warn("文件系统不支持原子改名，退化为普通替换：{} -> {}", from.getFileName(), to.getFileName());
+            Files.move(from, to, StandardCopyOption.REPLACE_EXISTING);
+        }
+    }
+
+    private String cachedSha256(Path file) {
+        String key = file.toAbsolutePath().toString();
+        long size = sizeOf(file);
+        long mtime = lastModifiedMillis(file);
+        HashCacheEntry hit = hashCache.get(key);
+        if (hit != null && hit.size() == size && hit.mtime() == mtime) {
+            return hit.hash();
+        }
+        try {
+            String hash = sha256(file);
+            hashCache.put(key, new HashCacheEntry(size, mtime, hash));
+            return hash;
+        } catch (IOException e) {
+            log.warn("计算 sha256 失败：{}，原因：{}", file, e.toString());
+            return null;
+        }
+    }
+
+    private static String sha256(Path file) throws IOException {
+        MessageDigest digest;
+        try {
+            digest = MessageDigest.getInstance("SHA-256");
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("JDK 不支持 SHA-256", e);
+        }
+        byte[] buffer = new byte[1 << 20];
+        try (InputStream in = Files.newInputStream(file)) {
+            int read;
+            while ((read = in.read(buffer)) > 0) {
+                digest.update(buffer, 0, read);
+            }
+        }
+        return toHex(digest.digest());
+    }
+
+    private static String toHex(byte[] bytes) {
+        StringBuilder sb = new StringBuilder(bytes.length * 2);
+        for (byte b : bytes) {
+            sb.append(Character.forDigit((b >> 4) & 0xF, 16));
+            sb.append(Character.forDigit(b & 0xF, 16));
+        }
+        return sb.toString();
+    }
+
+    private static String operatorLabel(Long operatorId) {
+        return operatorId == null ? "unknown" : String.valueOf(operatorId);
+    }
+
+    private static String rootMessage(Throwable error) {
+        Throwable current = error;
+        int depth = 0;
+        while (current.getCause() != null && current.getCause() != current && depth++ < 10) {
+            current = current.getCause();
+        }
+        String message = current.getMessage();
+        return message == null || message.isBlank() ? current.getClass().getSimpleName() : message;
+    }
+
+    private IllegalArgumentException reject(String message) {
+        log.warn("发布管理操作被拒绝：{}", message);
+        return new IllegalArgumentException(message);
+    }
+
+    /** 去重但保序：同一个原因（例如两次扫目录都发现缺 .sha256）只提示一次。 */
+    private static List<String> dedupe(List<String> messages) {
+        return new ArrayList<>(new LinkedHashSet<>(messages));
+    }
+
+    /** sha256 缓存项：命中条件是 path + size + mtime 都没变。 */
+    private record HashCacheEntry(long size, long mtime, String hash) {
+    }
+
+    /**
+     * version.json 的排版：2 空格缩进、{@code "key": value}（冒号后一个空格）。
+     *
+     * <p>Jackson 默认的 {@code DefaultPrettyPrinter} 输出的是 {@code "key" : value} ——
+     * 合法但和现有清单文件长得不一样，人一对比就以为"多了个空格也算改过"。
+     * 这里只改这一个分隔符，缩进仍交给默认实现。
+     */
+    private static final class ManifestPrettyPrinter extends DefaultPrettyPrinter {
+
+        private static final long serialVersionUID = 1L;
+
+        ManifestPrettyPrinter() {
+            indentObjectsWith(new DefaultIndenter("  ", "\n"));
+            indentArraysWith(new DefaultIndenter("  ", "\n"));
+        }
+
+        @Override
+        public DefaultPrettyPrinter createInstance() {
+            return new ManifestPrettyPrinter();
+        }
+
+        @Override
+        public void writeObjectFieldValueSeparator(JsonGenerator generator) throws IOException {
+            generator.writeRaw(": ");
+        }
+    }
+
+    private static final ManifestPrettyPrinter MANIFEST_PRETTY_PRINTER = new ManifestPrettyPrinter();
+}

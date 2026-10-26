@@ -108,3 +108,37 @@ export const submitJdBackfill = (data) => request.post('/admin/jobs/backfill-jd'
  * 所以调用方要判 code，不能只看 HTTP 状态。
  */
 export const getJdBackfillTask = (taskId) => request.get(`/admin/jobs/backfill-jd/${taskId}`)
+
+// ── T128：发布管理（上传安装包 → 校验 → 重写 version.json）─────────────
+// 三个端点都在 /api/admin/release/** 下，继承 AdminOnlyAuthFilter（无 token → 401、role≠1 → 403）。
+
+/** 当前清单（version.json）+ dist 里的包列表 + 告警。只读。 */
+export const getReleaseOverview = () => request.get('/admin/release')
+
+/**
+ * 上传一个发布包。
+ *
+ * <p>两个参数是 axios 层面**必须**单独给的，不能沿用全局默认：
+ * <ul>
+ *   <li>`timeout: 600000` —— 全局只有 10 秒。Runtime 包 255MB（上限 400MB），
+ *       按 20MB/s 也要 13 秒，慢盘/杀毒软件扫一遍就更久。用默认值只会"上传必失败"，
+ *       而服务端其实还在老实收包。</li>
+ *   <li>`onUploadProgress` —— 进度条的数据来源。不传就只能显示一个转圈。</li>
+ * </ul>
+ * Content-Type 里不手写 boundary：浏览器会用 FormData 自动补，手写反而会丢 boundary。
+ */
+export const uploadReleasePackage = (formData, onUploadProgress) =>
+  request.post('/admin/release/upload', formData, {
+    headers: { 'Content-Type': 'multipart/form-data' },
+    timeout: 600000,
+    onUploadProgress
+  })
+
+/**
+ * 重建 version.json（等价于 刷新发布清单.ps1 -Apply）。
+ *
+ * 后端要现算两个包的 sha256（Runtime 255MB）+ 备份 + 重写，几秒钟量级，
+ * 120s 是给"磁盘正忙"留的余量。
+ */
+export const rebuildReleaseManifest = (notes) =>
+  request.post('/admin/release/manifest', { notes }, { timeout: 120000 })

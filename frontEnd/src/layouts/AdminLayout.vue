@@ -13,7 +13,8 @@ import {
   Promotion,
   ArrowLeft,
   Expand,
-  WarningFilled
+  WarningFilled,
+  Box
 } from '@element-plus/icons-vue'
 
 const router = useRouter()
@@ -31,6 +32,9 @@ const menuItems = [
   { path: '/admin/seekers', label: '求职者管理', icon: User },
   { path: '/admin/spider', label: '采集控制', icon: Promotion },
   { path: '/admin/tasks', label: '任务监控', icon: Monitor },
+  // T128：发布管理。图标用 Box（包裹）而不是 Upload —— 这一页不只是上传，
+  // 还包含"当前清单 / 重建清单 / 历史包"三块，Box 更贴近"发布物"这件事。
+  { path: '/admin/release', label: '发布管理', icon: Box },
   { path: '/admin/users', label: '用户管理', icon: UserFilled }
 ]
 

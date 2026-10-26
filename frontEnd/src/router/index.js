@@ -129,6 +129,14 @@ const routes = [
         component: () => import('@/views/admin/TaskMonitor.vue')
       },
       {
+        // T128：发布管理（拖 zip 上传 → 服务端校验 → 重写 version.json）。
+        // 放在「任务监控」之后、「用户管理」之前：前六项都是"看数据/管数据"，
+        // 这页是"发版本"，属于运维动作，挨着任务监控比挨着用户管理更顺。
+        path: 'release',
+        name: 'AdminRelease',
+        component: () => import('@/views/admin/ReleaseManager.vue')
+      },
+      {
         path: 'users',
         name: 'AdminUsers',
         component: () => import('@/views/admin/UserManage.vue')
