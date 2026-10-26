@@ -212,7 +212,7 @@ class BandRegression {
 
     private List<JobDetailDTO> fetchOnSaleJobs() {
         // 在招岗位共 333 个，单页 500 足够一次取回
-        Result<JobPageDTO> result = jobFeignClient.searchOnSaleJobs(1, 500);
+        Result<JobPageDTO> result = jobFeignClient.searchOnSaleJobs(1, 500, false);
         JobPageDTO pageDto = result == null ? null : result.getData();
         if (pageDto == null || pageDto.getRecords() == null) {
             return new ArrayList<>();

@@ -445,7 +445,7 @@ class RecallEvaluator {
         // 现在按页拉全量（去重），页数上限只做防御。
         Map<Long, JobDetailDTO> all = new LinkedHashMap<>();
         for (int pageNo = 1; pageNo <= 20; pageNo++) {
-            Result<JobPageDTO> result = jobFeignClient.searchOnSaleJobs(pageNo, ON_SALE_PAGE_SIZE);
+            Result<JobPageDTO> result = jobFeignClient.searchOnSaleJobs(pageNo, ON_SALE_PAGE_SIZE, false);
             JobPageDTO page = result == null ? null : result.getData();
             if (page == null || page.getRecords() == null || page.getRecords().isEmpty()) {
                 break;

@@ -85,7 +85,11 @@
         id, source, source_url, title, company_name, city, salary_range,
         experience_required, education_required, industry, company_scale, welfare,
         description, status, published_at, created_at, updated_at,
-        credibility_level, credibility_computed_at
+        credibility_level, credibility_computed_at,
+        <!-- T117：多取 last_seen_at —— 聚合时"代表行"按它选（最新的一条代表该岗位）。
+             对不聚合的老路径是多传一列（约 20 字节/行），返回的 JSON **不变**
+             （JobListItemVO 里没有这个字段），所以 T91 瘦身与 T17 复验口径都不受影响。 -->
+        last_seen_at
     </sql>
 
     <select id="searchJobs" resultType="com.smartrecruit.job.entity.Job">
@@ -98,6 +102,38 @@
     <select id="countSearchJobs" resultType="long">
         SELECT COUNT(*) FROM job
         <include refid="jobMatchConditions"/>
+    </select>
+
+    <!-- ==================== T117：展示层聚合 ====================
+
+         ⚠️ 这两条只在 dedupe=true 时被调用；dedupe=false 走的还是上面的
+         searchJobs / countSearchJobs，**一行没改**（回退开关的真实含义：
+         回退后连 SQL 都和改前一样）。
+
+         为什么聚合要在内存里做、而不是一条窗口函数 SQL 出结果：
+         卡片上要同时给 groupCount（同城组内条数）与 otherCityCount（跨城城市数），
+         后者必须跨组统计 —— 一条 SQL 要同时产出"组内"和"跨组"两个维度，
+         得套两层 CTE 再 join 回来，可读性极差；而这份数据只有 1500 行级别。
+         用 MySQL 8 的 COUNT(DISTINCT) OVER (PARTITION BY …) 也不行：
+         MySQL 8.0 明确不支持窗口函数里的 DISTINCT。 -->
+
+    <!-- 聚合用的轻量行：只取"决定哪些行合成一张卡"所需的列。
+         ORDER BY 与 searchJobs 逐字一致 —— 聚合后的组顺序沿用同一套排序键，
+         用户升级前后看到的相对顺序不会突变。 -->
+    <select id="selectAggRows" resultType="com.smartrecruit.job.entity.Job">
+        SELECT id, source, title, company_name, city, published_at, last_seen_at
+        FROM job
+        <include refid="jobMatchConditions"/>
+        ORDER BY published_at DESC, id DESC
+    </select>
+
+    <!-- 聚合分页切出当前页之后，按 id 把那 20 条补齐成完整列表行。
+         IN 的返回顺序由执行计划决定，调用方按入参顺序重排。 -->
+    <select id="selectListByIds" resultType="com.smartrecruit.job.entity.Job">
+        SELECT <include refid="jobListColumns"/> FROM job
+        WHERE status = 1
+          AND id IN
+        <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
     </select>
 
     <!-- T19：与 searchJobs 同条件，但**不分页**（没有 Page 参数，分页插件不会拦截），

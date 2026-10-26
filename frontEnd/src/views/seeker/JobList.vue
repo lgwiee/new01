@@ -40,6 +40,11 @@ const submitPrefill = ref('')
 // 库里在招岗位总数（实时，从已有的 getJobList 无筛选取 total；取不到就保持 null，不写数字）。
 const globalJobTotal = ref(null)
 
+// T117：已展开"同城还有 N 条"的卡片 id。
+// 用 Set 而不是每张卡片一个布尔：展开状态是"用户临时想看"，切页/换筛选后应当收起
+// （fetchJobs 成功后会 clear），放在一个集合里一次清掉最省事。
+const expandedIds = ref(new Set())
+
 // 筛选状态
 const activeFilters = ref({
   industry: '',
@@ -277,10 +282,13 @@ async function fetchJobs() {
       source: activeFilters.value.source || undefined
     })
     jobs.value = res.data.records || []
+    // T117：total 是**聚合后的卡片数**，分页组件必须用它（否则末页会出现空白页）。
     total.value = res.data.total || 0
-    // T91 任务3：无筛选时 list 返回的 total 就是库里在招总数 —— 直接拿来用，
-    // 省掉开局那条 size=1 的"专门求 total"请求。带着筛选时才需要单独取一次。
-    if (!hasAnyFilter()) globalJobTotal.value = total.value
+    // T117：库里总条数要用 rawTotal（聚合前行数）—— 用 total 会让"库里有 N 条岗位"
+    // 这个文案凭空变少几百，而用户会以为数据丢了。
+    if (!hasAnyFilter()) globalJobTotal.value = res.data.rawTotal ?? total.value
+    // 换页/换筛选后收起所有展开区：上一页展开的那张卡已经不在这一页了
+    expandedIds.value = new Set()
   } catch (e) {
     console.error('获取职位列表失败', e)
     jobs.value = []
@@ -324,7 +332,8 @@ function setFilter(key, value) {
   fetchJobs()
 }
 
-function clearAll() {
+/** 只重置筛选与关键词状态，**不发请求** —— 给需要"重置 + 换条件"的调用方用。 */
+function resetFilterState() {
   activeFilters.value = {
     industry: '', city: '', district: '', experience: '', education: '', companyScale: '',
     employerType: '', credibilityLevel: '', source: ''
@@ -332,6 +341,10 @@ function clearAll() {
   searchKeyword.value = ''
   // T72 §3：district 也在上面一并清空 —— 二级行由 city 驱动，city 清了二级自然收起
   currentPage.value = 1
+}
+
+function clearAll() {
+  resetFilterState()
   fetchJobs()
 }
 
@@ -369,6 +382,45 @@ function handlePageChange(page) {
   window.scrollTo({ top: 0, behavior: 'smooth' })
 }
 
+// ==================== T117：同城重复 / 跨城同名的两条出口 ====================
+
+/**
+ * 展开 / 收起"同城还有 N 条相同岗位"。
+ *
+ * ⚠️ 事件必须 stop：整张卡片绑了 @click="openDetail(job.id)"，
+ * 不拦的话点"展开"会同时跳进详情页，用户根本看不到展开区。
+ */
+function toggleDuplicates(jobId) {
+  const next = new Set(expandedIds.value)
+  if (next.has(jobId)) {
+    next.delete(jobId)
+  } else {
+    next.add(jobId)
+  }
+  expandedIds.value = next
+}
+
+/**
+ * "另有 N 个城市也在招" → 按岗位标题重新搜一遍。
+ *
+ * <p><b>为什么是"改关键词重查"而不是"跳到某个筛选视图"</b>：现有列表页没有
+ * "同名岗位按城市分布"这种视图，新造一个属于本单之外的页面。用关键词重查是
+ * 零新增页面的最小实现：用户点完就看到这条岗位在所有城市的挂出情况，
+ * 再自己点城市筛选收窄 —— 与"跳到按城市筛选的视图"的效果一致。
+ *
+ * <p>必须**先清空其它筛选**：残留的城市/行业条件会和标题关键词交叉，
+ * 结果可能一条都没有，用户会以为"点了个空链接"。
+ *
+ * <p>用 resetFilterState 而不是 clearAll：后者会立刻按空条件再请求一次全量列表，
+ * 于是点一下会连发两个请求、中间还闪一次全量结果。
+ */
+function goOtherCities(job) {
+  resetFilterState()
+  searchKeyword.value = job.title
+  fetchJobs()
+  window.scrollTo({ top: 0, behavior: 'smooth' })
+}
+
 // ==================== T86-P1：碰壁处的两条出路 ====================
 // 用户想找的行业/岗位库里没有是必然（数据来自采集）—— 这一刻必须告诉他"这里没有，但你能自己补"，
 // 而不是让他在头像菜单里翻三层才找到工具。
@@ -393,7 +445,8 @@ function goTools() {
 async function fetchGlobalTotal() {
   try {
     const res = await withTimeout(getJobList({ page: 1, size: 1 }), 3000, '全局总数')
-    globalJobTotal.value = res.data?.total ?? null
+    // T117：rawTotal = 聚合前的行数，这才对得上"库里有 N 条岗位"这句话
+    globalJobTotal.value = res.data?.rawTotal ?? res.data?.total ?? null
   } catch (e) {
     globalJobTotal.value = null
   }
@@ -918,9 +971,59 @@ onMounted(() => {
                   class="skill-tag"
                 >{{ tag }}</span>
               </div>
-              <span class="job-card__arrow">
-                <ArrowRight />
-              </span>
+              <!-- T117：聚合提示放在箭头左边（卡片右下角）。它是"这张卡背后还有几条"的注解，
+                   位置放在这里而不是标题区：用户先看岗位本身，再看"还有几条一样的"。
+                   两种提示互不排斥（既可能同城有重复、又可能别的城市也在招）。 -->
+              <div class="job-card__footerTail">
+                <div
+                  v-if="(job.groupCount || 1) > 1 || job.otherCityCount > 0"
+                  class="job-card__agg"
+                >
+                  <button
+                    v-if="(job.groupCount || 1) > 1"
+                    type="button"
+                    class="agg-hint"
+                    :class="{ 'agg-hint--open': expandedIds.has(job.id) }"
+                    @click.stop="toggleDuplicates(job.id)"
+                  >
+                    同城还有 {{ job.groupCount - 1 }} 条相同岗位
+                    <span class="agg-hint__caret">▾</span>
+                  </button>
+                  <button
+                    v-if="job.otherCityCount > 0"
+                    type="button"
+                    class="agg-hint"
+                    @click.stop="goOtherCities(job)"
+                  >
+                    另有 {{ job.otherCityCount }} 个城市也在招
+                  </button>
+                </div>
+                <span class="job-card__arrow">
+                  <ArrowRight />
+                </span>
+              </div>
+            </div>
+
+            <!-- T117：展开区 —— 同城被合并掉的那几条。
+                 @click.stop 放在容器上：整卡点了会进详情，在展开区里点空白处不该跳走。
+                 每一行单独可点，进的是那一行自己的详情（不是代表行）。 -->
+            <div
+              v-if="expandedIds.has(job.id) && (job.duplicates || []).length"
+              class="job-card__dups"
+              @click.stop
+            >
+              <div class="dups-title">同城的其它 {{ job.duplicates.length }} 条</div>
+              <div
+                v-for="dup in job.duplicates"
+                :key="dup.id"
+                class="dup-row"
+                @click="openDetail(dup.id)"
+              >
+                <span class="dup-row__source">{{ sourceLabel(dup.source) || dup.source }}</span>
+                <span class="dup-row__city">{{ dup.city }}</span>
+                <span class="dup-row__salary">{{ dup.salaryRange || '薪资面议' }}</span>
+                <span class="dup-row__time">{{ daysAgo(dup.publishedAt) }}</span>
+              </div>
             </div>
           </article>
         </div>
@@ -1882,6 +1985,130 @@ onMounted(() => {
   border-color: #f97316;
   color: #ffffff;
   transform: translateX(2px);
+}
+
+/* ==================== T117：同城重复 / 跨城同名提示 ====================
+   配色全部取自本页既有的暖橙系（#f97316 / #ea580c / #a8a29e / #fde3c4），
+   不引入新色值 —— 这类"注解型"文字必须比岗位标题、薪资更弱，否则会抢视线。 */
+
+.job-card__footerTail {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+/* 两块提示竖着叠（同城重复 + 跨城同名可能同时出现），整块右对齐贴在箭头左侧 */
+.job-card__agg {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 3px;
+}
+
+/* 用 <button> 而不是 <span>：这是可点击控件，键盘 Tab 要能聚焦到。
+   但外观必须是"一行小字"，所以把浏览器默认的按钮描边/背景/内边距全部清掉。 */
+.agg-hint {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  font-family: inherit;
+  font-size: 11px;
+  line-height: 1.5;
+  color: #a8a29e;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 0.18s ease;
+}
+
+.agg-hint:hover {
+  color: #f97316;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.agg-hint:focus-visible {
+  outline: 2px solid #fdba74;
+  outline-offset: 2px;
+  border-radius: 3px;
+}
+
+.agg-hint--open {
+  color: #ea580c;
+  font-weight: 500;
+}
+
+.agg-hint__caret {
+  display: inline-block;
+  font-size: 9px;
+  transition: transform 0.18s ease;
+}
+
+.agg-hint--open .agg-hint__caret {
+  transform: rotate(180deg);
+}
+
+/* 展开区：视觉上要明显是"卡片的附属信息"，不是又一张卡 ——
+   所以用极浅暖底 + 虚线边框，圆角比卡片(16px)小一档(10px)。 */
+.job-card__dups {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #fffbf5;
+  border: 1px dashed #fde3c4;
+}
+
+.dups-title {
+  font-size: 11px;
+  font-weight: 500;
+  color: #a8a29e;
+  margin-bottom: 2px;
+}
+
+.dup-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 6px;
+  border-radius: 6px;
+  font-size: 12px;
+  color: #57534e;
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+
+.dup-row:hover {
+  background: #fef3e2;
+}
+
+.dup-row__source {
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 500;
+  color: #78716c;
+}
+
+.dup-row__city {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dup-row__salary {
+  flex-shrink: 0;
+  font-weight: 600;
+  color: #ea580c;
+}
+
+.dup-row__time {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: #a8a29e;
 }
 
 /* Pagination */

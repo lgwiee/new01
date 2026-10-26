@@ -129,7 +129,7 @@ class SourceScoreDiagnostic {
     private List<JobDetailDTO> fetchAll() {
         Map<Long, JobDetailDTO> all = new LinkedHashMap<>();
         for (int p = 1; p <= 20; p++) {
-            Result<JobPageDTO> res = jobFeignClient.searchOnSaleJobs(p, PAGE_SIZE);
+            Result<JobPageDTO> res = jobFeignClient.searchOnSaleJobs(p, PAGE_SIZE, false);
             JobPageDTO page = res == null ? null : res.getData();
             if (page == null || page.getRecords() == null || page.getRecords().isEmpty()) break;
             for (JobDetailDTO j : page.getRecords()) {

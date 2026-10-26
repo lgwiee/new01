@@ -99,4 +99,21 @@ public class JobQueryRequest {
      * 这个参数最终会拼进 SQL 的 ORDER BY，接受任意字符串就是一处注入面。
      */
     private String sortBy;
+
+    // ==================== T117：展示层聚合 ====================
+
+    /**
+     * 是否把「同城同名」的重复岗位合并成一张卡片（展示层去重，<b>不动数据</b>）。
+     *
+     * <p><b>默认 true</b>（不传即聚合）：列表页默认不该让用户看到 4 张一模一样的卡。
+     * 传 {@code false} 回到改前的逐行行为 —— 这条是**回退开关**，
+     * 出问题时改前端一个参数即可，不用回滚代码。
+     *
+     * <p>聚合键 {@code (source, title, company_name, city)}，详见
+     * {@link com.smartrecruit.job.util.JobListAggregator}。
+     *
+     * <p>用包装类型 {@code Boolean} 而不是 {@code boolean}：要区分"没传"（默认聚合）
+     * 和"显式传 false"（不聚合）。用原始类型的话两者都会变成 false，默认值就没了。
+     */
+    private Boolean dedupe;
 }

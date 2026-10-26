@@ -603,7 +603,7 @@ public class MatchServiceImpl implements MatchService {
         Map<Long, JobDetailDTO> all = new LinkedHashMap<>();
         try {
             for (int pageNo = 1; pageNo <= 20; pageNo++) {
-                Result<JobPageDTO> result = jobFeignClient.searchOnSaleJobs(pageNo, ON_SALE_PAGE_SIZE);
+                Result<JobPageDTO> result = jobFeignClient.searchOnSaleJobs(pageNo, ON_SALE_PAGE_SIZE, false);
                 JobPageDTO page = result == null ? null : result.getData();
                 if (page == null || page.getRecords() == null || page.getRecords().isEmpty()) {
                     break;

@@ -82,4 +82,37 @@ public class JobListItemVO {
 
     /** 新鲜度档位：FRESH / AGING / STALE / VERY_STALE / UNKNOWN */
     private String freshnessLevel;
+
+    // ==================== T117：展示层聚合字段 ====================
+
+    /**
+     * 该卡片代表的「同城同名」组里原来有几条（含本条）。
+     * 1 = 没有重复（绝大多数）；&gt;1 时前端渲染「同城还有 N 条相同岗位」。
+     */
+    private Integer groupCount;
+
+    /**
+     * 同 {@code source+title+company} 但<b>不同 city</b> 的行数。
+     *
+     * <p>为什么只提示、不合并：这些是平台给的<b>不同 jobId</b>，属于真实独立岗位
+     * （同一公司在多城市分别招人）。合并会删掉真实岗位，且让投递记录指错城市。
+     */
+    private Integer otherCities;
+
+    /**
+     * 同 {@code source+title+company} 但<b>不同 city</b> 的城市数。
+     *
+     * <p>与 {@link #otherCities} 的区别：2 个城市可能有 5 条岗位，
+     * 前端文案「另有 N 个城市也在招」必须用这个数，用行数会说成"5 个城市"。
+     */
+    private Integer otherCityCount;
+
+    /**
+     * 被合并掉的同城其它行（不含本条），供前端「点击展开」直接渲染 ——
+     * 不必再为它们逐个发详情请求。
+     *
+     * <p>{@code groupCount == 1} 时为空列表（不返回 null，前端少一处判空）。
+     */
+    private java.util.List<JobDuplicateVO> duplicates;
 }
+

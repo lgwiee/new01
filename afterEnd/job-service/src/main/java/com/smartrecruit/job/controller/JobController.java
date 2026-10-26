@@ -19,6 +19,7 @@ import com.smartrecruit.job.dto.IngestRequest;
 import com.smartrecruit.job.dto.IngestResponse;
 import com.smartrecruit.job.dto.JobDetailResponse;
 import com.smartrecruit.job.dto.JobListItemVO;
+import com.smartrecruit.job.dto.JobListPageVO;
 import com.smartrecruit.job.dto.FreshnessStatsResponse;
 import com.smartrecruit.job.dto.JobQueryRequest;
 import com.smartrecruit.job.dto.JobStatusRequest;
@@ -63,18 +64,27 @@ public class JobController {
      * 原先返回 IPage&lt;Job&gt; 全字段，size=50 的响应有 463KB，其中约 2/3 是列表
      * 用不到的原始平台 JSON，导致本地加载都困难）。
      *
-     * <p>分页元数据（total/current/size）与改前完全一致；详情接口
-     * {@code /detail/{id}} 仍返回全量（含 rawText / skills），不受影响。
+     * <p><b>T117 起带展示层聚合</b>：{@code dedupe} 默认 true，同
+     * {@code (source,title,company, city)} 的重复岗位合成一张卡；{@code total} 是卡片数、
+     * {@code rawTotal} 是聚合前行数。传 {@code dedupe=false} 回到改前行为。
+     *
+     * <p>返回体从 {@code IPage} 换成 {@link JobListPageVO}，但
+     * {@code records / total / current / size / pages} 这几个字段名与原来<b>逐字相同</b>，
+     * 前端与 match-service 的 Feign DTO 都不需要改（见该 VO 的类注释）。
+     *
+     * <p>详情接口 {@code /detail/{id}} 仍返回全量（含 rawText / skills），不受影响 ——
+     * 聚合只影响"列表里显示几张卡"，拿到的 id 永远是真实行。
      */
     @GetMapping("/list")
-    public Result<IPage<JobListItemVO>> searchJobs(JobQueryRequest request) {
+    public Result<JobListPageVO> searchJobs(JobQueryRequest request) {
         long t0 = System.currentTimeMillis();
-        IPage<JobListItemVO> jobs = jobService.searchJobs(request);
+        JobListPageVO jobs = jobService.searchJobs(request);
         long elapsed = System.currentTimeMillis() - t0;
         // T95 任务2：controller 段 = service 耗时；序列化（Jackson 写 JSON）在返回之后发生，
         // 其耗时 = curl 实测总耗时 − 这里的 elapsed，由 DSH 实测相减得到。
-        log.info("[LIST-CTRL] size={} service={}ms (序列化在返回之后，= curl总耗时 - 该值)",
-                request.getSize(), elapsed);
+        // T117：额外打出 cards/rawTotal —— 验收要对账 total + 被合并条数 = rawTotal。
+        log.info("[LIST-CTRL] dedupe={} size={} cards={} rawTotal={} service={}ms (序列化在返回之后，= curl总耗时 - 该值)",
+                jobs.isDedupe(), request.getSize(), jobs.getTotal(), jobs.getRawTotal(), elapsed);
         return Result.success(jobs);
     }
 

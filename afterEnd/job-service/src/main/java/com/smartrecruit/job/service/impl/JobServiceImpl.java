@@ -26,7 +26,9 @@ import com.smartrecruit.job.dto.EmployerStatsResponse;
 import com.smartrecruit.job.dto.FilterOptionsResponse;
 import com.smartrecruit.job.dto.FreshnessStatsResponse;
 import com.smartrecruit.job.dto.JobDetailResponse;
+import com.smartrecruit.job.dto.JobDuplicateVO;
 import com.smartrecruit.job.dto.JobListItemVO;
+import com.smartrecruit.job.dto.JobListPageVO;
 import com.smartrecruit.job.dto.JobQueryRequest;
 import com.smartrecruit.job.employer.EmployerTypeClassifier;
 import com.smartrecruit.job.employer.EmployerTypeConstants;
@@ -42,6 +44,7 @@ import com.smartrecruit.job.service.JobService;
 import com.smartrecruit.job.util.CityCatalog;
 import com.smartrecruit.job.util.FreshnessUtils;
 import com.smartrecruit.job.util.JobDescriptionParser;
+import com.smartrecruit.job.util.JobListAggregator;
 import com.smartrecruit.job.util.RefreshConstants;
 import com.smartrecruit.job.util.RefreshKeywordExtractor;
 import lombok.RequiredArgsConstructor;
@@ -89,10 +92,179 @@ public class JobServiceImpl implements JobService {
     private final JobCacheService jobCache;
 
     @Override
-    public IPage<JobListItemVO> searchJobs(JobQueryRequest request) {
+    public JobListPageVO searchJobs(JobQueryRequest request) {
         int pageNo = Math.max(1, request.getPage() != null ? request.getPage() : 1);
         int size = Math.max(1, request.getSize() != null ? request.getSize() : 10);
 
+        // T117：null = 没传 = 默认聚合（列表页默认不该出现 4 张一模一样的卡）。
+        // 只有**显式**传 dedupe=false 才回到逐行行为 —— 这是回退开关，
+        // 出问题时前端改一个参数即可，不用重新编译部署。
+        boolean dedupe = !Boolean.FALSE.equals(request.getDedupe());
+
+        if (!dedupe) {
+            IPage<JobListItemVO> legacy = searchJobsLegacy(request, pageNo, size);
+            // 不聚合时两个总数字面相同：total 是卡片数、rawTotal 是行数，
+            // 此刻"一张卡 = 一行"，两个值就是同一个数。前端据此可以判断没有发生合并。
+            return JobListPageVO.of(legacy.getRecords(), legacy.getTotal(), legacy.getTotal(),
+                    legacy.getCurrent(), legacy.getSize(), false);
+        }
+        return searchJobsDeduped(request, pageNo, size);
+    }
+
+    // ==================== T117：展示层聚合（dedupe=true） ====================
+
+    /**
+     * 聚合分页。
+     *
+     * <h3>为什么分页必须在聚合之后</h3>
+     * 如果先按 20 行分页、再在页内合并，同一组会跨页出现两次（第 1 页 3 条、第 2 页 2 条），
+     * 用户翻页时会看到"刚看过的岗位又出现一遍" —— 那正是本单要治的病。
+     * 所以顺序固定为：取全量候选 → 聚合 → 按卡片切页 → 只把那 20 张卡的代表行查成完整行。
+     *
+     * <h3>两条取数路径</h3>
+     * <ul>
+     *   <li><b>没有计算型筛选</b>（绝大多数请求）：只取 7 个轻列（{@code selectAggRows}），
+     *       聚合完只对当前页 20 条取完整列并 decorate —— 比改前"全量 decorate"更省；</li>
+     *   <li><b>挂了 employerType / credibilityLevel 筛选</b>：这两个值 SQL 算不出来，
+     *       必须先 decorate 才能过滤。此时沿用原来的全量取数，只是把结果留在内存里聚合，
+     *       不再走 {@code manualPage}（否则等于在未聚合的数据上切页）。</li>
+     * </ul>
+     */
+    private JobListPageVO searchJobsDeduped(JobQueryRequest request, int pageNo, int size) {
+        long t0 = System.currentTimeMillis();
+
+        String employerTypeParam = blankToNull(request.getEmployerType());
+        String credibilityParam = blankToNull(request.getCredibilityLevel());
+        boolean needComputedFilter = employerTypeParam != null || credibilityParam != null;
+        String districtParam = CityCatalog.districtPrefix(request.getDistrict());
+
+        // ---- 1. 取候选行 ----
+        long tFetch0 = System.currentTimeMillis();
+        List<Job> candidates;
+        if (needComputedFilter) {
+            // 计算型筛选：必须拿完整列才能 decorate + 过滤
+            candidates = jobMapper.selectAllMatching(
+                    request.getKeyword(), request.getCity(), districtParam,
+                    request.getExperience(), request.getEducation(), request.getIndustry(),
+                    request.getCompanyScale(), request.getSource());
+        } else {
+            // 常用路径：只取聚合需要的 7 列
+            candidates = jobMapper.selectAggRows(
+                    request.getKeyword(), request.getCity(), districtParam,
+                    request.getExperience(), request.getEducation(), request.getIndustry(),
+                    request.getCompanyScale(), request.getSource());
+        }
+        long tFetch = System.currentTimeMillis() - tFetch0;
+
+        // ---- 2. 计算型筛选（在聚合之前做：先筛掉不要的，再合并剩下的） ----
+        long tDec0 = System.currentTimeMillis();
+        List<Job> filtered = candidates;
+        if (needComputedFilter) {
+            decorate(candidates, buildContext());
+            String targetType = EmployerTypeConstants.fromLabel(employerTypeParam);
+            filtered = new ArrayList<>();
+            for (Job job : candidates) {
+                if (employerTypeParam != null && !targetType.equals(job.getEmployerType())) {
+                    continue;
+                }
+                if (credibilityParam != null && !credibilityParam.equalsIgnoreCase(job.getCredibilityLevel())) {
+                    continue;
+                }
+                filtered.add(job);
+            }
+        }
+        long tDec = System.currentTimeMillis() - tDec0;
+
+        // ---- 3. 聚合 + 分页 ----
+        long tAgg0 = System.currentTimeMillis();
+        List<JobListAggregator.Group> groups = JobListAggregator.group(filtered);
+        long total = groups.size();          // 卡片数（分页总量）
+        long rawTotal = filtered.size();     // 聚合前行数
+        long from = (long) (pageNo - 1) * size;
+        List<JobListAggregator.Group> pageGroups;
+        if (from >= groups.size()) {
+            pageGroups = List.of();
+        } else {
+            pageGroups = groups.subList((int) from, (int) Math.min(groups.size(), from + size));
+        }
+        long tAgg = System.currentTimeMillis() - tAgg0;
+
+        if (pageGroups.isEmpty()) {
+            log.info("[LIST-TIMING] dedupe size={} total={} rawTotal={} fetch={}ms decorate={}ms agg={}ms subtotal={}ms",
+                    size, total, rawTotal, tFetch, tDec, tAgg,
+                    System.currentTimeMillis() - t0);
+            return JobListPageVO.of(List.of(), total, rawTotal, pageNo, size, true);
+        }
+
+        // ---- 4. 把当前页的代表行补成完整列表行 ----
+        long tDetail0 = System.currentTimeMillis();
+        List<Long> ids = new ArrayList<>(pageGroups.size());
+        for (JobListAggregator.Group g : pageGroups) {
+            ids.add(g.representative().getId());
+        }
+        Map<Long, Job> byId = new HashMap<>();
+        if (needComputedFilter) {
+            // 上面已经 decorate 过，直接复用 —— 再查一次纯属浪费
+            for (Job job : candidates) {
+                byId.put(job.getId(), job);
+            }
+        } else {
+            List<Job> full = jobMapper.selectListByIds(ids);
+            // 必须 decorate 之后再取：计算字段（employerType / credibility / freshness）
+            // 是 decorate 填在 Job 上的，轻行里没有
+            decorate(full, buildContext());
+            for (Job job : full) {
+                byId.put(job.getId(), job);
+            }
+        }
+        long tDetail = System.currentTimeMillis() - tDetail0;
+
+        // ---- 5. 按聚合顺序转 VO ----
+        List<JobListItemVO> records = new ArrayList<>(pageGroups.size());
+        for (JobListAggregator.Group g : pageGroups) {
+            Job job = byId.get(g.representative().getId());
+            // 聚合完成到取详情之间岗位可能被下架（selectListByIds 带 status=1）——
+            // 跳过它，别把已下架的岗位显示出来。这一页少一条是可以接受的。
+            if (job == null) {
+                continue;
+            }
+            JobListItemVO vo = toListItem(job);
+            vo.setGroupCount(g.groupCount());
+            vo.setOtherCities(g.otherCities());
+            vo.setOtherCityCount(g.otherCityCount());
+            vo.setDuplicates(toDuplicates(g.sameCityOthers()));
+            records.add(vo);
+        }
+
+        long elapsed = System.currentTimeMillis() - t0;
+        log.info("[LIST-TIMING] dedupe size={} cards={} total={} rawTotal={} fetch={}ms decorate={}ms agg={}ms detail={}ms subtotal={}ms",
+                size, records.size(), total, rawTotal, tFetch, tDec, tAgg, tDetail, elapsed);
+        return JobListPageVO.of(records, total, rawTotal, pageNo, size, true);
+    }
+
+    /** 同城其它行 → 展开区用的轻量 VO。 */
+    private List<JobDuplicateVO> toDuplicates(List<Job> others) {
+        if (others == null || others.isEmpty()) {
+            return List.of();
+        }
+        List<JobDuplicateVO> out = new ArrayList<>(others.size());
+        for (Job job : others) {
+            JobDuplicateVO vo = new JobDuplicateVO();
+            vo.setId(job.getId());
+            vo.setSource(job.getSource());
+            vo.setSourceUrl(job.getSourceUrl());
+            vo.setCity(job.getCity());
+            vo.setSalaryRange(job.getSalaryRange());
+            vo.setPublishedAt(job.getPublishedAt());
+            out.add(vo);
+        }
+        return out;
+    }
+
+    // ==================== T117 之前的老路径（dedupe=false 时原样使用） ====================
+
+    /** T117 之前的完整实现，<b>逻辑一行未改</b>，只是抽成方法并接收已算好的 pageNo/size。 */
+    private IPage<JobListItemVO> searchJobsLegacy(JobQueryRequest request, int pageNo, int size) {
         String employerTypeParam = blankToNull(request.getEmployerType());
         String credibilityParam = blankToNull(request.getCredibilityLevel());
         boolean needComputedFilter = employerTypeParam != null || credibilityParam != null;

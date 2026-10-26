@@ -42,6 +42,45 @@ public interface JobMapper extends BaseMapper<Job> {
                          @Param("companyScale") String companyScale,
                          @Param("source") String source);
 
+    // ==================== T117：展示层聚合 ====================
+
+    /**
+     * T117：聚合用的<b>轻量行</b>（不分页，取全量）。
+     *
+     * <p>只取聚合真正需要的 7 列 —— 聚合键 {@code (source,title,company_name,city)}、
+     * 代表行判定用的 {@code last_seen_at}、排序用的 {@code published_at}、以及 {@code id}。
+     * <b>刻意不取 description / welfare / credibility_*</b>：这一层只负责"决定哪些行合成一张卡"，
+     * 卡片要展示的字段在分页切出 20 张之后再按 id 取一次（见 {@link #selectListByIds}）。
+     *
+     * <p>为什么不在 SQL 里用窗口函数一次算完：分组、代表行、跨城统计三件事都要在
+     * <b>同一份内存数据</b>上做（跨城统计还要跨组），拆成多条 SQL 反而更容易出现
+     * "分页用的总数"与"卡片上的 groupCount"口径不一致 —— 那种不一致是对不出账的。
+     *
+     * <p>当前在招 1518 行 × 7 列 ≈ 60KB，实测这一条 SQL 是毫秒级。
+     */
+    List<Job> selectAggRows(@Param("keyword") String keyword,
+                            @Param("city") String city,
+                            @Param("district") String district,
+                            @Param("experience") String experience,
+                            @Param("education") String education,
+                            @Param("industry") String industry,
+                            @Param("companyScale") String companyScale,
+                            @Param("source") String source);
+
+    /**
+     * T117：按 id 批量取列表列（聚合分页后只取当前页那 20 条）。
+     *
+     * <p>为什么必须重新查而不是复用 {@link #selectAggRows} 的结果：那一行只有 7 列，
+     * 卡片要的薪资/学历/福利/可信度都没有。
+     *
+     * <p><b>返回顺序不保证与入参一致</b>（{@code IN} 的返回顺序由执行计划决定）——
+     * 调用方（{@code JobServiceImpl}）按入参 id 顺序重排，否则聚合算出来的排序会被打乱。
+     *
+     * <p>{@code AND status = 1} 是刻意保留的：聚合完成到取详情之间如果有人把岗位下架，
+     * 这一页会少一条（好过把已下架的岗位显示出来）。
+     */
+    List<Job> selectListByIds(@Param("ids") List<Long> ids);
+
     /**
      * T72 §3：城市筛选的**原始数据源** —— {@code job.city} 的全部原值 + 各自岗位数。
      *

@@ -13,6 +13,7 @@ import com.smartrecruit.job.dto.FilterOptionsResponse;
 import com.smartrecruit.job.dto.FreshnessStatsResponse;
 import com.smartrecruit.job.dto.JobDetailResponse;
 import com.smartrecruit.job.dto.JobListItemVO;
+import com.smartrecruit.job.dto.JobListPageVO;
 import com.smartrecruit.job.dto.JobQueryRequest;
 import com.smartrecruit.job.entity.Job;
 
@@ -23,9 +24,16 @@ public interface JobService {
 
     /**
      * 求职端岗位列表（T91 起返回瘦身 VO，不含 rawText —— 详见 {@link JobListItemVO}）。
-     * 分页字段（total/current/size）与原先的 {@code IPage<Job>} 完全一致。
+     *
+     * <p><b>T117 起多了"展示层聚合"</b>：{@code request.dedupe} 默认 true 时，
+     * 同 {@code (source,title,company_name,city)} 的重复岗位合并成一张卡，
+     * {@code total} 变为卡片数、{@code rawTotal} 给出聚合前行数。
+     * 传 false 时行为与改前逐字一致（回退开关）。
+     *
+     * <p>详情 / 匹配 / 投递接口不受影响 —— 它们按 job id 精确操作，
+     * 拿到的永远是真实行，不是卡片。
      */
-    IPage<JobListItemVO> searchJobs(JobQueryRequest request);
+    JobListPageVO searchJobs(JobQueryRequest request);
 
     /**
      * 岗位详情。
