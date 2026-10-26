@@ -26,6 +26,7 @@ import com.smartrecruit.job.mapper.SkillTagMapper;
 import com.smartrecruit.job.mapper.SpiderLogMapper;
 import com.smartrecruit.job.service.JobIngestService;
 import com.smartrecruit.job.util.CityCatalog;
+import com.smartrecruit.job.util.SourceJobIdExtractor;
 import jakarta.annotation.PreDestroy;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -53,9 +54,25 @@ import java.util.regex.Pattern;
 /**
  * 采集入库实现。
  *
- * 去重策略：以职位详情页 URL 的 MD5 作为指纹写入 spider_log，
- * 已存在则跳过（status=0 的重复记录不入 spider_log，只计数）。
- * 这样重复采集同一批职位不会产生脏数据。
+ * <h3>去重策略（T116 起：平台岗位 ID 优先，URL hash 兜底）</h3>
+ * <ol>
+ *   <li><b>第一优先级</b>：{@code source_job_id} 抽得出来 → 查
+ *       {@code (source, source_job_id)} 是否已存在。命中就补 JD（T112 规则）、
+ *       刷 last_seen_at，<b>不插新行</b>。这样同一个岗位带 {@code ?ka=search_list_1}、
+ *       翻页参数、{@code http}/{@code https} 不同的 URL 再来，不会被当成新岗位；</li>
+ *   <li><b>兜底</b>：抽不出 ID（未适配的源 / URL 形态变了）→ 退回
+ *       {@code spider_log} 的 url hash 判重（T116 之前的老逻辑，行为不变）。
+ *       这一路命中时若本次能抽出 ID，会<b>顺手把 ID 补进那一行</b>（自愈），
+ *       下次它就走第一优先级了。</li>
+ * </ol>
+ *
+ * <p>为什么不能只留第一优先级：{@code source_job_id} 允许为 NULL，
+ * 而 NULL 行的判重只能靠 URL —— 去掉兜底等于让这些行每次采集都插一条新的。
+ *
+ * <p><b>部署顺序有硬要求</b>：{@code 2026-10-26 之后必须先执行
+ * afterEnd/sql/t116_job_source_id.sql 再重启本服务}。列不存在时
+ * {@link JobMapper#selectIdBySourceJobId} 会直接抛 SQL 异常，
+ * 每条记录都落进 {@code failed}（入库全红）。
  */
 @Slf4j
 @Service
@@ -155,6 +172,10 @@ public class JobIngestServiceImpl implements JobIngestService {
         // T102：本批"在列表里出现过"的 URL（新增的也算）。
         // 用来刷新 last_seen_at —— 它是每日下架扫描的唯一输入。
         List<String> seenUrls = new ArrayList<>();
+        // T116：按平台 ID 判重命中的行 id。这些行的 source_url 可能与本批给的 URL 不同
+        // （这正是判重键换掉的原因），所以按 URL 刷不到它们，必须按 id 单独刷一次。
+        // 漏掉这一步的后果是静默的：在招岗位 7 天后被 not_in_list_7d 误判下架。
+        List<Long> seenHitIds = new ArrayList<>();
         // 同一批共用一个时间戳：回填的 last_seen_at 要跟本批其它行完全一致，
         // 否则"同一轮采集"在库里会散成几十个不同时刻。
         LocalDateTime batchAt = LocalDateTime.now();
@@ -166,12 +187,50 @@ public class JobIngestServiceImpl implements JobIngestService {
                     failures.add("缺少 source_url: " + item.getTitle());
                     continue;
                 }
-                seenUrls.add(item.getSourceUrl().trim());
+                String url = item.getSourceUrl().trim();
+                seenUrls.add(url);
 
-                String urlHash = DigestUtils.md5DigestAsHex(
-                        item.getSourceUrl().getBytes(StandardCharsets.UTF_8));
+                // 同一条记录写库与判重必须用**同一个** source 字符串，否则会出现
+                // "按 source='boss' 插入、按 source='BOSS' 查重"这种永远命中不了的组合。
+                String itemSource = resolveItemSource(item, resolvedSource);
+                String sourceJobId = SourceJobIdExtractor.extract(url);
 
+                // ---- 第一优先级：平台岗位 ID（T116）----
+                Long hitId = (sourceJobId == null)
+                        ? null
+                        : jobMapper.selectIdBySourceJobId(itemSource, sourceJobId);
+                // 必须连 id > 0 一起判：MyBatis 查不到会返回 null，但"返回 0 表示没查到"
+                // 这种写法（IFNULL 包装、部分 ORM、以及单元测试里的 mock —— Mockito 对
+                // Long 这类包装类型给的是 0L 而不是 null）在现实里都出现过。
+                // 只判 null 的后果很重：0 会被当成命中的行 id，于是这条岗位既不插入、
+                // 也不写 spider_log，而按 id=0 补 JD 又更新 0 行 —— 整条数据被静默吞掉。
+                if (hitId != null && hitId > 0) {
+                    // 命中：同一个岗位换了 URL 回来。按 T112 的规则补 JD（按 id 定位 ——
+                    // 这里 URL 与库里那行可能不一致，按 url 定位会一行都更新不到）。
+                    if (tryBackfillJdById(hitId, item)) {
+                        backfilled++;
+                    } else {
+                        duplicated++;
+                    }
+                    seenHitIds.add(hitId);
+                    continue;
+                }
+
+                // ---- 兜底：URL hash（老数据 / 抽不出 ID 的源）----
+                String urlHash = DigestUtils.md5DigestAsHex(url.getBytes(StandardCharsets.UTF_8));
                 if (spiderLogMapper.countByUrlHash(urlHash) > 0) {
+                    // 能抽出 ID 却没按 ID 命中，说明库里这行还是老数据（列是 NULL）。
+                    // 顺手补上，让它下次走第一优先级 —— 这段自愈逻辑跑完之后，
+                    // "URL 换了但 ID 没变"的重复行就不会再产生。
+                    if (sourceJobId != null) {
+                        try {
+                            jobMapper.updateSourceJobIdBySourceUrl(url, sourceJobId);
+                        } catch (Exception e) {
+                            // 自愈失败不影响本条判定（判重结论已经成立），只丢一条日志。
+                            log.warn("[T116] 回填 source_job_id 失败（不影响判重）：{} -> {}",
+                                    url, e.getMessage());
+                        }
+                    }
                     // T112/A：命中判重不再一律 continue —— 老岗位重采时补 JD，是日常路径上
                     // 唯一能提高 JD 覆盖率的入口（只修 B 的一次性批量治不了根）。
                     // 前提很硬：本次带 JD（≥80 字符）且库里那行没有；否则维持原语义。
@@ -219,6 +278,20 @@ public class JobIngestServiceImpl implements JobIngestService {
                 log.info("刷新 last_seen_at：本批出现 {} 条，命中已有在招岗位 {} 条", seenUrls.size(), touched);
             } catch (Exception e) {
                 log.warn("刷新 last_seen_at 失败（不影响本次入库）：{}", e.getMessage());
+            }
+        }
+
+        // T116：按平台 ID 命中的行要单独刷（它们的 source_url 与本批给的 URL 不同，
+        // 上面那一步按 URL 匹配不到）。去重后再发：同一批里同一个岗位出现两次很常见。
+        // 与上一步同样"失败只 WARN"——last_seen_at 是下架判定的输入，下次采集会再刷。
+        if (!seenHitIds.isEmpty()) {
+            List<Long> distinctHitIds = seenHitIds.stream().distinct().toList();
+            try {
+                int touched = jobMapper.touchSeenByIds(distinctHitIds, LocalDateTime.now());
+                log.info("[T116] 刷新 last_seen_at（按平台 ID）：命中 {} 条，命中已有在招岗位 {} 条",
+                        distinctHitIds.size(), touched);
+            } catch (Exception e) {
+                log.warn("[T116] 按 id 刷新 last_seen_at 失败（不影响本次入库）：{}", e.getMessage());
             }
         }
 
@@ -307,6 +380,62 @@ public class JobIngestServiceImpl implements JobIngestService {
     }
 
     /**
+     * T116：判重命中（按平台岗位 ID）时的 JD 回填。
+     *
+     * <h3>为什么不能复用 {@link #tryBackfillJd}</h3>
+     * 那个方法按 {@code source_url} 定位行，而 T116 之后"命中"的典型形态恰恰是
+     * <b>本次 URL 与库里那行不一样</b>（带参数/换协议/换路径）。按 URL 定位会更新 0 行，
+     * 于是每次重采都白跑一趟、JD 永远补不上 —— 而且是静默的（返回 0，日志也不报错）。
+     *
+     * <h3>与 T112/A 的语义差异</h3>
+     * 写的内容一样（只在库里没有合格 JD 时写），差别只有定位方式：这里是 id。
+     * 复用 {@link JobMapper#backfillJdById}（T112/B 那个），它<b>不写 last_seen_at</b> ——
+     * 这正是对的：last_seen_at 由调用方统一在批末按 id 刷（{@code touchSeenByIds}），
+     * 一条命中两次也只刷一次，不会出现同一批里两个不同的时间点。
+     *
+     * <h3>出错怎么办</h3>
+     * 与 T112/A 一致：一律降级成 {@code duplicated}，不计 {@code failed}。
+     * 回填是幂等的，下次采集会再试。
+     *
+     * @param jobId 命中行的 id
+     * @return true = 真的补写成功（调用方计 {@code backfilled}）
+     */
+    private boolean tryBackfillJdById(Long jobId, BossJobItem item) {
+        JdPayload jd = resolveJdText(item);
+        if (jd.text() == null || jd.text().length() < JD_MIN_LENGTH) {
+            return false;
+        }
+        try {
+            int rows = jobMapper.backfillJdById(jobId, jd.text(), jd.source(), JD_MIN_LENGTH);
+            if (rows > 0) {
+                log.info("[T116] 命中岗位 {} 补 JD：{}（{} 字符，来源 {}）",
+                        jobId, item.getTitle(), jd.text().length(), jd.source());
+                return true;
+            }
+            return false;
+        } catch (Exception e) {
+            log.warn("[T116] 按 id 补 JD 失败（该条按重复处理，下次采集会重试）：{} -> {}",
+                    item.getTitle(), e.getMessage());
+            return false;
+        }
+    }
+
+    /**
+     * 这条记录最终会被写成哪个 source（T116 抽出来的，供判重与写库共用同一份）。
+     *
+     * <p>规则与 {@link #convertToJob} 完全一致：单条 item 自带 source 时以它为准，
+     * 否则用本批的统一来源；再按列宽截断到 30。
+     *
+     * <p>抽成一个方法而不是在两处各写一遍：判重用的 source 与插入时写的 source
+     * 一旦不一致，就是"永远命中不了"的静默失效 —— 复用同一个方法能让这种漂移不可能发生。
+     */
+    private String resolveItemSource(BossJobItem item, String defaultSource) {
+        String source = (item.getSource() != null && !item.getSource().isBlank())
+                ? item.getSource() : defaultSource;
+        return truncate(source, 30);
+    }
+
+    /**
      * 从粘贴文本里提取 JSON 数组。
      *
      * <p>导出的采集结果常混着命令行输出（进度条、日志行等），所以不能直接
@@ -379,10 +508,12 @@ public class JobIngestServiceImpl implements JobIngestService {
         // 否则会出现 "Data too long for column 'welfare'" 这类入库失败。
         Job job = new Job();
         // 单条 item 自带 source 时以它为准（采集端最清楚这条来自哪），
-        // 否则用本批的统一来源（见 resolveSource）。
-        job.setSource(truncate(item.getSource() != null && !item.getSource().isBlank()
-                ? item.getSource() : defaultSource, 30));
+        // 否则用本批的统一来源（见 resolveSource）。与判重用的是同一个方法，不会漂。
+        job.setSource(resolveItemSource(item, defaultSource));
         job.setSourceUrl(item.getSourceUrl());
+        // T116：判重键的另一半。抽不出就是 null（该行退回 URL hash 判重，
+        // 唯一索引对 NULL 放行，不会挡住它）。
+        job.setSourceJobId(SourceJobIdExtractor.extract(item.getSourceUrl()));
         job.setTitle(truncate(item.getTitle(), 100));
         job.setCompanyName(truncate(item.getCompany(), 50));
         job.setCity(truncate(buildCity(item), 20));

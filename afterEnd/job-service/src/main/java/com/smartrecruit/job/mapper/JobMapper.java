@@ -371,6 +371,65 @@ public interface JobMapper extends BaseMapper<Job> {
             + " GROUP BY offline_reason ORDER BY cnt DESC")
     List<Map<String, Object>> countOfflineByReason();
 
+    /**
+     * T116：按平台岗位 ID 判重 —— 入库第一优先级的查询。
+     *
+     * <p><b>只回 id</b>，不把整行捞回来：这个调用在每条采集记录上都会执行一次
+     * （一批几十条），而命中之后要么补 JD（按 id 定位）、要么只是"见过一次"
+     * （按 id 刷 last_seen_at），两件事都不需要别的列。
+     *
+     * <p>{@code source_job_id IS NOT NULL} 显式写上：虽然 {@code = #{sourceJobId}}
+     * 在参数为 null 时本来就匹配不到 NULL（三值逻辑），但写死它能让"NULL 不参与判重"
+     * 这条规则在 SQL 里可见 —— 不依赖读代码的人记住这个 MySQL 细节。
+     *
+     * <p>走 {@code uk_source_jobid(source, source_job_id)} 唯一索引，等值查找。
+     *
+     * @return 命中行的 id；没有返回 {@code null}（调用方继续走 URL hash 兜底/插入）
+     */
+    @Select("SELECT id FROM job "
+            + " WHERE source = #{source} AND source_job_id = #{sourceJobId} "
+            + "   AND source_job_id IS NOT NULL "
+            + " LIMIT 1")
+    Long selectIdBySourceJobId(@Param("source") String source,
+                               @Param("sourceJobId") String sourceJobId);
+
+    /**
+     * T116：给"按平台 ID 判重命中"的岗位批量刷新 {@code last_seen_at}。
+     *
+     * <p>为什么必须单独有这个方法：判重命中时，本次采集给的 URL 可能与库里那行的
+     * {@code source_url} 不一样（这正是 T116 要治的场景），于是
+     * {@link #touchSeenBySourceUrls} 按 URL 匹配不到它 —— 那条岗位的
+     * {@code last_seen_at} 永远不会被刷新，7 天后会被 {@code not_in_list_7d} 扫描
+     * 判成下架。这是**静默错误**：扫描照跑，只是把在招的岗位下架了。
+     *
+     * <p>语义与 {@link #touchSeenBySourceUrls} 完全一致：只更新
+     * {@code last_seen_at} / {@code miss_count}，<b>不动 status</b>
+     * （T102 任务2-4：不自动恢复上线）。
+     */
+    @Update({
+            "<script>",
+            "UPDATE job SET last_seen_at = #{seenAt}, miss_count = 0",
+            " WHERE status = 1 AND id IN",
+            "<foreach collection='ids' item='id' open='(' separator=',' close=')'>#{id}</foreach>",
+            "</script>"
+    })
+    int touchSeenByIds(@Param("ids") List<Long> ids, @Param("seenAt") LocalDateTime seenAt);
+
+    /**
+     * T116：给"URL 命中、但平台 ID 列还是空"的老行补上平台岗位 ID（自愈）。
+     *
+     * <p>什么时候会发生：回填脚本执行之后、服务重启之前新插的行；
+     * 或者某个来源的回填正则没覆盖到、而 Java 侧识别出来了。
+     * 补上之后这条岗位就进入"按平台 ID 判重"的正常轨道，下次换 URL 再来也能命中。
+     *
+     * <p>{@code AND source_job_id IS NULL} 让它是幂等的：已经有 ID 的行一个字节都不改
+     * （避免把人工修正过的值覆盖掉）。
+     */
+    @Update("UPDATE job SET source_job_id = #{sourceJobId} "
+            + " WHERE source_url = #{sourceUrl} AND source_job_id IS NULL")
+    int updateSourceJobIdBySourceUrl(@Param("sourceUrl") String sourceUrl,
+                                     @Param("sourceJobId") String sourceJobId);
+
     // ==================== T112：JD 增量补写（A 日常路径 / B 存量批量） ====================
 
     /**

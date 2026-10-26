@@ -23,6 +23,26 @@ public class Job {
     @TableField("source_url")
     private String sourceUrl;
 
+    /**
+     * <b>平台岗位 ID</b>（T116）：从 {@code source_url} 抽出来的岗位主键，
+     * 例如 BOSS 的 {@code 89e17adbf5f5281d0nF82tm_ElFS}、猎聘的 {@code 1985753371}、
+     * 智联的 {@code CC462765780J40883164313}。
+     *
+     * <p><b>为什么需要它</b>：{@code source_url} 会漂（带 {@code ?ka=search_list_1}、
+     * 翻页/渠道参数、{@code http}/{@code https}），而岗位 ID 不会。入库判重从
+     * "URL 的 md5" 换成 {@code (source, source_job_id)} 之后，同一个岗位换个 URL
+     * 进来不会再被插一条新行。
+     *
+     * <p><b>可以为 NULL</b>：抽不出 ID 的来源（未适配的平台、URL 形态变了）保持 NULL，
+     * 判重退回 {@code spider_log} 的 url hash。MySQL 唯一索引对 NULL 天然放行，
+     * 所以 {@code uk_source_jobid} 不会挡住这些行。
+     *
+     * <p>对应列 {@code varchar(64)} + 索引 {@code idx_source_job(source, source_job_id)}，
+     * 见 {@code afterEnd/sql/t116_job_source_id.sql}。
+     */
+    @TableField("source_job_id")
+    private String sourceJobId;
+
     @TableField("title")
     private String title;
 
