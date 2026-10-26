@@ -174,6 +174,114 @@ class ReleaseServiceTest {
         assertTrue(join(res.get("warnings")).contains("同版本覆盖"), "应提示客户端可能不会重下");
     }
 
+    // ── 3b. 同内容短路 / 覆盖备份 / 失败清理（T129） ──────────────────
+
+    @Test
+    @DisplayName("同内容重传：unchanged=true、不写盘、不备份、dist 里那个文件连 mtime 都不变")
+    void identicalContentIsSkippedWithoutWriting() throws IOException {
+        seedApp("1.2.4");
+        Path target = dist.resolve("TSG-UserTool-App-1.2.4.zip");
+        byte[] original = Files.readAllBytes(target);
+        long mtimeBefore = Files.getLastModifiedTime(target).toMillis();
+        String hashBefore = sha256(target);
+
+        // 原样重传同一份字节 —— 这正是之前会 500 的场景
+        Map<String, Object> res = service.upload(new MockMultipartFile("file",
+                "TSG-UserTool-App-1.2.4.zip", "application/zip", original), "app", false, 54L);
+
+        assertEquals(Boolean.TRUE, res.get("unchanged"), "同内容必须短路");
+        assertEquals(Boolean.FALSE, res.get("written"), "短路就不能写盘");
+        assertEquals(Boolean.TRUE, res.get("replaced"), "同名包确实已存在");
+        assertNull(res.get("backupName"), "内容没变不该备份");
+        assertTrue(String.valueOf(res.get("message")).contains("内容一致，已跳过写入"),
+                "回给页面的话：" + res.get("message"));
+        assertEquals(hashBefore, res.get("sha256"));
+
+        // 硬断言：文件本身一个字节都没动，mtime 也没被碰
+        assertArrayEqualsBytes(original, Files.readAllBytes(target));
+        assertEquals(hashBefore, sha256(target));
+        assertEquals(mtimeBefore, Files.getLastModifiedTime(target).toMillis(), "没写盘就不该改 mtime");
+        assertTrue(partFiles().isEmpty(), "临时文件必须清掉，残留：" + partFiles());
+        assertTrue(packageFiles().stream().noneMatch(n -> n.contains(".bak-")),
+                "同内容不该产生任何备份，实际：" + packageFiles());
+    }
+
+    @Test
+    @DisplayName("内容变了才覆盖：旧 zip + 旧 .sha256 一起备份，新指纹 = 上传内容")
+    void changedContentReplacesAndBacksUpBothZipAndSidecar() throws IOException {
+        seedApp("1.2.4");
+        Path target = dist.resolve("TSG-UserTool-App-1.2.4.zip");
+        byte[] oldBytes = Files.readAllBytes(target);
+        String oldHash = sha256(target);
+
+        String richer = "{\"version\":\"1.2.4\",\"minRuntime\":\"1.2.2\",\"api_version\":\"2.5.1\"}";
+        byte[] uploaded = zipOf(Map.of("app/app-info.json", richer));
+        Map<String, Object> res = service.upload(new MockMultipartFile("file",
+                "TSG-UserTool-App-1.2.4.zip", "application/zip", uploaded), "app", false, 54L);
+
+        assertEquals(Boolean.FALSE, res.get("unchanged"));
+        assertEquals(Boolean.TRUE, res.get("written"));
+        assertEquals(Boolean.TRUE, res.get("replaced"));
+
+        String backup = String.valueOf(res.get("backupName"));
+        assertTrue(backup.startsWith("TSG-UserTool-App-1.2.4.zip.bak-"), "备份名：" + backup);
+        assertArrayEqualsBytes(oldBytes, Files.readAllBytes(dist.resolve(backup)), "旧包要原样备份出来");
+        assertEquals(oldHash + " *TSG-UserTool-App-1.2.4.zip",
+                Files.readString(dist.resolve(backup + ".sha256"), StandardCharsets.UTF_8).trim(),
+                "旧指纹也要跟着备份");
+
+        // 落盘的必须是刚传上来的那份字节，指纹与之一致
+        assertArrayEqualsBytes(uploaded, Files.readAllBytes(target));
+        assertEquals(sha256(target), res.get("sha256"));
+        assertTrue(Files.readString(dist.resolve("TSG-UserTool-App-1.2.4.zip.sha256"), StandardCharsets.UTF_8)
+                .startsWith(sha256(target) + " *"), "副文件要刷成新指纹");
+        assertTrue(partFiles().isEmpty(), "临时文件必须清掉，残留：" + partFiles());
+    }
+
+    @Test
+    @DisplayName("写不进去（同名是目录）：500 人话 + .part 不残留，原目录不动")
+    void writeFailureLeavesNoPartFile() throws IOException {
+        seedApp("1.2.4");
+        // 造一个"写不进去"的目标：同名路径是个非空目录 —— 任何平台上的 move 都会失败
+        Path blocker = dist.resolve("TSG-UserTool-App-1.2.4.zip");
+        Files.deleteIfExists(blocker);
+        Files.deleteIfExists(dist.resolve("TSG-UserTool-App-1.2.4.zip.sha256"));
+        Files.createDirectory(blocker);
+        Files.writeString(blocker.resolve("keep.txt"), "in the way", StandardCharsets.UTF_8);
+
+        byte[] bytes = zipOf(Map.of("app/app-info.json", appInfo("1.2.4", "1.2.2")));
+        IllegalStateException e = assertThrows(IllegalStateException.class,
+                () -> service.upload(new MockMultipartFile("file", "TSG-UserTool-App-1.2.4.zip",
+                        "application/zip", bytes), "app", false, 54L));
+
+        assertTrue(e.getMessage().startsWith("写入发布目录失败"), "原因要说清是哪一步，实际：" + e.getMessage());
+        assertTrue(Files.isDirectory(blocker), "失败时不能把挡路的目录弄坏");
+        assertTrue(Files.exists(blocker.resolve("keep.txt")));
+        assertTrue(partFiles().isEmpty(), "失败后 .part 必须清掉，残留：" + partFiles());
+    }
+
+    @Test
+    @DisplayName("目标只读 + 同内容：短路生效，一次都不去碰那个只读文件（T129 的根因场景）")
+    void readOnlyTargetWithIdenticalContentIsSkipped() throws IOException {
+        seedApp("1.2.5");
+        Path target = dist.resolve("TSG-UserTool-App-1.2.5.zip");
+        byte[] original = Files.readAllBytes(target);
+        if (!target.toFile().setWritable(false)) {
+            // 文件系统不支持改只读位时，这条断言没法成立，跳过而不是算通过
+            org.junit.jupiter.api.Assumptions.assumeTrue(false, "当前文件系统不支持设置只读位");
+        }
+        try {
+            // 只读位会拦住"覆盖已存在的文件"，却拦不住改名 —— 所以唯一的解法就是别去写它
+            Map<String, Object> res = service.upload(new MockMultipartFile("file",
+                    "TSG-UserTool-App-1.2.5.zip", "application/zip", original), "app", false, 54L);
+            assertEquals(Boolean.TRUE, res.get("unchanged"), "同内容必须短路，不能去覆盖只读文件");
+            assertArrayEqualsBytes(original, Files.readAllBytes(target));
+            assertTrue(partFiles().isEmpty(), "残留：" + partFiles());
+        } finally {
+            assertTrue(target.toFile().setWritable(true), "测试收尾必须把只读位放回去");
+        }
+    }
+
     // ── 4. 落盘与指纹 ────────────────────────────────────────────────
 
     @Test
@@ -435,12 +543,24 @@ class ReleaseServiceTest {
     }
 
     private static void assertArrayEqualsBytes(byte[] expected, byte[] actual) {
-        assertEquals(expected.length, actual.length, "字节长度不一致");
+        assertArrayEqualsBytes(expected, actual, null);
+    }
+
+    private static void assertArrayEqualsBytes(byte[] expected, byte[] actual, String hint) {
+        assertEquals(expected.length, actual.length, hint == null ? "字节长度不一致" : hint + "（字节长度不一致）");
         for (int i = 0; i < expected.length; i++) {
             if (expected[i] != actual[i]) {
                 throw new AssertionError("第 " + i + " 个字节不一致（备份内容被改动了）");
             }
         }
+    }
+
+    /** dist 里残存的 {@code .upload-*.zip.part} —— 失败清理的验收点。 */
+    private List<String> partFiles() throws IOException {
+        return listing().stream()
+                .map(p -> p.getFileName().toString())
+                .filter(n -> n.startsWith(".upload-") || n.endsWith(".part"))
+                .collect(Collectors.toList());
     }
 
     private List<String> packageFiles() throws IOException {

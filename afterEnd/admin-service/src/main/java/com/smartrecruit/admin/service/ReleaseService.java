@@ -17,11 +17,14 @@ import org.springframework.web.multipart.MultipartFile;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AccessDeniedException;
 import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
+import java.security.DigestOutputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.OffsetDateTime;
@@ -50,6 +53,9 @@ import java.util.zip.ZipFile;
  * <ol>
  *   <li><b>收包</b>：先落到同目录的临时文件，校验全过了才原子改名进 dist ——
  *       绝不"边传边覆盖"。传到一半断网，dist 里那个能用的旧包必须还在。</li>
+ *   <li><b>同内容短路（T129）</b>：落盘时顺手算 sha256，与 dist 里同名包一致就<b>一个字节都不写</b>，
+ *       直接回 {@code unchanged=true}。同版本重传是最常见的操作，不该去碰那个文件
+ *       （更不该因为目标被占用/只读而 500）。</li>
  *   <li><b>验包</b>：能当 zip 打开、包内有该层的元数据（{@code app/app-info.json} /
  *       {@code runtime.json}）、文件名与包内版本一致、版本不降级、大小不超档。</li>
  *   <li><b>记指纹</b>：算 sha256 并顺手刷新同名 {@code .sha256} 文件
@@ -93,6 +99,9 @@ public class ReleaseService {
     private static final String RUNTIME_INFO_SUFFIX = "runtime.json";
 
     private static final String SHA256_SUFFIX = ".sha256";
+
+    /** 同内容短路时回给页面的那句话（工单 T129 指定）。 */
+    private static final String SKIPPED_MESSAGE = "内容一致，已跳过写入";
 
     /** 包内元数据文件的读取上限。防 zip 炸弹：元数据 json 正常只有几 KB。 */
     private static final long MAX_METADATA_BYTES = 512L * 1024L;
@@ -258,9 +267,14 @@ public class ReleaseService {
         Path temp = null;
         try {
             temp = Files.createTempFile(dist, ".upload-", ".zip.part");
-            try (InputStream in = file.getInputStream()) {
-                Files.copy(in, temp, StandardCopyOption.REPLACE_EXISTING);
+            // 边落盘边算指纹：multipart 的输入流只能读一次，这一步顺手把 sha256 算出来，
+            // 后面的「同内容短路」就不用把刚写下的 255MB 再读一遍。
+            MessageDigest digest = newDigest();
+            try (InputStream in = file.getInputStream();
+                 DigestOutputStream out = new DigestOutputStream(Files.newOutputStream(temp), digest)) {
+                in.transferTo(out);
             }
+            String newHash = toHex(digest.digest());
 
             // multipart 的 getSize() 在极端情况下可能是 -1（未解析长度），
             // 所以落盘后再按真实字节复核一次 —— 大小上限是硬约束，不能只信报文头。
@@ -322,14 +336,26 @@ public class ReleaseService {
             }
             boolean sameVersion = currentLatest != null && compareVersions(fileVersion, currentLatest) == 0;
 
-            // ── 落盘：已有同名包且内容不同则先备份，再原子改名 ────────────
+            // ── 落盘：同内容直接短路；内容不同才备份旧包 + 覆盖 ────────────
             Path target = dist.resolve(fileName);
-            String newHash = sha256(temp);
             boolean replaced = Files.exists(target);
+
+            // 短路判据：存在 + 是普通文件 + 大小相同 + sha256 相同。
+            // 先比大小是为了省掉一次全量读 —— Runtime 包 255MB，大小不同就不用算了。
+            boolean unchanged = replaced
+                    && Files.isRegularFile(target)
+                    && sizeOf(target) == size
+                    && newHash.equals(sha256(target));
             String backupName = null;
-            if (replaced) {
-                String oldHash = sha256(target);
-                if (!oldHash.equals(newHash)) {
+
+            if (unchanged) {
+                // 同一份包重传：dist 里那个文件一个字节都不动（连 mtime 都不变），
+                // 也就绕开了「目标被占用 / 只读」这类写权限问题 —— 这正是 T129 报的 500 场景。
+                Files.deleteIfExists(temp);
+                temp = null;
+            } else {
+                if (replaced && Files.isRegularFile(target)) {
+                    // 仅当内容不同才备份：避免"自己覆盖自己"留下一堆同内容的 .bak
                     backupName = fileName + ".bak-" + OffsetDateTime.now().format(BACKUP_STAMP);
                     moveReplacing(target, dist.resolve(backupName));
                     Path oldSidecar = sidecarOf(target);
@@ -342,10 +368,11 @@ public class ReleaseService {
                                 + "客户端通常只比版本号，这批用户可能不会重新下载 —— 除非不得已，请升版本号");
                     }
                 }
+                // 带 REPLACE_EXISTING：目标已存在是"同版本重传"的常态，不能因此 500
+                moveReplacing(temp, target);
+                temp = null; // 已被移走，finally 里不要再删
+                writeSidecar(target, newHash);
             }
-            moveReplacing(temp, target);
-            temp = null; // 已被移走，finally 里不要再删
-            writeSidecar(target, newHash);
 
             Map<String, Object> data = new LinkedHashMap<>();
             data.put("kind", kindNorm);
@@ -360,6 +387,13 @@ public class ReleaseService {
             data.put("backupName", backupName);
             data.put("previousLatestVersion", currentLatest);
             data.put("allowDowngrade", allowDowngrade);
+            data.put("unchanged", unchanged);
+            data.put("written", !unchanged);
+            data.put("message", unchanged
+                    ? SKIPPED_MESSAGE
+                    : (backupName != null
+                            ? "已覆盖 " + fileName + "，旧包备份为 " + backupName
+                            : "已写入 " + fileName));
             data.put("warnings", dedupe(warnings));
             if (isApp) {
                 data.put("minRuntime", text(meta, "minRuntime"));
@@ -368,15 +402,29 @@ public class ReleaseService {
             }
 
             // 审计（工单 §5）：谁、什么时候、传了什么、sha256、结果 —— 只写日志，不建表
-            log.info("发布包上传成功：operator={} kind={} file={} size={} sha256={} version={} replaced={} backup={}",
-                    operatorLabel(operatorId), kindNorm, fileName, size, newHash, fileVersion, replaced, backupName);
+            if (unchanged) {
+                log.info("发布包上传跳过（内容与 dist 里的一致）：operator={} kind={} file={} size={} sha256={} version={}",
+                        operatorLabel(operatorId), kindNorm, fileName, size, newHash, fileVersion);
+            } else {
+                log.info("发布包上传成功：operator={} kind={} file={} size={} sha256={} version={} replaced={} backup={}",
+                        operatorLabel(operatorId), kindNorm, fileName, size, newHash, fileVersion, replaced, backupName);
+            }
             for (String w : warnings) {
                 log.warn("发布包上传告警：operator={} file={} -> {}", operatorLabel(operatorId), fileName, w);
             }
             return data;
+        } catch (AccessDeniedException e) {
+            // 目标被别的进程开着（7-Zip / 资源管理器预览 / 启动器）或只读 —— 最常见的原因，
+            // 必须单独说清楚，只回一句 "写入发布目录失败：a -> b" 管理员无从下手。
+            throw new IllegalStateException("写入发布目录失败：目标文件被占用或只读（" + rootMessage(e)
+                    + "）。请关闭占用该文件的程序（7-Zip / 资源管理器预览 / 启动器）后重试", e);
+        } catch (FileAlreadyExistsException e) {
+            throw new IllegalStateException("写入发布目录失败：目标已存在且未能替换 —— " + rootMessage(e), e);
         } catch (IOException e) {
             throw new IllegalStateException("写入发布目录失败：" + rootMessage(e), e);
         } finally {
+            // 任何异常路径（校验失败 / 改名失败 / 只读被拒）都要把 .part 带走，
+            // 不能让 dist 里留下一堆 .upload-*.zip.part（T129 §3）
             if (temp != null) {
                 try {
                     Files.deleteIfExists(temp);
@@ -901,12 +949,7 @@ public class ReleaseService {
     }
 
     private static String sha256(Path file) throws IOException {
-        MessageDigest digest;
-        try {
-            digest = MessageDigest.getInstance("SHA-256");
-        } catch (NoSuchAlgorithmException e) {
-            throw new IllegalStateException("JDK 不支持 SHA-256", e);
-        }
+        MessageDigest digest = newDigest();
         byte[] buffer = new byte[1 << 20];
         try (InputStream in = Files.newInputStream(file)) {
             int read;
@@ -915,6 +958,14 @@ public class ReleaseService {
             }
         }
         return toHex(digest.digest());
+    }
+
+    private static MessageDigest newDigest() {
+        try {
+            return MessageDigest.getInstance("SHA-256");
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("JDK 不支持 SHA-256", e);
+        }
     }
 
     private static String toHex(byte[] bytes) {
