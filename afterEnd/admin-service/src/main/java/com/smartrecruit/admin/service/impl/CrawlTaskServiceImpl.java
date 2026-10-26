@@ -158,15 +158,16 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
             pages = pagesFor(targetCount, pageSize);
         }
 
-        // T108：「带 JD 采集」只有 BOSS 走得通。
-        // 采集端对非 zhipin 平台会返回 aborted="with_detail 仅支持 BOSS(zhipin)"，
-        // 但那是跑完一轮之后才知道 —— 与其让用户等一个必然失败的任务，
-        // 不如在这里直接拒掉（400）。这是"明确报错 > 静默降级"的一次应用。
+        // T108：「带 JD 采集」原来只放行 BOSS。
+        // T119 起猎聘也能逐条打详情（采集端 /api/jobs/detail?platform=liepin&job_id=，
+        // SSR 页 JSON-LD 取正文，匿名可抓），所以这里放行 zhipin + liepin；
+        // 智联的检索响应本来就带正文，不需要走详情。
         boolean withDetail = Boolean.TRUE.equals(request.getWithDetail());
-        if (withDetail && !"zhipin".equals(platform)) {
+        boolean detailSupported = "zhipin".equals(platform) || "liepin".equals(platform);
+        if (withDetail && !detailSupported) {
             throw new IllegalArgumentException(
-                    "「带 JD 采集」仅支持 BOSS 直聘（zhipin）—— 智联的检索响应本来就带正文，"
-                            + "猎聘走原始 JSON 兜底，都不需要逐条打详情。当前平台：" + platform);
+                    "「带 JD 采集」仅支持 BOSS 直聘（zhipin）与猎聘（liepin）—— 智联的检索响应本来就带正文，"
+                            + "不需要逐条打详情。当前平台：" + platform);
         }
 
         CrawlTask task = new CrawlTask();
@@ -310,7 +311,7 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
 
                         BatchOutcome outcome = enrichAndIngest(
                                 batches.get(batchNo - 1), authorization, taskId,
-                                page, batchNo, batches.size());
+                                page, batchNo, batches.size(), platform);
 
                         inserted += outcome.inserted;
                         duplicated += outcome.duplicated;
@@ -411,8 +412,17 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
      * 批内两条详情之间等 {@code timing.getDetailDelayMin/MaxSeconds()}（默认 15–25s）——
      * 这是采集端的风控红线，不是可调的性能参数，所以由配置兜住而不是由请求传。
      */
+    /** 从 source_url 抽平台岗位 ID（兜底用，口径与 job-service 的 SourceJobIdExtractor 对齐）。 */
+    private static String extractJobIdFromUrl(String url) {
+        if (url == null || url.isBlank()) {
+            return "";
+        }
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("/(?:job|a)/([0-9A-Za-z]+)\\.s?html?").matcher(url);
+        return m.find() ? m.group(1) : "";
+    }
     private BatchOutcome enrichAndIngest(List<Map<String, Object>> batch, String authorization,
-                                         Long taskId, int page, int batchNo, int batchTotal) {
+                                         Long taskId, int page, int batchNo, int batchTotal, String platform) {
         BatchOutcome outcome = new BatchOutcome();
         long startedAt = System.currentTimeMillis();
         int detailOk = 0;
@@ -422,9 +432,19 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
 
         try {
             for (Map<String, Object> item : batch) {
+                // T119：按平台决定用哪个 ID 打详情。
+                //   zhipin → security_id（采集端 BOSS 详情端点只认它）
+                //   liepin → source_job_id（bossc 的 item 没有 security_id，T116 已 100% 回填平台岗位 ID）
+                // 其它平台没有详情能力，计入 skippedNoId，保持"不静默"。
                 String securityId = textOf(item.get("security_id"));
-                if (securityId.isEmpty()) {
-                    // 采集端同样是"拿不到 security_id 就跳过"，这里口径保持一致
+                String platformId = textOf(item.get("source_job_id"));
+                boolean isLiepin = "liepin".equalsIgnoreCase(platform);
+                if (isLiepin && platformId.isEmpty()) {
+                    // 兜底：从 source_url 抽（与 job-service 的 SourceJobIdExtractor 同口径）
+                    platformId = extractJobIdFromUrl(textOf(item.get("source_url")));
+                }
+                boolean usable = isLiepin ? !platformId.isEmpty() : !securityId.isEmpty();
+                if (!usable) {
                     skippedNoId++;
                     continue;
                 }
@@ -434,7 +454,9 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
                 }
                 first = false;
 
-                CollectorClient.DetailResult detail = collectorClient.fetchDetail(securityId);
+                CollectorClient.DetailResult detail = isLiepin
+                        ? collectorClient.fetchDetailByPlatform("liepin", platformId)
+                        : collectorClient.fetchDetail(securityId);
                 if (detail.isOk()) {
                     // 键名与采集端 with_detail 路径写的一模一样（description / jd_source），
                     // 这样 job-service 的入库逻辑不用区分"是采集端补的还是管理端补的"。

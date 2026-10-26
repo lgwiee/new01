@@ -184,6 +184,62 @@ public class CollectorClient {
      *
      * @return 永远不返回 null；"这条没补到"也用一个失败结果表示，让调用方决定是跳过还是中止
      */
+    /**
+     * 按 <b>平台岗位 ID</b> 取单条详情（T119：猎聘 JD 打通）。
+     *
+     * <p>为什么需要第二个入口：BOSS 的详情端点只认 {@code security_id}（一次性的加密串），
+     * 而猎聘的 item 根本没有这个字段——它自带的是 {@code source_job_id}（T116 已 100% 回填）。
+     * 采集端在 T118 已支持 {@code /api/jobs/detail?platform=liepin&job_id=...}，
+     * 这里对齐那条契约，避免把猎聘 item 全部丢进 {@code skippedNoId}。
+     *
+     * <p>限流口径不变：间隔由调用方按平台决定（BOSS 15–25s / 猎聘 3–5s），本方法只发一次请求。
+     */
+    public DetailResult fetchDetailByPlatform(String platform, String jobId) {
+        if (platform == null || platform.isBlank() || jobId == null || jobId.isBlank()) {
+            return DetailResult.failed("NO_JOB_ID", "缺少平台岗位 ID，跳过");
+        }
+        try {
+            // 与 fetchDetail 同口径：用 baseUrl 显式拼 URI（clientFor 没有配 baseUrl，
+            // 用 uriBuilder lambda 会抛 IllegalArgumentException —— 这里踩过一次）。
+            URI uri = URI.create(UriComponentsBuilder.fromUriString(baseUrl + DETAIL_PATH)
+                    .queryParam("platform", platform)
+                    .queryParam("job_id", jobId)
+                    .encode(StandardCharsets.UTF_8)
+                    .toUriString());
+            int readTimeout = timing.readTimeoutSeconds(1, true);
+            Map<String, Object> d = clientFor(readTimeout).get()
+                    .uri(uri)
+                    .retrieve()
+                    .body(new ParameterizedTypeReference<Map<String, Object>>() {
+                    });
+            if (d == null) {
+                return DetailResult.failed("EMPTY_RESPONSE", "采集端返回空响应");
+            }
+            Object okFlag = d.get("ok");
+            if (!Boolean.TRUE.equals(okFlag) && !"true".equals(String.valueOf(okFlag))) {
+                Object err = d.get("error");
+                String code = err == null ? "DETAIL_FAILED" : String.valueOf(err);
+                return DetailResult.failed(code, "详情未取到（" + platform + "）");
+            }
+            Object data = d.get("data");
+            if (!(data instanceof Map<?, ?> dm)) {
+                return DetailResult.failed("NO_DATA", "采集端回 ok=true 但没有 data");
+            }
+            Object desc = dm.get("description");
+            if (desc == null || String.valueOf(desc).isBlank()) {
+                return DetailResult.failed("NO_DESCRIPTION", "采集端回 ok=true 但没有 description");
+            }
+            String text = String.valueOf(desc);
+            if (text.length() < 80) {
+                return DetailResult.failed("SHORT_DESCRIPTION", "正文过短（不足 80 字符）");
+            }
+            return DetailResult.ok(text);
+        } catch (RestClientResponseException e) {
+            return mapDetailHttpError(e, jobId);
+        } catch (Exception e) {
+            return DetailResult.failed("NETWORK", "请求采集端失败：" + e.getClass().getSimpleName());
+        }
+    }
     public DetailResult fetchDetail(String securityId) {
         String sid = securityId == null ? "" : securityId.trim();
         if (sid.isEmpty()) {
