@@ -1,2 +1,9 @@
 .idea/
 *.iml
+
+# 备份/临时产物（T112-T115 期间产生，绝不入库）
+*.bak
+*.bak-*
+frontEnd/dist.tmp-old/
+frontEnd/dist.bak-*/
+afterEnd/*.bak-*
