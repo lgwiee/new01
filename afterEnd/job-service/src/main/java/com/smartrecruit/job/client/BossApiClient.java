@@ -46,6 +46,11 @@ public class BossApiClient {
     /** 平台标识（T23/P3）。目前只有 boss 有真实数据。 */
     public static final String PLATFORM_BOSS = "boss";
     public static final String PLATFORM_ZHILIAN = "zhilian";
+    /**
+     * 猎聘（T120）。采集端的 platform 取值是 {@code liepin}；注意<b>不是</b> {@code 猎聘}、
+     * 也不是 {@code liepin.com} —— 采集端 {@code platforms.resolve()} 只认这张表里的 key。
+     */
+    public static final String PLATFORM_LIEPIN = "liepin";
 
     private static String platformOf(IngestRequest request) {
         String platform = request == null ? null : request.getPlatform();
@@ -186,6 +191,59 @@ public class BossApiClient {
         }
         URI uri = URI.create(baseUrl + "/api/jobs/detail?security_id="
                 + URLEncoder.encode(securityId, StandardCharsets.UTF_8));
+        return fetchDetail(uri);
+    }
+
+    /**
+     * T120：按<b>平台岗位 ID</b> 取单条详情（猎聘用）。
+     *
+     * <h3>为什么不复用 {@link #detailBySecurityId}</h3>
+     * 猎聘的列表里<b>没有</b> {@code security_id}（那是 BOSS 的加密引用），它要的是
+     * {@code job_id} —— 就是 URL 里那串数字，也是 {@code job.source_job_id}。
+     * 两个平台的引用键不共用，采集端的 {@code /api/jobs/detail} 也是按 {@code platform}
+     * 分支的；硬塞进同一个参数名只会让"传错了哪一边"变成运行期才发现的错。
+     *
+     * <h3>为什么还要传 {@code url}</h3>
+     * 猎聘的详情页有 <b>{@code /job/} 与 {@code /a/}</b> 两种路径形态（库里 659 条两种都有），
+     * 而采集端在拿不到 url 时只能按 {@code /job/<id>.shtml} 模板拼 —— {@code /a/} 的那批会
+     * 404 成"已下线"。所以把库里那一行的真实 URL 带过去（采集端自己会校验域名，
+     * 非 {@code liepin.com} 或非 https 的会被它忽略，不存在 SSRF 面）。
+     * 传 null/空就退回模板拼装，行为与"没有 url"一致。
+     *
+     * <p><b>限流同样不在这里做</b>，与 {@link #detailBySecurityId} 一致：调用方负责间隔
+     * （猎聘 3~5s，见 {@code DetailPacer#pauseLiepin}）。
+     *
+     * @param platform 平台键，目前只用于 {@code liepin}
+     * @param jobId    平台岗位 ID（如 {@code 1985458557}）
+     * @param url      可选：库里的详情页 URL
+     * @throws IllegalStateException 采集端报错（429 限流 / 401 掉登录 / 其余按 ok=false 抛出）
+     */
+    public BossJobItem detailByPlatformId(String platform, String jobId, String url) {
+        if (jobId == null || jobId.isBlank()) {
+            throw new IllegalArgumentException("job_id 为空，无法取详情");
+        }
+        if (platform == null || platform.isBlank()) {
+            throw new IllegalArgumentException("platform 为空，无法决定走哪条详情链路");
+        }
+        StringBuilder sb = new StringBuilder(baseUrl)
+                .append("/api/jobs/detail?platform=")
+                .append(URLEncoder.encode(platform.trim(), StandardCharsets.UTF_8))
+                .append("&job_id=")
+                .append(URLEncoder.encode(jobId.trim(), StandardCharsets.UTF_8));
+        if (url != null && !url.isBlank()) {
+            sb.append("&url=").append(URLEncoder.encode(url.trim(), StandardCharsets.UTF_8));
+        }
+        return fetchDetail(URI.create(sb.toString()));
+    }
+
+    /**
+     * 详情请求的公共收口：发请求 + 错误翻译 + 信封判定。
+     *
+     * <p>两个平台的详情<b>返回信封是同一个形状</b>（{@code {ok, data, error}}），
+     * 所以只有"怎么拼 URL"不同，判定逻辑没有理由写两遍 —— 写两遍就会出现
+     * "BOSS 那条把 ok=false 当失败、猎聘那条忘了判"这种不对称。
+     */
+    private BossJobItem fetchDetail(URI uri) {
         BossDetailResponse response;
         try {
             response = bossRestClient.get()
@@ -193,7 +251,7 @@ public class BossApiClient {
                     .retrieve()
                     .body(BossDetailResponse.class);
         } catch (RestClientResponseException e) {
-            // 与 search 同一套翻译：409 是风控，看到就停，不要重试。
+            // 与 search 同一套翻译：409/429 是风控/限流，看到就停，不要重试。
             throw new IllegalStateException(describeCollectorError(e), e);
         }
         if (response == null || !Boolean.TRUE.equals(response.getOk()) || response.getData() == null) {
@@ -206,7 +264,12 @@ public class BossApiClient {
 
     /**
      * 把采集端的 HTTP 错误翻译成可操作的提示。
-     * 其中 409（ACCOUNT_RISK）最关键：看到就必须停，不能重试。
+     * 其中 409 / 429 最关键：看到就必须停，不能重试。
+     *
+     * <p>T120 补了 {@code 429}：猎聘把"限流/挑战页（wow.liepin.com/transit.html）"
+     * 映射成 429 {@code RATE_LIMITED}，与 BOSS 的 409 是同一性质的事 ——
+     * 文案必须同样明确"立刻停"，否则上层会把它当成"这一条取不到"continue 下去，
+     * 在已经限流的状态上继续打请求。
      */
     private String describeCollectorError(RestClientResponseException e) {
         int status = e.getStatusCode().value();
@@ -214,9 +277,12 @@ public class BossApiClient {
             case 409 -> "账号已被 BOSS 风控（code 36）。请【立即停止采集，不要重试】，"
                     + "用浏览器打开 zhipin.com 手动完成安全验证，恢复后用 "
                     + "boss login --cookie-source edge 免扫码重新登录";
+            case 429 -> "猎聘返回限流/挑战页（RATE_LIMITED）。请【立即停止采集，不要重试、不要并发】，"
+                    + "休息 30 分钟以上再试";
             case 401 -> "采集端登录态失效，请在采集端执行 boss login --cookie-source edge 重新登录";
             case 400 -> "采集参数非法（城市名或薪资档位不在平台支持范围内）";
             case 500 -> "采集端内部错误，检查采集端日志";
+            case 501 -> "该平台没有详情端点（智联的检索响应自带正文），不要为本平台调 detail";
             default -> "采集端返回异常状态";
         };
         String body = e.getResponseBodyAsString().replaceAll("\\s+", " ").trim();

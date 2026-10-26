@@ -33,6 +33,18 @@ public class JdBackfillTarget {
     /** 职位详情页 URL，也是与采集端返回结果<b>对暗号</b>的唯一凭据。 */
     private String sourceUrl;
 
+    /**
+     * 平台岗位 ID（T116 的 {@code job.source_job_id}，T120 起回填要用它）。
+     *
+     * <p><b>为什么回填需要它</b>：BOSS 的 {@code security_id} 只存在于<b>搜索结果</b>里，
+     * 所以 BOSS 这条必须先搜再取详情；而猎聘的详情页是可以<b>按 job_id 直接点开</b>的
+     * （{@code /job/<id>.shtml}），这个 id 就在库里 —— 有它就不必再搜一次。
+     *
+     * <p>T116 已把猎聘行的这一列 100% 回填（实测 659/659 非空），所以猎聘走直取是稳的；
+     * 万一某行是 NULL，调用方会退回从 {@code source_url} 里抽。
+     */
+    private String sourceJobId;
+
     /** 库里现有 {@code jd_text} 的字符数；0 = 没有。 */
     private Integer jdLen;
 }

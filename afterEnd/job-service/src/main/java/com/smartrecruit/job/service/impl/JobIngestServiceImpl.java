@@ -857,6 +857,33 @@ public class JobIngestServiceImpl implements JobIngestService {
     private static final String DETAIL_MODE_PREFIX = "batch_prefix";
 
     /**
+     * T120：按<b>库里存的平台岗位 ID</b> 直取详情，<b>一次搜索都不发</b>。
+     *
+     * <p>为什么不是复用 {@code per_id}：两者的差别正是本单要修的东西 ——
+     * {@code per_id} 的 id（BOSS 的 {@code security_id}）<b>只能从搜索结果里拿到</b>，
+     * 所以那条路必须先搜；而这里的 id 在库里就有。把它们显示成同一个模式，
+     * 管理员看到 {@code per_id} 就会以为"还是搜过一遍"，然后按"每批 2 次搜索"去对账，
+     * 怎么都对不上。
+     */
+    private static final String DETAIL_MODE_DIRECT = "direct_platform_id";
+
+    /**
+     * 从猎聘详情页 URL 里抠岗位 ID（T120 工单给定形态）：
+     * {@code /job/1985458557.shtml} 与 {@code /a/80536725.shtml} 两种路径并存。
+     *
+     * <p><b>为什么不用 {@code SourceJobIdExtractor}</b>：那个类是为<b>判重</b>服务的，
+     * 约束刻意收紧（必须是 https、必须命中 {@code liepin.com}、必须 {@code .shtml}、
+     * 数字 4~20 位）。判重宁可抽不出（退回 URL hash），也不许抽错 —— 抽错会把两个
+     * 不同岗位合成一条。而回填这条路的失败代价不同：抽不出只是少补一条，
+     * 抽错会被采集端当成 NOT_FOUND 打回来。所以这里用工单给的宽松形态，
+     * {@code .html} / {@code .htm} 也认，且允许 {@code [0-9A-Za-z]}。
+     *
+     * <p>注意它只在"库里 {@code source_job_id} 为空"时才被用到 —— T116 之后猎聘那 659 行
+     * 全部有值，这条是兜底路径。
+     */
+    private static final Pattern LIEPIN_JOB_ID_PATTERN = Pattern.compile("/(?:job|a)/([0-9A-Za-z]+)\\.s?html?");
+
+    /**
      * 回填任务的进度登记处（T113）。
      *
      * <p>字段声明放在这一段而不是类顶部：{@code @RequiredArgsConstructor} 按
@@ -998,9 +1025,17 @@ public class JobIngestServiceImpl implements JobIngestService {
      * 散落在不同城市（长沙岳麓区 / 长沙雨花区 / 广州黄埔区…）。拿不属于目标城市的
      * 搜索结果去匹配，等于要求平台返回别的城市的岗位 —— 那是白搜一次。
      * 同一城市内的岗位则共用一次搜索。
+     *
+     * <h3>T120：猎聘不进"重搜分组"，走单条直取</h3>
+     * 猎聘的详情页可以<b>按 job_id 直接点开</b>，而 {@code job.source_job_id} 里就有这个 id
+     * （T116 已 100% 回填）。所以对猎聘来说"标题 + 公司名各搜 1 页、找到同 URL 才算命中"
+     * 这套定位逻辑是纯粹的浪费：一次搜索能顶 5 次详情，而且搜不到还会被误记成 notFound
+     * （岗位明明还在，只是搜不出来）。
      */
     private void runBatch(List<JdBackfillTarget> targets, JdBackfillTaskRegistry.TaskState state) {
         List<JdBackfillTarget> pending = new ArrayList<>();
+        // T120：能按库里 ID 直取的（猎聘）。单独成列，不参与分组，也不发搜索。
+        List<JdBackfillTarget> directTargets = new ArrayList<>();
         for (JdBackfillTarget target : targets) {
             // 幂等第一道闸：库里已有合格 JD 就根本不去采集。
             // 既省额度，也让"重复调用不覆盖已有 JD"这条承诺在代码层成立，
@@ -1008,6 +1043,13 @@ public class JobIngestServiceImpl implements JobIngestService {
             if (target.getJdLen() != null && target.getJdLen() >= JD_MIN_LENGTH) {
                 state.add(JdBackfillResponse.Detail.skipped(target.getId(), target.getJdLen(),
                         "已有 JD（" + target.getJdLen() + " 字符），不覆盖"));
+                continue;
+            }
+            // T120：直取平台的门槛比"重搜平台"低一档 —— 它不需要 title（不搜）、
+            // 也不需要 source_url（ID 在 source_job_id 里）。所以这两道闸只能在分流之后判，
+            // 判早了会把一条"其实补得动"的猎聘岗位记成 failed。
+            if (isDirectDetailPlatform(target)) {
+                directTargets.add(target);
                 continue;
             }
             if (target.getSourceUrl() == null || target.getSourceUrl().isBlank()) {
@@ -1021,6 +1063,11 @@ public class JobIngestServiceImpl implements JobIngestService {
                 continue;
             }
             pending.add(target);
+        }
+
+        // 直取那一批先跑：它一条搜索都不发，跟分组无关，也不会影响后面任何状态。
+        if (!directTargets.isEmpty()) {
+            runDirectDetails(directTargets, state);
         }
         if (pending.isEmpty()) {
             return;
@@ -1084,6 +1131,107 @@ public class JobIngestServiceImpl implements JobIngestService {
         }
     }
 
+    // ---------- T120：按库里的平台岗位 ID 直取（猎聘） ----------
+
+    /**
+     * 这一批"直取"的岗位：一条搜索都不发，逐条按 ID 取详情。
+     *
+     * <h3>与 {@link #applyPerId} 的关系</h3>
+     * 相同的是"每条只打一次详情、中间隔一个 pause"；不同的是<b>ID 从哪来</b> ——
+     * 那边要从搜索结果里取 {@code security_id}，这边直接用库里的 {@code source_job_id}。
+     * 所以这里没有 {@code Match}（没有"定位"这回事），失败口径也少了一类
+     * "列表没返回 security_id"。
+     *
+     * <h3>抽不出 ID 记 notFound 而不是 failed</h3>
+     * 这不是故障，是"这条本来就直取不了"（库里的 ID 为空且 URL 形态不认识），
+     * 而且<b>一个请求都没发</b>。记 failed 会让"失败"这个数字失去报警意义 ——
+     * 这是 T113 把 notFound 从 failed 里拆出来的同一条理由。
+     *
+     * @param group 已通过幂等闸的猎聘目标（可能为空列表，但调用方已判过非空）
+     */
+    private void runDirectDetails(List<JdBackfillTarget> group, JdBackfillTaskRegistry.TaskState state) {
+        state.setDetailMode(DETAIL_MODE_DIRECT);
+        log.info("[T120] 本批 {} 条 {} 走单条直取（不搜索、不消耗搜索额度）",
+                group.size(), group.get(0) == null ? "" : platformOf(group.get(0)));
+
+        int calls = 0;
+        for (JdBackfillTarget target : group) {
+            String jobId = resolveDirectJobId(target);
+            if (jobId == null) {
+                state.add(JdBackfillResponse.Detail.notFound(target.getId(),
+                        "库里没有 source_job_id，source_url 也抽不出岗位 ID（未消耗任何详情额度）"));
+                continue;
+            }
+            // 第一条不等：等的意义是"和上一条拉开间隔"，而第一条前面没有上一条。
+            // 与 applyPerId 同一口径 —— 这个数也就是"n 条恰好 n-1 次等待"。
+            if (calls > 0) {
+                detailPacer.pauseLiepin("detail:job=" + target.getId());
+            }
+            calls++;
+            state.noteDetailCall(1);
+            try {
+                // url 一起传：{@code /a/<id>.shtml} 那批只有带真实 URL 才打得开
+                // （见 BossApiClient#detailByPlatformId 的注释）。
+                BossJobItem detailed = bossApiClient.detailByPlatformId(
+                        platformOf(target), jobId, target.getSourceUrl());
+                state.add(applyJd(target, detailed));
+            } catch (Exception e) {
+                if (isRiskControl(e)) {
+                    // 限流/风控之下继续发只会加重（铁律：已封禁状态不再请求）。
+                    // 记下这一条，然后把整批中止 —— 由 runSafely 收成 aborted。
+                    state.add(JdBackfillResponse.Detail.failed(target.getId(),
+                            abbreviate("采集端限流/风控，已停止本批：" + e.getMessage(), 200)));
+                    throw new IllegalStateException("采集端限流/风控（已停止本批，未继续请求）：" + e.getMessage(), e);
+                }
+                if (isJobGone(e)) {
+                    // 采集端明确说"这条不存在/已下线"：那条岗位在平台上就是没了，
+                    // 不是我们这边的故障 —— 与 T113 的口径一致，记 notFound。
+                    state.add(JdBackfillResponse.Detail.notFound(target.getId(),
+                            abbreviate("平台已无此岗位：" + e.getMessage(), 200)));
+                    continue;
+                }
+                state.add(JdBackfillResponse.Detail.failed(target.getId(),
+                        abbreviate("详情请求失败：" + e.getMessage(), 200)));
+            }
+        }
+    }
+
+    /**
+     * 这条直取目标要用哪个岗位 ID：<b>库里的 {@code source_job_id} 优先</b>，抽不出才看 URL。
+     *
+     * <p>为什么不反过来从 URL 抽：{@code source_job_id} 是<b>入库时按同一套规则算出来并落库</b>的
+     * （T116），与判重用的是同一个值；而 URL 可能被后来的人工修正改过。
+     * 用库里的列，等于用"当初认定这条岗位是谁"的那个结论，不会因为 URL 变了而指向另一个岗位。
+     *
+     * @return null = 两条路都拿不到 ID（调用方记 notFound，且不发请求）
+     */
+    private static String resolveDirectJobId(JdBackfillTarget target) {
+        String stored = target.getSourceJobId();
+        if (stored != null && !stored.isBlank()) {
+            return stored.trim();
+        }
+        return extractLiepinJobId(target.getSourceUrl());
+    }
+
+    /** 从猎聘 URL 抽岗位 ID（形态见 {@link #LIEPIN_JOB_ID_PATTERN}）。 */
+    static String extractLiepinJobId(String sourceUrl) {
+        if (sourceUrl == null || sourceUrl.isBlank()) {
+            return null;
+        }
+        Matcher matcher = LIEPIN_JOB_ID_PATTERN.matcher(sourceUrl.trim());
+        return matcher.find() ? matcher.group(1) : null;
+    }
+
+    /**
+     * 这个来源能不能"按库里的 ID 直接取详情"。
+     *
+     * <p>目前只有猎聘。智联哪怕看起来也能按 job_id 取，也<b>不要</b>加进来：
+     * 它的检索响应自带正文，采集端对它的 detail 端点直接回 501（{@code PLATFORM_DETAIL_NOT_WIRED}）。
+     */
+    private static boolean isDirectDetailPlatform(JdBackfillTarget target) {
+        return BossApiClient.PLATFORM_LIEPIN.equalsIgnoreCase(platformOf(target));
+    }
+
     /** 一次定位搜索（带计数，便于核对"每批最多 2 次"）。 */
     private List<BossJobItem> locate(String query, GroupKey key, JdBackfillTaskRegistry.TaskState state) {
         state.noteSearch(query);
@@ -1120,7 +1268,11 @@ public class JobIngestServiceImpl implements JobIngestService {
      *   <li>{@code batch_prefix}：采集端没升级时的降级路径，按"前 N 条"取，
      *       会为夹在中间的无关岗位陪跑 —— 功能不退，只是慢。</li>
      * </ul>
-     * 非 BOSS 来源（智联自带正文 / 猎聘走 raw_text）<b>一条详情都不打</b>。
+     * 非 BOSS 来源（智联自带正文）<b>一条详情都不打</b>。
+     *
+     * <p>T120 起猎聘<b>不会出现在这里</b> —— 它在 {@code runBatch} 里就被分流到
+     * {@link #runDirectDetails} 了（按库里的 job_id 直取，不搜索）。这个方法留在
+     * "走到这里说明已经搜过了"的语义上，所以非 BOSS 分支只剩智联那种"检索响应自带正文"的情形。
      */
     private void applyForQuery(GroupKey key, String query, List<Match> matches,
                                JdBackfillTaskRegistry.TaskState state) {
@@ -1322,17 +1474,41 @@ public class JobIngestServiceImpl implements JobIngestService {
     }
 
     /**
-     * 这个异常是不是"账号已经被风控"。
+     * 这个异常是不是"账号已经被风控 / 平台已经在限流"。
      *
-     * <p>{@link BossApiClient#describeCollectorError} 会把 409 翻译成一句带
-     * "风控"/"ACCOUNT_RISK" 的话。用文案判断确实不优雅，但异常经过两层包装后
-     * 状态码已经不在对象里了；而判错的代价不对称 —— 误判成风控只是多停一批（可重跑），
-     * 漏判则会继续往已被封禁的账号上发请求。
+     * <p>{@link BossApiClient#describeCollectorError} 会把 409 / 429 翻译成一句带
+     * "风控" / "限流" / "ACCOUNT_RISK" / "RATE_LIMITED" 的话。用文案判断确实不优雅，
+     * 但异常经过两层包装后状态码已经不在对象里了；而判错的代价不对称 ——
+     * 误判成风控只是多停一批（可重跑），漏判则会继续往已被封禁的账号上发请求。
+     *
+     * <p>T120 补了 429 / RATE_LIMITED：猎聘的限流页是 429，漏判的后果与 BOSS 的 409 一样，
+     * 是"继续往限流状态上打请求"。
      */
     private static boolean isRiskControl(Exception e) {
         String message = e.getMessage() == null ? "" : e.getMessage();
-        return message.contains("风控") || message.contains("ACCOUNT_RISK")
-                || message.contains("ACCOUNT_ANOMALY") || message.contains("HTTP 409");
+        return message.contains("风控") || message.contains("限流")
+                || message.contains("ACCOUNT_RISK") || message.contains("ACCOUNT_ANOMALY")
+                || message.contains("RATE_LIMITED") || message.contains("HTTP 409")
+                || message.contains("HTTP 429");
+    }
+
+    /**
+     * 这个异常是不是"平台上这条岗位已经没了"（T120）。
+     *
+     * <p>采集端对"已下线/不存在"回的是 <b>200 + ok=false + error.code=NOT_FOUND</b>
+     * （见 api_server.py 的猎聘分支：只有 RATE_LIMITED / AUTH_REQUIRED 才升成 4xx，
+     * 其余一律 200 + ok=false，为的是"不牵连整个批次"）。所以它到 Java 侧是一条
+     * {@code IllegalStateException("详情未取到：NOT_FOUND：职位不存在或已下线")}。
+     *
+     * <p>判它、并记 {@code notFound} 而不是 {@code failed}，与 T113 的口径一致：
+     * 岗位下架是数据自然损耗，不是系统故障；混进 failed 会让"失败"这个数字失去报警意义。
+     * 代价是又一次靠文案判断 —— 与 {@link #isRiskControl} 同一笔交易，理由也一样：
+     * 状态码在异常包装里已经拿不到了，而这里是<b>先判风控、再判这一类</b>，
+     * 顺序保证"限流"永远不会被当成"岗位没了"。
+     */
+    private static boolean isJobGone(Exception e) {
+        String message = e.getMessage() == null ? "" : e.getMessage();
+        return message.contains("NOT_FOUND") || message.contains("不存在或已下线");
     }
 
     private String abbreviate(String value, int maxLength) {

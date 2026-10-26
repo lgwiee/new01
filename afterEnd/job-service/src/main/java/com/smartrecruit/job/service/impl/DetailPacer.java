@@ -29,6 +29,11 @@ import java.util.concurrent.ThreadLocalRandom;
  * <h3>为什么取随机而不是固定 15s</h3>
  * 固定间隔本身就是最容易被识别的机器特征。与采集端用同一个区间、同样随机，
  * 两层行为一致，也更好解释。
+ *
+ * <h3>T120：为什么多了一个 3~5s 的猎聘档</h3>
+ * 猎聘的详情是静态 HTML GET（见 {@code LiepinClient#job_detail}），与 BOSS 那个
+ * 带 security_id 的接口不同源，风控成本差一个量级。所以本类现在有<b>两个互不影响</b>的档：
+ * {@link #pause(String)} = BOSS 15~25s（<b>不许动</b>）、{@link #pauseLiepin(String)} = 猎聘 3~5s。
  */
 @Slf4j
 @Component
@@ -41,14 +46,52 @@ public class DetailPacer {
     public static final int MAX_SEC = 25;
 
     /**
-     * 睡 15~25 秒。
+     * 猎聘详情的间隔下限/上限（秒，T120）。
+     *
+     * <p><b>为什么猎聘可以只有 3~5s、而 BOSS 死守 15~25s</b>：这个差不是拍出来的，
+     * 是两种"详情"的成本不一样 ——
+     * <ul>
+     *   <li>BOSS 详情走的是 {@code api-c.zhipin.com} 那个要 security_id 的接口，
+     *       每发一次都在账号风控面上记一笔，15~25s 是实测（4~6s 第 15 条就吃软限流）后的下界；</li>
+     *   <li>猎聘详情就是一个 <b>SSR 静态 HTML GET</b>，匿名可取、不签名、不带账号态
+     *       （{@code LiepinClient.job_detail} 类注释写了这条路为什么不走 api-c.liepin.com）。</li>
+     * </ul>
+     * 所以猎聘的下限是"别把对方站点当压测对象"，不是"保护账号"。
+     *
+     * <p><b>⚠️ 这两个数只给猎聘用。</b> 不要把 {@link #pause(String)} 的区间一起改下来 ——
+     * BOSS 侧 15s 下限是硬约束，改它会以"账号停摆 30 分钟以上"的形式付账。
+     */
+    public static final int LIEPIN_MIN_SEC = 3;
+
+    /** 猎聘间隔上限（秒）。 */
+    public static final int LIEPIN_MAX_SEC = 5;
+
+    /**
+     * 睡 15~25 秒（<b>BOSS 专用</b>，签名与区间都被 T113 的用例锁着：{@code verify(pacer, times(2)).pause(...)}）。
      *
      * @param reason 写进日志的"为谁等"，例如 {@code detail:job=34}。
      *               排障时能直接看出间隔是花在哪两条之间，而不是一堆孤立的"等待 18s"。
      */
     public void pause(String reason) {
-        int seconds = ThreadLocalRandom.current().nextInt(MIN_SEC, MAX_SEC + 1);
-        log.info("[T113] 详情限流：{} 前等待 {}s", reason, seconds);
+        sleep(MIN_SEC, MAX_SEC, "[T113] 详情限流：", reason);
+    }
+
+    /**
+     * 睡 3~5 秒（<b>猎聘专用</b>，T120）。
+     *
+     * <p>单独开一个方法而不是给 {@link #pause} 加个 {@code platform} 参数：后者会把
+     * "BOSS 的调用点也改成传参数"，而那条路径上一行都不该动 —— 分开之后，
+     * 哪天有人把猎聘的区间改错，也没有任何可能顺手把 BOSS 的 15s 下限带下去。
+     *
+     * @param reason 例如 {@code detail:job=429}
+     */
+    public void pauseLiepin(String reason) {
+        sleep(LIEPIN_MIN_SEC, LIEPIN_MAX_SEC, "[T120] 猎聘详情限流：", reason);
+    }
+
+    private void sleep(int minSec, int maxSec, String logPrefix, String reason) {
+        int seconds = ThreadLocalRandom.current().nextInt(minSec, maxSec + 1);
+        log.info("{} {} 前等待 {}s", logPrefix, reason, seconds);
         try {
             Thread.sleep(seconds * 1000L);
         } catch (InterruptedException e) {

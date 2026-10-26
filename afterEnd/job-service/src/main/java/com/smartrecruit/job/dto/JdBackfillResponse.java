@@ -56,6 +56,8 @@ public class JdBackfillResponse {
      *   <li>{@code per_id} —— 采集端支持 {@code /api/jobs/detail}，只为目标岗位打详情；</li>
      *   <li>{@code batch_prefix} —— 采集端不支持，只能按"前 N 条"取（会为夹在中间的
      *       无关岗位也打详情，慢）；</li>
+     *   <li>{@code direct_platform_id} —— <b>T120</b>：库里就有平台岗位 ID（猎聘），
+     *       一条搜索都不发，直接按 ID 取详情；</li>
      *   <li>{@code none} —— 本批没有需要详情的岗位（全是 skipped / 非 BOSS 来源）。</li>
      * </ul>
      *
@@ -132,7 +134,7 @@ public class JdBackfillResponse {
          * 这一条走的是哪条详情路径（T114）。
          *
          * <p>取值与批次级的 {@link JdBackfillResponse#getDetailMode()} 同一套：
-         * {@code per_id} / {@code batch_prefix} / {@code none}。
+         * {@code per_id} / {@code batch_prefix} / {@code direct_platform_id} / {@code none}。
          *
          * <p>为什么批次级有了还要每条一份：批次级只说"这批用了什么方式"，
          * 而一批里通常<b>前几条是 skipped、中间是 per_id</b> —— 把 batch_prefix

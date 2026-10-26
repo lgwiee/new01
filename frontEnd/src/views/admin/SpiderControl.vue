@@ -363,6 +363,9 @@ const backfillTagOf = (item) => BACKFILL_TAG[item?.result] || { text: item?.resu
 const DETAIL_MODE_TEXT = {
   per_id: '单条直取',
   direct: '单条直取',
+  // T120：猎聘按库里的 platform job_id 直取（一条搜索都不发），与 per_id 的区别是
+  // "ID 从库里来，不是从搜索结果来"，所以文案分开写，别让人以为还是搜过一遍。
+  direct_platform_id: '单条直取',
   batch_prefix: '前缀补',
   none: '未用详情'
 }

@@ -532,12 +532,16 @@ public interface JobMapper extends BaseMapper<Job> {
      *
      * <p>列别名显式写成驼峰，不依赖 {@code map-underscore-to-camel-case} 的开关
      * （那个开关一旦关掉，{@code company_name} 会静默映射成 null —— 不报错，只是重搜关键词变空）。
+     *
+     * <p>T120 加了 {@code source_job_id}：猎聘那条路<b>不重搜</b>，直接拿这个 ID 点开详情页。
+     * 它是 varchar(64) 的短列，取回成本可以忽略，却决定了"要不要花 1~2 次搜索"。
      */
     @Select({
             "<script>",
             "SELECT id, source, title, city,",
             "       company_name AS companyName,",
             "       source_url   AS sourceUrl,",
+            "       source_job_id AS sourceJobId,",
             "       CHAR_LENGTH(IFNULL(jd_text, '')) AS jdLen",
             "  FROM job",
             " WHERE source = #{source}",
@@ -562,6 +566,7 @@ public interface JobMapper extends BaseMapper<Job> {
             "SELECT id, source, title, city,",
             "       company_name AS companyName,",
             "       source_url   AS sourceUrl,",
+            "       source_job_id AS sourceJobId,",
             "       CHAR_LENGTH(IFNULL(jd_text, '')) AS jdLen",
             "  FROM job",
             " WHERE id IN",
