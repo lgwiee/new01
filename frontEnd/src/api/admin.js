@@ -67,7 +67,6 @@ export const getOfflineReportList = (params) =>
 
 /** 顶部统计：待核实 / 今日新增 / 今日恶意。 */
 export const getOfflineReportStats = () => request.get('/job/admin/offline-report/stats')
-
 /**
  * 确认下架。后端复用 T102 的 updateStatus（offline_reason=user_report），
  * 并把同岗位其它待核实记录一并置为「重复忽略」。
@@ -89,3 +88,23 @@ export const ignoreOfflineReport = (id, note) =>
  */
 export const unbanReportUser = (userId) =>
   request.post('/job/admin/offline-report/unban', null, { params: { userId } })
+
+// ── T113：存量 JD 回填（异步受理 + 轮询）───────────────────────────────
+// 与「新建采集任务」的区别：那个是采新岗位，这个是给**已有**岗位补正文。
+//
+// 为什么接口改成了两步：T112 那版是同步的，5 条实测 344 秒，而 axios 全局超时
+// 只有 10 秒 —— 请求在第 10 秒就断了，服务端还在老实跑，页面只会显示"失败"。
+//
+// 提交返回 HTTP 202（已受理）+ {taskId, total}，状态码不是 200 但 axios 仍走成功分支
+// （2xx 都算成功），所以这里不做特殊处理，只看 body.code。
+
+/** 提交回填任务。data: {jobIds} 或 {source, limit, onlyMissing}；async 默认 true。 */
+export const submitJdBackfill = (data) => request.post('/admin/jobs/backfill-jd', data)
+
+/**
+ * 查任务进度。返回 {taskId,status,total,done,updated,skipped,notFound,failed,items[]}。
+ *
+ * 任务不存在/已过期时后端回 HTTP 200 + body.code=404（本项目主口径），
+ * 所以调用方要判 code，不能只看 HTTP 状态。
+ */
+export const getJdBackfillTask = (taskId) => request.get(`/admin/jobs/backfill-jd/${taskId}`)

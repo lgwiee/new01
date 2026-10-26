@@ -17,6 +17,21 @@ public class IngestResponse {
     /** 因重复而跳过的条数 */
     private Integer duplicated;
 
+    /**
+     * T112/A：判重命中、但本次带了 JD 而库里该行还没有，于是<b>只补写 JD</b> 的条数。
+     *
+     * <p><b>为什么必须与 {@link #inserted} 分开</b>：这两件事的后果完全不同 ——
+     * {@code inserted} 会新增行、写 spider_log、进推荐池；{@code backfilled} 只改三列
+     * （{@code jd_text / jd_source / last_seen_at}），<b>不产生新行</b>。
+     * 混在一起会让"本轮新增岗位数"虚高，而 {@code job} 表行数没变 ——
+     * 对不上账的数字比没有数字更糟。
+     *
+     * <p>与 {@link #withJd} 的关系：{@code withJd} 只统计<b>新增</b>且带 JD 的
+     * （T108 口径，未改），{@code backfilled} 统计<b>老岗位补 JD</b> 的。
+     * 一轮采集里两者可以同时大于 0，也可以只有一个大于 0。
+     */
+    private Integer backfilled;
+
     /** 入库失败条数 */
     private Integer failed;
 
@@ -54,5 +69,18 @@ public class IngestResponse {
     public IngestResponse(Integer fetched, Integer inserted, Integer duplicated, Integer failed, Integer withJd) {
         this(fetched, inserted, duplicated, failed);
         this.withJd = withJd;
+    }
+
+    /**
+     * T112：带上 {@code backfilled} 的完整构造。
+     *
+     * <p>旧的两个构造<b>保留不动</b>：{@code /api/jobs/ingest} 的返回结构是既有契约，
+     * 少一个字段比多一个字段危险得多（前端已经按 fetched/inserted/duplicated/failed/count
+     * 读了一年多）。新增字段只是多一个 key，老调用方读不到它也不会坏。
+     */
+    public IngestResponse(Integer fetched, Integer inserted, Integer duplicated, Integer failed,
+                          Integer withJd, Integer backfilled) {
+        this(fetched, inserted, duplicated, failed, withJd);
+        this.backfilled = backfilled;
     }
 }

@@ -1,0 +1,58 @@
+HTTP 200  同步耗时 44.5s
+{
+  "code": 200,
+  "message": "操作成功",
+  "data": {
+    "requested": 5,
+    "updated": 3,
+    "skipped": 0,
+    "notFound": 2,
+    "failed": 0,
+    "detailMode": "per_id",
+    "searchCalls": 2,
+    "detailCalls": 3,
+    "searchedQueries": [
+      "Java/C/C++/Python/前端/测试（0经验可投）",
+      "长沙奇亚籽科技"
+    ],
+    "elapsedMs": 44455,
+    "note": null,
+    "details": [
+      {
+        "id": 31,
+        "ok": false,
+        "result": "notFound",
+        "jdLen": 0,
+        "error": "重搜未命中：按标题与公司名各搜 1 页（15 条）都没有该岗位，可能已下架"
+      },
+      {
+        "id": 35,
+        "ok": false,
+        "result": "notFound",
+        "jdLen": 0,
+        "error": "重搜未命中：按标题与公司名各搜 1 页（15 条）都没有该岗位，可能已下架"
+      },
+      {
+        "id": 30,
+        "ok": true,
+        "result": "updated",
+        "jdLen": 242,
+        "error": null
+      },
+      {
+        "id": 33,
+        "ok": true,
+        "result": "updated",
+        "jdLen": 242,
+        "error": null
+      },
+      {
+        "id": 36,
+        "ok": true,
+        "result": "updated",
+        "jdLen": 242,
+        "error": null
+      }
+    ]
+  }
+}

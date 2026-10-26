@@ -11,6 +11,11 @@ import com.smartrecruit.job.credibility.CredibilityPersistenceService;
 import com.smartrecruit.job.dto.BossJobItem;
 import com.smartrecruit.job.dto.IngestRequest;
 import com.smartrecruit.job.dto.IngestResponse;
+import com.smartrecruit.job.dto.JdBackfillRequest;
+import com.smartrecruit.job.dto.JdBackfillResponse;
+import com.smartrecruit.job.dto.JdBackfillSubmitResponse;
+import com.smartrecruit.job.dto.JdBackfillTarget;
+import com.smartrecruit.job.dto.JdBackfillTaskStatus;
 import com.smartrecruit.job.entity.Job;
 import com.smartrecruit.job.entity.JobSkill;
 import com.smartrecruit.job.entity.SkillTag;
@@ -20,6 +25,8 @@ import com.smartrecruit.job.mapper.JobSkillMapper;
 import com.smartrecruit.job.mapper.SkillTagMapper;
 import com.smartrecruit.job.mapper.SpiderLogMapper;
 import com.smartrecruit.job.service.JobIngestService;
+import com.smartrecruit.job.util.CityCatalog;
+import jakarta.annotation.PreDestroy;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -29,9 +36,17 @@ import org.springframework.util.DigestUtils;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -124,9 +139,14 @@ public class JobIngestServiceImpl implements JobIngestService {
         int inserted = 0;
         int duplicated = 0;
         int failed = 0;
+        // T112/A：判重命中、但本次带了 JD 而库里那行没有 —— 只补 JD，不算新增。
+        // 必须与 inserted 分开计数：这一种不产生新行、不写 spider_log，
+        // 把它算进 inserted 会让"本轮新增 N 条"和 job 表行数对不上。
+        int backfilled = 0;
         // T108：本次新增的岗位里真正带上了 JD 正文的条数。
         // 只算新增行：重复跳过的那批早就入过库，把它们算进来会让
         // "本轮写入 JD 的条数"看起来比实际抓到的多。
+        // ⚠️ T112 之后口径不变：老岗位补来的 JD 记在 backfilled，不进这里。
         int withJdCount = 0;
         List<String> failures = new ArrayList<>();
         // T92：本次真正写进去的岗位，最后统一算可信度。
@@ -135,6 +155,9 @@ public class JobIngestServiceImpl implements JobIngestService {
         // T102：本批"在列表里出现过"的 URL（新增的也算）。
         // 用来刷新 last_seen_at —— 它是每日下架扫描的唯一输入。
         List<String> seenUrls = new ArrayList<>();
+        // 同一批共用一个时间戳：回填的 last_seen_at 要跟本批其它行完全一致，
+        // 否则"同一轮采集"在库里会散成几十个不同时刻。
+        LocalDateTime batchAt = LocalDateTime.now();
 
         for (BossJobItem item : items) {
             try {
@@ -149,7 +172,14 @@ public class JobIngestServiceImpl implements JobIngestService {
                         item.getSourceUrl().getBytes(StandardCharsets.UTF_8));
 
                 if (spiderLogMapper.countByUrlHash(urlHash) > 0) {
-                    duplicated++;
+                    // T112/A：命中判重不再一律 continue —— 老岗位重采时补 JD，是日常路径上
+                    // 唯一能提高 JD 覆盖率的入口（只修 B 的一次性批量治不了根）。
+                    // 前提很硬：本次带 JD（≥80 字符）且库里那行没有；否则维持原语义。
+                    if (tryBackfillJd(item, batchAt)) {
+                        backfilled++;
+                    } else {
+                        duplicated++;
+                    }
                     continue;
                 }
 
@@ -216,10 +246,64 @@ public class JobIngestServiceImpl implements JobIngestService {
             log.warn("本次入库失败明细: {}", failures);
         }
 
-        log.info("入库完成：拉取 {} 条，新增 {} 条，重复 {} 条，失败 {} 条（其中新增带 JD {} 条）",
-                items.size(), inserted, duplicated, failed, withJdCount);
+        log.info("入库完成：拉取 {} 条，新增 {} 条，重复 {} 条，失败 {} 条"
+                        + "（其中新增带 JD {} 条，老岗位补 JD {} 条）",
+                items.size(), inserted, duplicated, failed, withJdCount, backfilled);
 
-        return new IngestResponse(items.size(), inserted, duplicated, failed, withJdCount);
+        return new IngestResponse(items.size(), inserted, duplicated, failed, withJdCount, backfilled);
+    }
+
+    /**
+     * T112/A：判重命中时的 JD 回填（日常采集路径）。
+     *
+     * <h3>修的是什么</h3>
+     * 入库判重（{@code spiderLogMapper.countByUrlHash}）命中后原本直接 {@code continue}，
+     * 既不插入也不更新 ⇒ <b>重采老岗位永远补不上 JD</b>，带 JD 采集（withDetail）
+     * 只对"全新岗位"有效。实测（2026-10-24，status=1）：boss 371 条只有 16 条有 JD，
+     * 缺 355；zhilian 490 缺 463；liepin 599 缺 358。这个数不会因为多跑几轮采集而下降。
+     *
+     * <h3>写的条件（三个都必须成立）</h3>
+     * <ol>
+     *   <li>本次 item 带 JD，且长度 ≥ {@link #JD_MIN_LENGTH}；</li>
+     *   <li>库里那一行（按 {@code source_url} 定位）的 {@code jd_text} 为空或短于阈值；</li>
+     *   <li>UPDATE 影响行数 &gt; 0（即第 2 条在库里真的成立 —— 由 SQL 的 WHERE 兜底，
+     *       不是靠这里的内存判断，避免并发下"判断通过但已被别人写过"）。</li>
+     * </ol>
+     *
+     * <h3>为什么"库里已有 JD 就不写"</h3>
+     * 不是保守，是两害相权：新采到的正文未必比旧的完整（详情页有折叠、有风控时的半截响应），
+     * 而每次重采都改一遍会让 diff 全是噪声、让"JD 是什么时候进来的"无从追溯。
+     * 唯一值得写的场景就是"原来没有"。
+     *
+     * <h3>出错怎么办</h3>
+     * 一律降级成 {@code duplicated}，<b>不</b>计入 {@code failed}：这条岗位本来就不打算写库，
+     * 回填失败既不破坏已有数据，也不影响本批其它行。记 WARN，下一次采集还会再试
+     * —— 补 JD 是幂等的，重试零成本。
+     *
+     * @return true = 真的补写成功（调用方计 {@code backfilled}）
+     */
+    private boolean tryBackfillJd(BossJobItem item, LocalDateTime seenAt) {
+        // resolveJdText 与新增路径共用同一份取值逻辑（description 优先、raw_text.jd 兜底），
+        // 不另写一套，否则会出现"新增能取到、回填取不到"的分叉。
+        JdPayload jd = resolveJdText(item);
+        if (jd.text() == null || jd.text().length() < JD_MIN_LENGTH) {
+            // 本次没带 JD（或不达标）—— 没有可写的东西，按重复处理。
+            return false;
+        }
+        String url = item.getSourceUrl().trim();
+        try {
+            int rows = jobMapper.backfillJdBySourceUrl(url, jd.text(), jd.source(), seenAt, JD_MIN_LENGTH);
+            if (rows > 0) {
+                log.info("[T112/A] 老岗位补 JD：{}（{} 字符，来源 {}，影响 {} 行）",
+                        item.getTitle(), jd.text().length(), jd.source(), rows);
+                return true;
+            }
+            return false;
+        } catch (Exception e) {
+            log.warn("[T112/A] 补 JD 失败（该条按重复处理，下次采集会重试）：{} -> {}",
+                    item.getTitle(), e.getMessage());
+            return false;
+        }
     }
 
     /**
@@ -576,5 +660,601 @@ public class JobIngestServiceImpl implements JobIngestService {
         }
         String trimmed = value.trim();
         return trimmed.length() <= maxLength ? trimmed : trimmed.substring(0, maxLength);
+    }
+
+    // ==================== T113：存量 JD 批量回填（批量定位 + 异步） ====================
+    //
+    // 与 T112 的差别只有一句话：**一批搜两次，而不是一条搜两次**。
+    //
+    // T112 实测（2026-10-26，5 条）：344s。拆开看是四笔账：
+    //   ① 每条最多 2 次列表请求（标题、公司名）   → 约 60~80s
+    //   ② 每条最坏 index+1 次详情，间隔 15~25s    → 占大头
+    //   ③ 条与条之间再等 15~25s                   → 约 80s
+    //   ④ 3/5 的目标早已下架，6 次搜索全白花       → 零收益
+    //
+    // 本单对应地改四处：
+    //   ① 整页匹配：一次 query 取 15 条，整页与待补列表比对，一页覆盖多个目标；
+    //   ② 只给目标打详情：采集端新增 /api/jobs/detail（按 security_id 点名），
+    //      从整页索引里取 security_id 直接取，不再为夹在中间的无关岗位陪跑；
+    //      ——采集端没升级时自动退回"前缀模式"，功能不退化，只是慢；
+    //   ③ 条间停顿删掉：停顿的作用是错开**详情请求**，而详情请求现在是按目标
+    //      逐条发的（{@link DetailPacer} 负责 15~25s），不需要再多等一层；
+    //   ④ 未命中单独计 {@code notFound}，不计 failed（见 JdBackfillResponse 类注释）。
+    //
+    // 异步化（工单第 3 条）把"接口挂着等 6 分钟"变成"立即 202 + 轮询"：
+    // 提交只做一次 DB 取数，采集跑在**单线程**执行器里 —— 并发提交不会变成并发采集。
+
+    /**
+     * 定位搜索的页大小：{@code 1 页 × 15 条}。
+     *
+     * <p>取 15 而不是更大：它就是 BOSS 列表的一页，多取要翻页（每次翻页同样有间隔），
+     * 而"目标排在 16 位之后"这种情况靠公司名再搜一次通常能救回来。
+     */
+    private static final int LOCATE_PAGE_SIZE = 15;
+
+    /**
+     * 每组（平台+城市）最多发起几次<b>定位</b>搜索（T113 工单：每批最多 2 次）。
+     *
+     * <p>为什么是 2 而不是 1：BOSS 的搜索对标题和公司名同样有效，而同一公司的岗位
+     * 常常挨在一起 —— 标题搜不到时换公司名，命中率明显更高。
+     * 为什么不再多：第 3 次开始边际收益接近 0（T112 实测 3/5 未命中的都是真下架），
+     * 而每次都是实打实的请求与风控暴露。
+     */
+    private static final int MAX_LOCATE_SEARCHES_PER_GROUP = 2;
+
+    /**
+     * 降级（前缀）模式下，一次详情轮最多覆盖到页面的第几条。
+     *
+     * <p><b>为什么必须设上限</b>：前缀模式要为"目标之前的每一条"都打一次详情。
+     * 目标排第 14 位就是 14 次详情 × 15~25s ≈ 5 分钟，比 T112 还慢。
+     * 8 条 ≈ 2.5 分钟是"还能忍"的上限；超出的目标直接记 failed 并说明是预算不够
+     * （不是岗位没了 —— 这两种必须分开，见 notFound 的口径）。
+     *
+     * <p><b>这个常量只在采集端没升级时起作用</b>。升级后走 per_id 路径，不存在陪跑。
+     */
+    private static final int MAX_DETAIL_PREFIX_FALLBACK = 8;
+
+    /** 不传 limit 时的默认条数。 */
+    private static final int DEFAULT_BACKFILL_LIMIT = 20;
+
+    /** 单次请求的条数硬上限。 */
+    private static final int MAX_BACKFILL_LIMIT = 50;
+
+    /** 详情获取方式（与 {@link JdBackfillResponse#getDetailMode()} 取值一致）。 */
+    private static final String DETAIL_MODE_NONE = "none";
+    private static final String DETAIL_MODE_PER_ID = "per_id";
+    private static final String DETAIL_MODE_PREFIX = "batch_prefix";
+
+    /**
+     * 回填任务的进度登记处（T113）。
+     *
+     * <p>字段声明放在这一段而不是类顶部：{@code @RequiredArgsConstructor} 按
+     * "final 且未初始化"收集构造参数，<b>与声明位置无关</b>，所以可以把一组只服务于
+     * 本功能的字段和它们的说明放在一起，不必再把类顶部的字段列表拉长。
+     */
+    private final JdBackfillTaskRegistry taskRegistry;
+
+    /** 两次详情之间的强制间隔（15~25s）。抽成 Bean 的理由见 {@link DetailPacer} 类注释。 */
+    private final DetailPacer detailPacer;
+
+    /**
+     * 回填执行器：<b>单线程 + 无界队列</b>。
+     *
+     * <p><b>单线程是硬约束，不是省事</b>：并发跑两个回填任务 = 两倍的详情并发，
+     * 而 BOSS 详情在 4~6s 间隔下就已经吃软限流。1 个线程 + 队列让"提交多个任务"
+     * 退化成<b>排队</b>而不是并发 —— 这个性质由执行器结构保证，不依赖调用方自觉
+     * （管理员连点两次按钮是很常见的事）。
+     *
+     * <p>daemon 线程：不阻止 JVM 退出。队列无界：排 3 个已经很多了，
+     * 有界队列在拒绝时还得处理 {@code RejectedExecutionException}，徒增一条没人测的分支。
+     */
+    private final ExecutorService backfillExecutor = new ThreadPoolExecutor(
+            1, 1, 0L, TimeUnit.MILLISECONDS, new LinkedBlockingQueue<>(),
+            runnable -> {
+                Thread thread = new Thread(runnable, "jd-backfill");
+                thread.setDaemon(true);
+                return thread;
+            });
+
+    /** 服务关闭时中断在跑的任务（已落库的 JD 有效，不需要回滚）。 */
+    @PreDestroy
+    void shutdownBackfillExecutor() {
+        backfillExecutor.shutdownNow();
+    }
+
+    // ---------- 对外入口 ----------
+
+    @Override
+    public JdBackfillResponse backfillJd(JdBackfillRequest request) {
+        List<JdBackfillTarget> targets = resolveBackfillTargets(request);
+        JdBackfillTaskRegistry.TaskState state = taskRegistry.newTransient(targets.size());
+        runSafely(targets, state);
+        return toResponse(state);
+    }
+
+    @Override
+    public JdBackfillSubmitResponse submitBackfillJd(JdBackfillRequest request) {
+        // 取数是同步做的（一次 SELECT，毫秒级）：这样 202 里的 total 是准的，
+        // 前端第一帧就能显示「已完成 0/5」。真正慢的部分（采集）才进后台。
+        List<JdBackfillTarget> targets = resolveBackfillTargets(request);
+        JdBackfillTaskRegistry.TaskState state = taskRegistry.create(targets.size());
+
+        boolean queued = isExecutorBusy();
+        backfillExecutor.execute(() -> runSafely(targets, state));
+
+        JdBackfillSubmitResponse response = new JdBackfillSubmitResponse();
+        response.setTaskId(state.taskId());
+        response.setTotal(targets.size());
+        response.setStatus(JdBackfillTaskStatus.RUNNING);
+        response.setPollUrl("/api/job/admin/jobs/backfill-jd/" + state.taskId());
+        if (queued) {
+            response.setNote("已排队：前一个回填任务还在跑（采集必须串行，不会写坏数据，只是要等）");
+        }
+        log.info("[T113] 受理回填任务 {}：{} 条{}", state.taskId(), targets.size(), queued ? "（排队中）" : "");
+        return response;
+    }
+
+    @Override
+    public JdBackfillTaskStatus getBackfillTask(String taskId) {
+        JdBackfillTaskRegistry.TaskState state = taskRegistry.find(taskId);
+        // 查不到就回 null，由 Controller 翻成 404。**不要**回一个全 0 的空对象 ——
+        // 前端会把它当成"跑完了但一条都没处理"，而真相是"任务不存在/已过期"。
+        return state == null ? null : state.snapshot();
+    }
+
+    /** 执行器是否还压着活（用于在受理回执里说明"你排在第几个"）。 */
+    private boolean isExecutorBusy() {
+        if (backfillExecutor instanceof ThreadPoolExecutor pool) {
+            return pool.getActiveCount() > 0 || !pool.getQueue().isEmpty();
+        }
+        return false;
+    }
+
+    /**
+     * 跑一个批次，<b>异常一律收敛成 {@code aborted}</b>，不往外抛。
+     *
+     * <p>为什么不抛：异步任务里抛出去只会进 JVM 的未捕获处理器，前端永远看不到
+     * {@code running} 以外的状态（任务看起来卡死）。收敛后至少能拿到"已处理 N 条 +
+     * 中断原因"，而且已写进库的 JD 有效（每条独立提交），重跑幂等。
+     */
+    private void runSafely(List<JdBackfillTarget> targets, JdBackfillTaskRegistry.TaskState state) {
+        long startedAt = System.currentTimeMillis();
+        try {
+            runBatch(targets, state);
+            state.finish(JdBackfillTaskStatus.DONE, null);
+        } catch (Exception e) {
+            log.error("[T113] 回填批次中断（已处理的部分已落库，可重复调用，不会覆盖已有 JD）", e);
+            state.finish(JdBackfillTaskStatus.ABORTED, abbreviate("批次中断：" + e.getMessage(), 300));
+        }
+        JdBackfillTaskStatus snapshot = state.snapshot();
+        log.info("[T113] 回填结束 task={} 状态={} 完成={}/{} 成功={} 跳过={} 未找到={} 失败={} 搜索={}次 详情={}条 耗时={}s",
+                snapshot.getTaskId(), snapshot.getStatus(), snapshot.getDone(), snapshot.getTotal(),
+                snapshot.getUpdated(), snapshot.getSkipped(), snapshot.getNotFound(), snapshot.getFailed(),
+                snapshot.getSearchCalls(), snapshot.getDetailCalls(),
+                (System.currentTimeMillis() - startedAt) / 1000);
+    }
+
+    /**
+     * 把内部状态翻成对外响应。
+     *
+     * <p>同步入口与异步入口共用这一份 —— 这是"最终响应与同步结果一致"能成立的原因：
+     * 它不是两段代码算出来的两个结果，而是同一个状态对象的两种呈现。
+     */
+    private JdBackfillResponse toResponse(JdBackfillTaskRegistry.TaskState state) {
+        JdBackfillTaskStatus snapshot = state.snapshot();
+        JdBackfillResponse response = new JdBackfillResponse();
+        response.setRequested(snapshot.getTotal());
+        response.setUpdated(snapshot.getUpdated());
+        response.setSkipped(snapshot.getSkipped());
+        response.setNotFound(snapshot.getNotFound());
+        response.setFailed(snapshot.getFailed());
+        response.setDetailMode(snapshot.getDetailMode());
+        response.setSearchCalls(snapshot.getSearchCalls());
+        response.setDetailCalls(snapshot.getDetailCalls());
+        response.setSearchedQueries(state.queriesSnapshot());
+        response.setElapsedMs(snapshot.getElapsedMs());
+        response.setNote(snapshot.getNote());
+        response.setDetails(snapshot.getItems());
+        return response;
+    }
+
+    // ---------- 批次编排 ----------
+
+    /**
+     * 一个批次的全部工作：先做零成本的三态判定，再按"平台 + 城市"分组去采集。
+     *
+     * <p>为什么按"平台 + 城市"分组而不是整批一起搜：搜索请求必须带 city，而库里的岗位
+     * 散落在不同城市（长沙岳麓区 / 长沙雨花区 / 广州黄埔区…）。拿不属于目标城市的
+     * 搜索结果去匹配，等于要求平台返回别的城市的岗位 —— 那是白搜一次。
+     * 同一城市内的岗位则共用一次搜索。
+     */
+    private void runBatch(List<JdBackfillTarget> targets, JdBackfillTaskRegistry.TaskState state) {
+        List<JdBackfillTarget> pending = new ArrayList<>();
+        for (JdBackfillTarget target : targets) {
+            // 幂等第一道闸：库里已有合格 JD 就根本不去采集。
+            // 既省额度，也让"重复调用不覆盖已有 JD"这条承诺在代码层成立，
+            // 而不是仅靠 SQL 的 WHERE 兜（两道闸，任一道都够用）。
+            if (target.getJdLen() != null && target.getJdLen() >= JD_MIN_LENGTH) {
+                state.add(JdBackfillResponse.Detail.skipped(target.getId(), target.getJdLen(),
+                        "已有 JD（" + target.getJdLen() + " 字符），不覆盖"));
+                continue;
+            }
+            if (target.getSourceUrl() == null || target.getSourceUrl().isBlank()) {
+                state.add(JdBackfillResponse.Detail.failed(target.getId(),
+                        "缺少 source_url，无法与采集结果对上"));
+                continue;
+            }
+            if (target.getTitle() == null || target.getTitle().isBlank()) {
+                state.add(JdBackfillResponse.Detail.failed(target.getId(),
+                        "缺少 title，没有可用的搜索关键词"));
+                continue;
+            }
+            pending.add(target);
+        }
+        if (pending.isEmpty()) {
+            return;
+        }
+
+        Map<GroupKey, List<JdBackfillTarget>> groups = new LinkedHashMap<>();
+        for (JdBackfillTarget target : pending) {
+            groups.computeIfAbsent(
+                    new GroupKey(platformOf(target), cityOf(target.getCity())),
+                    key -> new ArrayList<>()).add(target);
+        }
+        log.info("[T113] 本批 {} 条待补，分 {} 组（平台+城市）：{}", pending.size(), groups.size(), groups.keySet());
+        for (Map.Entry<GroupKey, List<JdBackfillTarget>> entry : groups.entrySet()) {
+            runGroup(entry.getKey(), entry.getValue(), state);
+        }
+    }
+
+    /**
+     * 一组的处理：<b>定位（≤2 次搜索）→ 详情</b>。
+     *
+     * <p>命中的目标按"是被哪个关键词搜到的"归堆：详情轮必须用<b>同一个</b> query 再搜，
+     * 否则两次的排序不同，位置就对不上（前缀模式会取错区间）。
+     */
+    private void runGroup(GroupKey key, List<JdBackfillTarget> group, JdBackfillTaskRegistry.TaskState state) {
+        List<JdBackfillTarget> remaining = new ArrayList<>(group);
+        Map<String, List<Match>> hitsByQuery = new LinkedHashMap<>();
+        List<String> queries = new ArrayList<>();
+
+        // ---- 搜索 1：出现次数最多的那个标题 ----
+        String titleQuery = dominantTitle(remaining);
+        if (titleQuery != null) {
+            queries.add(titleQuery);
+            List<BossJobItem> page = locate(titleQuery, key, state);
+            remaining = collectHits(page, remaining,
+                    hitsByQuery.computeIfAbsent(titleQuery, query -> new ArrayList<>()));
+            log.info("[T113] 标题搜索后命中 {} 条，剩余未命中 {} 条",
+                    group.size() - remaining.size(), remaining.size());
+        }
+
+        // ---- 搜索 2：仍未命中的，换出现次数最多的公司名 ----
+        if (!remaining.isEmpty() && queries.size() < MAX_LOCATE_SEARCHES_PER_GROUP) {
+            String companyQuery = dominantCompanyName(remaining);
+            if (companyQuery != null && !queries.contains(companyQuery)) {
+                queries.add(companyQuery);
+                List<BossJobItem> page = locate(companyQuery, key, state);
+                remaining = collectHits(page, remaining,
+                        hitsByQuery.computeIfAbsent(companyQuery, query -> new ArrayList<>()));
+                log.info("[T113] 公司名搜索后仍剩余 {} 条", remaining.size());
+            }
+        }
+
+        // ---- 两次都没搜到：记 notFound，不算失败 ----
+        for (JdBackfillTarget target : remaining) {
+            state.add(JdBackfillResponse.Detail.notFound(target.getId(),
+                    "重搜未命中：按标题与公司名各搜 1 页（" + LOCATE_PAGE_SIZE + " 条）都没有该岗位，可能已下架"));
+        }
+
+        // ---- 详情阶段：按"命中它的关键词"取详情 ----
+        for (Map.Entry<String, List<Match>> entry : hitsByQuery.entrySet()) {
+            applyForQuery(key, entry.getKey(), entry.getValue(), state);
+        }
+    }
+
+    /** 一次定位搜索（带计数，便于核对"每批最多 2 次"）。 */
+    private List<BossJobItem> locate(String query, GroupKey key, JdBackfillTaskRegistry.TaskState state) {
+        state.noteSearch(query);
+        return search(query, key.city(), LOCATE_PAGE_SIZE, false, key.platform());
+    }
+
+    /**
+     * 拿整页结果去匹配剩余目标。
+     *
+     * @return 仍然没匹配上的目标（换关键词的输入）
+     */
+    private List<JdBackfillTarget> collectHits(List<BossJobItem> page,
+                                               List<JdBackfillTarget> remaining,
+                                               List<Match> out) {
+        JdLocateIndex index = JdLocateIndex.of(page);
+        List<JdBackfillTarget> unmatched = new ArrayList<>();
+        for (JdBackfillTarget target : remaining) {
+            JdLocateIndex.Located located = index.find(target.getSourceUrl());
+            if (located == null) {
+                unmatched.add(target);
+            } else {
+                out.add(new Match(target, located));
+            }
+        }
+        return unmatched;
+    }
+
+    /**
+     * 取详情并落库。
+     *
+     * <p>两条路径，按<b>采集端有没有 /api/jobs/detail</b> 自动选：
+     * <ul>
+     *   <li>{@code per_id}：只给目标各打一次详情（T113 的目标路径）；</li>
+     *   <li>{@code batch_prefix}：采集端没升级时的降级路径，按"前 N 条"取，
+     *       会为夹在中间的无关岗位陪跑 —— 功能不退，只是慢。</li>
+     * </ul>
+     * 非 BOSS 来源（智联自带正文 / 猎聘走 raw_text）<b>一条详情都不打</b>。
+     */
+    private void applyForQuery(GroupKey key, String query, List<Match> matches,
+                               JdBackfillTaskRegistry.TaskState state) {
+        if (matches.isEmpty()) {
+            return;
+        }
+        if (!BossApiClient.PLATFORM_BOSS.equalsIgnoreCase(key.platform())) {
+            state.setDetailMode(DETAIL_MODE_NONE);
+            for (Match match : matches) {
+                state.add(applyJd(match.target(), match.located().item()));
+            }
+            return;
+        }
+        if (bossApiClient.supportsPerIdDetail()) {
+            state.setDetailMode(DETAIL_MODE_PER_ID);
+            applyPerId(matches, state);
+        } else {
+            state.setDetailMode(DETAIL_MODE_PREFIX);
+            applyByPrefix(key, query, matches, state);
+        }
+    }
+
+    /**
+     * 目标路径：按 {@code security_id} 逐条取详情，<b>中间不夹无关岗位</b>。
+     *
+     * <p>间隔由 {@link DetailPacer} 负责，且只在"真的要发下一次详情"之前等 ——
+     * 目标没有 security_id 被跳过时不算一次请求，也就不该产生一次等待。
+     */
+    private void applyPerId(List<Match> matches, JdBackfillTaskRegistry.TaskState state) {
+        int calls = 0;
+        for (Match match : matches) {
+            Long jobId = match.target().getId();
+            String securityId = match.located().item().getSecurityId();
+            if (securityId == null || securityId.isBlank()) {
+                state.add(JdBackfillResponse.Detail.failed(jobId,
+                        "列表未返回 security_id，无法取详情（该条只能等下次采集）"));
+                continue;
+            }
+            if (calls > 0) {
+                detailPacer.pause("detail:job=" + jobId);
+            }
+            calls++;
+            state.noteDetailCall(1);
+            try {
+                BossJobItem detailed = bossApiClient.detailBySecurityId(securityId);
+                state.add(applyJd(match.target(), detailed));
+            } catch (Exception e) {
+                if (isRiskControl(e)) {
+                    // 风控之下继续发请求只会加重封禁（铁律：已封禁状态不再请求）。
+                    // 记下这一条，然后把整批中止 —— 由 runSafely 收成 aborted。
+                    state.add(JdBackfillResponse.Detail.failed(jobId,
+                            abbreviate("采集端风控，已停止本批：" + e.getMessage(), 200)));
+                    throw new IllegalStateException("采集端风控（已停止本批，未继续请求）：" + e.getMessage(), e);
+                }
+                state.add(JdBackfillResponse.Detail.failed(jobId,
+                        abbreviate("详情请求失败：" + e.getMessage(), 200)));
+            }
+        }
+    }
+
+    /**
+     * 降级路径：用同一个 query 再搜一次，<b>开 with_detail 取前 N 条</b>。
+     *
+     * <p>N = 目标在页里最靠后的位置 + 1（封顶 {@link #MAX_DETAIL_PREFIX_FALLBACK}）。
+     * 位置超出预算的目标不再进详情轮，直接记 failed 并说明"是预算不够，不是岗位没了"。
+     */
+    private void applyByPrefix(GroupKey key, String query, List<Match> matches,
+                               JdBackfillTaskRegistry.TaskState state) {
+        List<Match> withinBudget = new ArrayList<>();
+        int maxPosition = -1;
+        for (Match match : matches) {
+            if (match.located().position() >= MAX_DETAIL_PREFIX_FALLBACK) {
+                state.add(JdBackfillResponse.Detail.failed(match.target().getId(),
+                        "目标排在搜索结果第 " + (match.located().position() + 1)
+                                + " 位，超出本批详情预算 " + MAX_DETAIL_PREFIX_FALLBACK
+                                + "（采集端不支持按 id 取详情，升级采集端后无此限制）"));
+                continue;
+            }
+            withinBudget.add(match);
+            maxPosition = Math.max(maxPosition, match.located().position());
+        }
+        if (withinBudget.isEmpty()) {
+            return;
+        }
+
+        int need = maxPosition + 1;
+        state.noteDetailCall(need);
+        List<BossJobItem> detailed = search(query, key.city(), need, true, key.platform());
+        JdLocateIndex index = JdLocateIndex.of(detailed);
+        for (Match match : withinBudget) {
+            JdLocateIndex.Located again = index.find(match.target().getSourceUrl());
+            if (again == null) {
+                // 两次请求之间列表顺序漂移，目标滑出了前 N 条 —— 不写库，交给下一次。
+                state.add(JdBackfillResponse.Detail.failed(match.target().getId(),
+                        "详情轮重搜后未再命中该岗位（列表顺序在两次请求之间漂移），本次跳过"));
+                continue;
+            }
+            state.add(applyJd(match.target(), again.item()));
+        }
+    }
+
+    /**
+     * 把采集端这条的正文写进库（<b>只写 jd 两列</b>，按 id 定位）。
+     *
+     * <p>UPDATE 返回 0 行不是失败：说明这行在我们处理期间已经被补过 JD
+     * （SQL 的 WHERE 里带着"现有 JD 必须短于阈值"）。幂等语义下这种情况记 skipped，
+     * 记 failed 会让人以为要重跑，而重跑一次的结果还是一样。
+     */
+    private JdBackfillResponse.Detail applyJd(JdBackfillTarget target, BossJobItem item) {
+        JdPayload jd = resolveJdText(item);
+        if (jd.text() == null || jd.text().length() < JD_MIN_LENGTH) {
+            return JdBackfillResponse.Detail.failed(target.getId(), "采集端这条没给出合格正文（"
+                    + (jd.text() == null ? "空" : jd.text().length() + " 字符") + "）");
+        }
+        int rows = jobMapper.backfillJdById(target.getId(), jd.text(), jd.source(), JD_MIN_LENGTH);
+        if (rows == 0) {
+            return JdBackfillResponse.Detail.skipped(target.getId(),
+                    target.getJdLen() == null ? 0 : target.getJdLen(),
+                    "写入 0 行：处理期间该行已被补过 JD（不覆盖）");
+        }
+        log.info("[T113] 岗位 {} 补 JD 成功：{} 字符，来源 {}", target.getId(), jd.text().length(), jd.source());
+        return JdBackfillResponse.Detail.updated(target.getId(), jd.text().length());
+    }
+
+    // ---------- 选词与工具 ----------
+
+    /**
+     * 出现次数最多的标题（并列取先出现的）。
+     *
+     * <p>为什么取"最多"而不是"第一条"：一批 5 条里 3 条都是 {@code Java开发工程师} 时，
+     * 用这个关键词能<b>一次覆盖 3 条</b>；若用第一条恰好是那个孤例，后面几条全落空。
+     * 这不是优化，是"一页覆盖多个目标"能不能成立的前提。
+     */
+    private static String dominantTitle(List<JdBackfillTarget> targets) {
+        return dominant(targets, JdBackfillTarget::getTitle);
+    }
+
+    /** 出现次数最多的公司名；全部为空时返回 null（那就只用标题搜一次）。 */
+    private static String dominantCompanyName(List<JdBackfillTarget> targets) {
+        return dominant(targets, JdBackfillTarget::getCompanyName);
+    }
+
+    private static String dominant(List<JdBackfillTarget> targets,
+                                   Function<JdBackfillTarget, String> getter) {
+        Map<String, Integer> freq = new LinkedHashMap<>();
+        for (JdBackfillTarget target : targets) {
+            String value = getter.apply(target);
+            if (value == null || value.isBlank()) {
+                continue;
+            }
+            freq.merge(value.trim(), 1, Integer::sum);
+        }
+        String best = null;
+        int bestCount = 0;
+        for (Map.Entry<String, Integer> entry : freq.entrySet()) {
+            // 严格大于：并列时保留先出现的那个，保证同一批的搜索关键词稳定可复跑。
+            if (entry.getValue() > bestCount) {
+                best = entry.getKey();
+                bestCount = entry.getValue();
+            }
+        }
+        return best;
+    }
+
+    private static String platformOf(JdBackfillTarget target) {
+        return (target.getSource() == null || target.getSource().isBlank())
+                ? BossApiClient.PLATFORM_BOSS : target.getSource().trim();
+    }
+
+    /**
+     * 调采集端搜索（薄封装，只为统一日志与参数默认值）。
+     *
+     * <p>{@code detailDelayMin/Max} <b>故意不传</b>：采集端默认已是 15~25s
+     * （T109 的实测结论：4~6s 下第 15 条就吃软限流）。在这里写死一份，等采集端
+     * 再调优时就会变成"两边不一致"，而且没人会记得回来改这里。
+     */
+    private List<BossJobItem> search(String query, String city, int count,
+                                     boolean withDetail, String platform) {
+        IngestRequest req = new IngestRequest();
+        req.setQuery(query);
+        req.setCity(city);
+        req.setPages(1);
+        req.setCount(count);
+        req.setWithDetail(withDetail);
+        req.setPlatform(platform);
+
+        long startedAt = System.currentTimeMillis();
+        List<BossJobItem> items = bossApiClient.search(req, platform);
+        log.info("[T113] 搜索 query={} city={} count={} withDetail={} platform={} -> {} 条，耗时 {}ms",
+                query, city, count, withDetail, platform, items.size(),
+                System.currentTimeMillis() - startedAt);
+        return items;
+    }
+
+    /** {@code job.city} 可能是"广州黄埔区"，采集端的 city 参数只认一级城市。 */
+    private static String cityOf(String rawCity) {
+        CityCatalog.Split split = CityCatalog.split(rawCity);
+        return split == null ? null : split.city();
+    }
+
+    /**
+     * 这个异常是不是"账号已经被风控"。
+     *
+     * <p>{@link BossApiClient#describeCollectorError} 会把 409 翻译成一句带
+     * "风控"/"ACCOUNT_RISK" 的话。用文案判断确实不优雅，但异常经过两层包装后
+     * 状态码已经不在对象里了；而判错的代价不对称 —— 误判成风控只是多停一批（可重跑），
+     * 漏判则会继续往已被封禁的账号上发请求。
+     */
+    private static boolean isRiskControl(Exception e) {
+        String message = e.getMessage() == null ? "" : e.getMessage();
+        return message.contains("风控") || message.contains("ACCOUNT_RISK")
+                || message.contains("ACCOUNT_ANOMALY") || message.contains("HTTP 409");
+    }
+
+    private String abbreviate(String value, int maxLength) {
+        if (value == null) {
+            return null;
+        }
+        return value.length() <= maxLength ? value : value.substring(0, maxLength) + "...";
+    }
+
+    /** 分组键：搜索请求必须带平台与一级城市，两者都不同就是两次独立的搜索。 */
+    private record GroupKey(String platform, String city) {
+    }
+
+    /** 一条"库里目标 ↔ 搜索结果"的配对。 */
+    private record Match(JdBackfillTarget target, JdLocateIndex.Located located) {
+    }
+
+    /**
+     * 选本次要处理的岗位。
+     *
+     * <p>{@code jobIds} 优先于 {@code source/limit}：运维点名要补哪几条时，
+     * 不该被抽样顺序或 limit 截断影响（T113 保留这个入口不变）。
+     */
+    private List<JdBackfillTarget> resolveBackfillTargets(JdBackfillRequest request) {
+        if (request == null) {
+            throw new IllegalArgumentException("请求体不能为空");
+        }
+
+        if (request.getJobIds() != null && !request.getJobIds().isEmpty()) {
+            List<Long> ids = request.getJobIds().stream()
+                    .filter(Objects::nonNull)
+                    .distinct()
+                    .toList();
+            if (ids.isEmpty()) {
+                throw new IllegalArgumentException("jobIds 里没有有效 id");
+            }
+            return jobMapper.selectJdBackfillByIds(ids);
+        }
+
+        String source = request.getSource() == null ? "" : request.getSource().trim();
+        if (source.isEmpty()) {
+            throw new IllegalArgumentException("jobIds 与 source 至少给一个");
+        }
+
+        int limit = request.getLimit() == null ? DEFAULT_BACKFILL_LIMIT : request.getLimit();
+        if (limit <= 0) {
+            throw new IllegalArgumentException("limit 必须大于 0");
+        }
+        if (limit > MAX_BACKFILL_LIMIT) {
+            limit = MAX_BACKFILL_LIMIT;
+        }
+        // 默认 true：这个接口的默认用途是"补没有的"，不是"重写所有的"。
+        boolean onlyMissing = request.getOnlyMissing() == null || Boolean.TRUE.equals(request.getOnlyMissing());
+        return jobMapper.selectJdBackfillBySource(source, onlyMissing, JD_MIN_LENGTH, limit);
     }
 }

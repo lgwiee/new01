@@ -1,0 +1,2339 @@
+
+  .   ____          _            __ _ _
+ /\\ / ___'_ __ _ _(_)_ __  __ _ \ \ \ \
+( ( )\___ | '_ | '_| | '_ \/ _` | \ \ \ \
+ \\/  ___)| |_)| | | | | || (_| |  ) ) ) )
+  '  |____| .__|_| |_|_| |_\__, | / / / /
+ =========|_|==============|___/=/_/_/_/
+ :: Spring Boot ::               (v3.2.11)
+
+2026-10-24T18:51:26.814+08:00  INFO 66528 --- [job-service] [  restartedMain] com.smartrecruit.job.JobApplication      : Starting JobApplication using Java 23.0.1 with PID 66528 (E:\TSG\final-project-training\afterEnd\job-service\target\classes started by 86135 in E:\TSG\final-project-training\afterEnd)
+2026-10-24T18:51:26.817+08:00  INFO 66528 --- [job-service] [  restartedMain] com.smartrecruit.job.JobApplication      : No active profile set, falling back to 1 default profile: "default"
+2026-10-24T18:51:26.950+08:00  INFO 66528 --- [job-service] [  restartedMain] .e.DevToolsPropertyDefaultsPostProcessor : Devtools property defaults active! Set 'spring.devtools.add-properties' to 'false' to disable
+2026-10-24T18:51:26.950+08:00  INFO 66528 --- [job-service] [  restartedMain] .e.DevToolsPropertyDefaultsPostProcessor : For additional web related logging consider setting the 'logging.level.web' property to 'DEBUG'
+2026-10-24T18:51:28.647+08:00  INFO 66528 --- [job-service] [  restartedMain] .s.d.r.c.RepositoryConfigurationDelegate : Multiple Spring Data modules found, entering strict repository configuration mode
+2026-10-24T18:51:28.651+08:00  INFO 66528 --- [job-service] [  restartedMain] .s.d.r.c.RepositoryConfigurationDelegate : Bootstrapping Spring Data Redis repositories in DEFAULT mode.
+2026-10-24T18:51:28.693+08:00  INFO 66528 --- [job-service] [  restartedMain] .s.d.r.c.RepositoryConfigurationDelegate : Finished Spring Data repository scanning in 20 ms. Found 0 Redis repository interfaces.
+2026-10-24T18:51:29.051+08:00  INFO 66528 --- [job-service] [  restartedMain] o.s.cloud.context.scope.GenericScope     : BeanFactory id=5fa82a17-b1fc-36c3-9de7-772bd2094ac6
+2026-10-24T18:51:29.885+08:00  INFO 66528 --- [job-service] [  restartedMain] o.s.b.w.embedded.tomcat.TomcatWebServer  : Tomcat initialized with port 18083 (http)
+2026-10-24T18:51:29.910+08:00  INFO 66528 --- [job-service] [  restartedMain] o.apache.catalina.core.StandardService   : Starting service [Tomcat]
+2026-10-24T18:51:29.910+08:00  INFO 66528 --- [job-service] [  restartedMain] o.apache.catalina.core.StandardEngine    : Starting Servlet engine: [Apache Tomcat/10.1.31]
+2026-10-24T18:51:30.003+08:00  INFO 66528 --- [job-service] [  restartedMain] o.a.c.c.C.[Tomcat].[localhost].[/]       : Initializing Spring embedded WebApplicationContext
+2026-10-24T18:51:30.004+08:00  INFO 66528 --- [job-service] [  restartedMain] w.s.c.ServletWebServerApplicationContext : Root WebApplicationContext: initialization completed in 3053 ms
+Logging initialized using 'class org.apache.ibatis.logging.stdout.StdOutImpl' adapter.
+Get /10.162.39.194 network interface 
+Get network interface info: name:wireless_32768 (Intel(R) Wi-Fi 6E AX211 160MHz)
+Initialization Sequence datacenterId:24 workerId:25
+ _ _   |_  _ _|_. ___ _ |    _ 
+| | |\/|_)(_| | |_\  |_)||_|_\ 
+     /               |         
+                        3.5.10.1 
+2026-10-24T18:51:32.064+08:00  INFO 66528 --- [job-service] [  restartedMain] c.s.job.linkcheck.BlocklistStore         : T76 é“¾æ¥å±é™©è°ƒæŸ¥ï¼šå·²ä»æœ¬åœ°ç¼“å­˜åŠ è½½é»‘åå• â€”â€” URLhaus url=0 host=134215 / hostsåŸŸå=71491ï¼Œç‰ˆæœ¬=URLhaus mirror-2026-10-23ï¼›æœ¬åœ°ç¼“å­˜äº 2026-10-23 11:27
+2026-10-24T18:51:32.068+08:00  INFO 66528 --- [job-service] [  restartedMain] c.s.job.linkcheck.BlocklistStore         : T76 é“¾æ¥å±é™©è°ƒæŸ¥ï¼šå·²å¯ç”¨å®šæ—¶åˆ·æ–°ï¼Œæ¯ 24 å°æ—¶ä¸€æ¬¡
+2026-10-24T18:51:32.089+08:00  INFO 66528 --- [job-service] [  restartedMain] com.smartrecruit.common.utils.JwtUtils   : JwtUtils å·²åˆå§‹åŒ–ï¼ˆå¯†é’¥ç”±é…ç½®æ³¨å…¥ï¼Œé•¿åº¦ 64 å­—èŠ‚ï¼›æœ‰æ•ˆæœŸ 604800000 æ¯«ç§’ï¼‰
+2026-10-24T18:51:32.090+08:00  INFO 66528 --- [job-service] [  restartedMain] c.s.common.config.JwtSecretInitializer   : app.jwt.secret å·²é…ç½®ï¼ŒJWT ç­¾å‘/æ ¡éªŒå°±ç»ªï¼ˆå¯†é’¥ä¸è½æ—¥å¿—ï¼‰ã€‚
+2026-10-24T18:51:33.079+08:00  INFO 66528 --- [job-service] [  restartedMain] o.s.b.d.a.OptionalLiveReloadServer       : LiveReload server is running on port 35729
+2026-10-24T18:51:34.126+08:00  INFO 66528 --- [job-service] [  restartedMain] o.s.cloud.commons.util.InetUtils         : Cannot determine local hostname
+2026-10-24T18:51:34.217+08:00  INFO 66528 --- [job-service] [  restartedMain] o.s.b.w.embedded.tomcat.TomcatWebServer  : Tomcat started on port 18083 (http) with context path ''
+2026-10-24T18:51:35.229+08:00  INFO 66528 --- [job-service] [  restartedMain] o.s.cloud.commons.util.InetUtils         : Cannot determine local hostname
+2026-10-24T18:51:35.238+08:00  INFO 66528 --- [job-service] [  restartedMain] com.smartrecruit.job.JobApplication      : Started JobApplication in 10.215 seconds (process running for 11.052)
+2026-10-24T18:51:35.241+08:00  INFO 66528 --- [job-service] [  restartedMain] c.s.job.task.JobWarmupListener           : JOB-WARMUP begin
+2026-10-24T18:51:35.769+08:00  WARN 66528 --- [job-service] [     job-warmup] c.s.job.cache.JobCacheService            : è¯»ç¼“å­˜å¤±è´¥ï¼ŒæŒ‰æœªå‘½ä¸­å¤„ç†ï¼škey=job:credibility-stats, Unable to connect to Redis
+Creating a new SqlSession
+SqlSession [org.apache.ibatis.session.defaults.DefaultSqlSession@208bc370] was not registered for synchronization because synchronization is not active
+2026-10-24T18:51:35.817+08:00  INFO 66528 --- [job-service] [     job-warmup] com.zaxxer.hikari.HikariDataSource       : HikariPool-1 - Starting...
+2026-10-24T18:51:35.999+08:00  INFO 66528 --- [job-service] [     job-warmup] com.zaxxer.hikari.pool.HikariPool        : HikariPool-1 - Added connection com.mysql.cj.jdbc.ConnectionImpl@60573b4a
+2026-10-24T18:51:36.001+08:00  INFO 66528 --- [job-service] [     job-warmup] com.zaxxer.hikari.HikariDataSource       : HikariPool-1 - Start completed.
+JDBC Connection [HikariProxyConnection@216254223 wrapping com.mysql.cj.jdbc.ConnectionImpl@60573b4a] will not be managed by Spring
+==>  Preparing: SELECT credibility_level AS level, credibility_signals AS signalsJson FROM job WHERE status = 1 ORDER BY published_at DESC, id DESC
+==> Parameters: 
+<==    Columns: level, signalsJson
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L4, <<BLOB>>
+<==        Row: L4, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L4, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L4, <<BLOB>>
+<==        Row: L4, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L4, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L4, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L4, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L4, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L4, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L4, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L4, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L4, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L4, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L4, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L4, <<BLOB>>
+<==        Row: L4, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L4, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L4, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L4, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L4, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L4, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L4, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L4, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L4, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L4, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L4, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L4, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L4, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L4, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L4, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L4, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L4, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L4, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L4, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L4, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L4, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L4, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L4, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L4, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L4, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L4, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L4, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L4, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L4, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L4, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L4, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L4, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L4, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L4, <<BLOB>>
+<==        Row: L5, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L2, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L1, <<BLOB>>
+<==        Row: L3, <<BLOB>>
+<==      Total: 1460
+Closing non transactional SqlSession [org.apache.ibatis.session.defaults.DefaultSqlSession@208bc370]
+2026-10-24T18:51:36.510+08:00  WARN 66528 --- [job-service] [     job-warmup] c.s.job.cache.JobCacheService            : å†™ç¼“å­˜å¤±è´¥ï¼ˆä¸å½±å“æœ¬æ¬¡ç»“æœï¼‰ï¼škey=job:credibility-stats, Unable to connect to Redis
+2026-10-24T18:51:36.516+08:00  WARN 66528 --- [job-service] [     job-warmup] c.s.job.cache.JobCacheService            : è¯»ç¼“å­˜å¤±è´¥ï¼ŒæŒ‰æœªå‘½ä¸­å¤„ç†ï¼škey=job:filter-options, Unable to connect to Redis
+Creating a new SqlSession
+SqlSession [org.apache.ibatis.session.defaults.DefaultSqlSession@48d9f2e0] was not registered for synchronization because synchronization is not active
+JDBC Connection [HikariProxyConnection@987230350 wrapping com.mysql.cj.jdbc.ConnectionImpl@60573b4a] will not be managed by Spring
+==>  Preparing: SELECT industry FROM job WHERE status = 1 AND industry IS NOT NULL AND industry <> '' GROUP BY industry ORDER BY COUNT(*) DESC, industry
+==> Parameters: 
+<==    Columns: industry
+<==        Row: ¼ÆËã»úÈí¼ş
+<==        Row: Èí¼ş/IT·şÎñ
+<==        Row: »¥ÁªÍø
+<==        Row: Í¨ĞÅÉè±¸
+<==        Row: ÈËÁ¦×ÊÔ´
+<==        Row: ÈË¹¤ÖÇÄÜ
+<==        Row: IT·şÎñ
+<==        Row: ×¨Òµ¼¼Êõ·şÎñ
+<==        Row: »ù½ğ/Ö¤È¯/ÆÚ»õ
+<==        Row: µç×ÓÉÌÎñ
+<==        Row: ÈËÁ¦×ÊÔ´·şÎñ
+<==        Row: °ëµ¼Ìå/Ğ¾Æ¬
+<==        Row: µç×Ó/°ëµ¼Ìå/¼¯³ÉµçÂ·
+<==        Row: Í¨ĞÅ/ÍøÂçÉè±¸
+<==        Row: ±£ÏÕ
+<==        Row: ÆäËûÉÌÎñ·şÎñÒµ
+<==        Row: Ñ§Êõ/¿ÆÑĞ
+<==        Row: Åú·¢/ÁãÊÛ
+<==        Row: ÖÇÄÜÓ²¼ş/Ïû·Ñµç×Ó
+<==        Row: »¥ÁªÍø½ğÈÚ
+<==        Row: »úĞµ/Éè±¸
+<==        Row: ²úÒµ»¥ÁªÍøÆ½Ì¨
+<==        Row: ÒøĞĞ
+<==        Row: Ò½ÁÆÉè±¸/Æ÷Ğµ/ºÄ²Ä
+<==        Row: ĞÂÄÜÔ´Æû³µ
+<==        Row: ÓÎÏ·
+<==        Row: ¿Æ¼¼ÍÆ¹ã·şÎñ
+<==        Row: ÔÆ¼ÆËã/´óÊı¾İ
+<==        Row: ÆóÒµ·şÎñ
+<==        Row: ĞÅÏ¢°²È«
+<==        Row: ×ÉÑ¯·şÎñ
+<==        Row: ÖÇÄÜÓ²¼ş
+<==        Row: ¿Æ¼¼½ğÈÚ
+<==        Row: ¼ÆËã»úÓ²¼ş
+<==        Row: ×¨ÓÃÉè±¸ÖÆÔì
+<==        Row: ÅàÑµ·şÎñ
+<==        Row: ĞÂÄÜÔ´
+<==        Row: ÎïÁªÍø
+<==        Row: ¼ÆËã»ú·şÎñ
+<==        Row: Ò½ÁÆÆ÷Ğµ
+<==        Row: Õû³µÖÆÔì
+<==        Row: ÎÄ»¯ÒÕÊõ/ÓéÀÖ
+<==        Row: ĞÂÄÜÔ´/È¼ÓÍÕû³µÑĞ·¢ÖÆÔì
+<==        Row: Ã³Ò×/½ø³ö¿Ú
+<==        Row: Í¨ÓÃÉè±¸ÖÆÔì
+<==        Row: Ê³Æ·/ÒûÁÏ/¾ÆË®
+<==        Row: »¥ÁªÍøÒ½ÁÆ
+<==        Row: ÖÆÒ©
+<==        Row: Ò½ÁÆ»ú¹¹
+<==        Row: ×ÉÑ¯
+<==        Row: ´óÊı¾İ
+<==        Row: ¼¼Êõ·şÎñ
+<==        Row: ÎïÒµ¹ÜÀí
+<==        Row: ÉúÎï/ÖÆÒ©
+<==        Row: µç×Ó/Ó²¼ş¿ª·¢
+<==        Row: µçÆø»úĞµ/µçÁ¦Éè±¸
+<==        Row: ´¬²°/º½¿Õ/º½Ìì/¾ü¹¤
+<==        Row: »õÔË/ÎïÁ÷/²Ö´¢
+<==        Row: Í¨ĞÅÔËÓªÉÌ/µçĞÅÔöÖµ·şÎñ
+<==        Row: ÆäËûÉú»î·şÎñ
+<==        Row: Ò½ÁÆ½¡¿µ
+<==        Row: ¼ÒÕş·şÎñ
+<==        Row: ¹¤Òµ×Ô¶¯»¯
+<==        Row: ¹¤³ÌÊ©¹¤
+<==        Row: ·¿µØ²ú¿ª·¢¾­Óª
+<==        Row: Æû³µÁã²¿¼ş¼°Åä¼ş
+<==        Row: »·±£
+<==        Row: »õÔËÎïÁ÷
+<==        Row: »¥ÁªÍø¹ã¸æ/ÓªÏú
+<==        Row: »¥ÁªÍøÉç½»/Êı×ÖÄÚÈİ
+<==        Row: ÒÇÆ÷ÒÇ±í
+<==        Row: ´¢ÄÜ
+<==        Row: ÆäËû×¨Òµ·şÎñ
+<==        Row: ¾ßÉíÖÇÄÜÓë»úÆ÷ÈË
+<==        Row: »¯¹¤
+<==        Row: Ò½Ò©Åú·¢/ÁãÊÛ
+<==        Row: ÅàÑµ/¸¨µ¼»ú¹¹
+<==        Row: ¼Ò¾ß/¼Ò¾Ó
+<==        Row: ¼Òµç
+<==        Row: ¹¤Òµ×Ô¶¯»¯/»úÆ÷ÈË
+<==        Row: Í¶×ÊÓë×Ê²ú¹ÜÀí
+<==        Row: ĞÂÄÜÔ´/È¼ÓÍ³µÁã²¿¼ş
+<==        Row: Æû³µÁã²¿¼ş
+<==        Row: Éú»î·şÎñO2O
+<==        Row: ×ÛºÏÉÌÃ³
+<==        Row: ×Ô¶¯»¯Éè±¸
+<==        Row: ¿ÎÍâÅàÑµÓë×Ê¸ñ¿¼ÊÔ
+<==        Row: ½ğÊôÖÆÆ·/»ú¼Ó¹¤
+<==        Row: Ê³Æ·/ÒûÁÏ/¾ÆË®Åú·¢/ÁãÊÛ/Ã³Ò×
+<==        Row: ²ÍÒû·şÎñ
+<==        Row: IVD£¨ÌåÍâÕï¶Ï£©
+<==        Row: »¥ÁªÍøÉú»î·şÎñ(O2O)
+<==        Row: »¥ÁªÍøµçÉÌ
+<==        Row: ÒÇÆ÷ÒÇ±í/¹¤Òµ×Ô¶¯»¯
+<==        Row: ¹â·ü
+<==        Row: ÆäËûÅú·¢/ÁãÊÛ/Ã³Ò×
+<==        Row: ÆäËû½ğÈÚÒµ
+<==        Row: ¶¯Á¦µç³Ø
+<==        Row: Ó¡Ë¢/°ü×°/ÔìÖ½
+<==        Row: ¿ÍÔË·şÎñ
+<==        Row: ¹ã¸æ/¹«¹Ø/ÓªÏú
+<==        Row: ¹ã¸æÓªÏú
+<==        Row: Í¶×Ê/ÈÚ×Ê
+<==        Row: ÎÄÌå/Íæ¾ß/ÀñÆ·ÖÆÔì
+<==        Row: ĞÂÁãÊÛ
+<==        Row: ÂÃÓÎ/¾°Çø
+<==        Row: »úĞµÉè±¸ÓëÅä¼şÅú·¢/ÁãÊÛ/Ã³Ò×
+<==        Row: ¼ì²â/ÈÏÖ¤/¼ÆÁ¿
+<==        Row: Æû³µÖÇÄÜÍøÁª
+<==        Row: Éú»î·şÎñ(O2O)
+<==        Row: µçÁ¦/Ë®Àû/ÈÈÁ¦/È¼Æø
+<==        Row: µçÁ¦/ÈÈÁ¦/È¼Æø/Ë®Îñ
+<==        Row: µçÆø»úĞµ/Æ÷²Ä
+<==        Row: ÒÆ¶¯»¥ÁªÍø
+<==        Row: ×°ÊÎ×°ĞŞ
+<==        Row: Ö¤È¯/ÆÚ»õ
+<==        Row: ×Ê²ú¹ÜÀí
+<==        Row: ÔËÓªÉÌ/ÔöÖµ·şÎñ
+<==        Row: ¾Æµê/ÃñËŞ
+<==        Row: Ê³Æ·/ÒûÆ·/ÑÌ¾ÆÖÆÔì
+<==        Row: Ê³Æ·/ÒûÁÏ/ÑÌ¾Æ
+<==        Row: ×¨Àû/ÉÌ±ê/ÖªÊ¶²úÈ¨
+<==        Row: ×¨ÓÃÉè±¸
+<==        Row: »¥ÁªÍøÕĞÆ¸
+<==        Row: »¥ÁªÍøÓÎÏ·
+<==        Row: ÌåÓı
+<==        Row: ±£½¡/ÑøÉú
+<==        Row: ÆäËûĞÂÄÜÔ´
+<==        Row: Å©Òµ
+<==        Row: »¯¹¤Ô­ÁÏ/»¯Ñ§Æ·Åú·¢/ÁãÊÛ/Ã³Ò×
+<==        Row: Çø¿éÁ´
+<==        Row: Ò½Ò©ÑĞ·¢/Éú²úÍâ°ü£¨CXO£©
+<==        Row: ÉÌÎñ·şÎñÒµ
+<==        Row: ÔÚÏß½ÌÓı
+<==        Row: ÔÚÏßÉç½»/Ã½Ìå
+<==        Row: ¹¤³Ì×¨Òµ·şÎñ
+<==        Row: ¹¤ÒÕÆ·
+<==        Row: ¹ã¸æ/¹«¹Ø/»áÕ¹
+<==        Row: ½¨Öş/ÍÁÄ¾/ÊĞÕşÉè¼Æ
+<==        Row: ½¨Öş/¹¤³ÌÉè¼Æ
+<==        Row: ·¿µØ²úÖĞ½é/×âÁŞ
+<==        Row: Õş¸®/¹«¹²ÊÂÒµ
+<==        Row: ½ÌÓı¿Æ¼¼/½ÌÓıÈí¼ş
+<==        Row: ÎÄ»¯ÒÕÊõÒµ
+<==        Row: ·ş×°/·ÄÖ¯
+<==        Row: Ïğ½º/ËÜÁÏÖÆÆ·
+<==        Row: ÇâÄÜ
+<==        Row: Æû³µºóÊĞ³¡
+<==        Row: ·¨ÂÉ
+<==        Row: Ïû·Ñµç×Ó
+<==        Row: Ïû·Ñµç×Ó/ÖÇÄÜÓ²¼ş
+<==        Row: ¸Û¿Ú/ÌúÂ·/¹«Â·/»ú³¡
+<==        Row: ÎïÁ÷/²Ö´¢
+<==        Row: ÉúÎï¼¼Êõ
+<==        Row: µçÁ¦/ÈÈÁ¦/È¼Æø/Ë®Àû
+<==        Row: Ê¯ÓÍ/Ê¯»¯
+<==        Row: ¿ó²ú/Ò±½ğ
+<==        Row: Éç½»ÍøÂçÓëÃ½Ìå
+<==        Row: ×âÁŞÒµ
+<==        Row: º½¿Õ/º½ÌìÉè±¸
+<==        Row: ÈÚ×Ê×âÁŞ/±£Àí
+<==        Row: ¹ìµÀ½»Í¨ÖÆÔì
+<==        Row: ½ø³ö¿ÚÃ³Ò×
+<==        Row: Í¨ĞÅ¹¤³Ì/¼¼Êõ·şÎñ
+<==        Row: ½ğÊôÖÆÆ·
+<==        Row: ½ğÈÚ¿Æ¼¼/Êı×Ö½ğÈÚ
+<==        Row: Ğ¬·şÏä°üÅú·¢/ÁãÊÛ/Ã³Ò×
+<==        Row: Ê³Æ·/ÒûÁÏ/ÈÕ»¯
+<==        Row: ²ÍÒû
+<==        Row: ²ÍÒûÒµ
+<==      Total: 170
+Closing non transactional SqlSession [org.apache.ibatis.session.defaults.DefaultSqlSession@48d9f2e0]
+Creating a new SqlSession
+SqlSession [org.apache.ibatis.session.defaults.DefaultSqlSession@245e9374] was not registered for synchronization because synchronization is not active
+JDBC Connection [HikariProxyConnection@1884948344 wrapping com.mysql.cj.jdbc.ConnectionImpl@60573b4a] will not be managed by Spring
+==>  Preparing: SELECT city AS city, COUNT(*) AS cnt FROM job WHERE status = 1 AND city IS NOT NULL AND city <> '' GROUP BY city
+==> Parameters: 
+<==    Columns: city, cnt
+<==        Row: ³¤É³¿ª¸£Çø, 15
+<==        Row: ³¤É³ÔÀÂ´Çø, 67
+<==        Row: ³¤É³ÏØ, 15
+<==        Row: ³¤É³Óê»¨Çø, 14
+<==        Row: Îäºº½­ÏÄÇø, 20
+<==        Row: Îäºº³~¿ÚÇø, 3
+<==        Row: ÎäºººéÉ½Çø, 8
+<==        Row: Îäºº½­°¶Çø, 2
+<==        Row: Îäºº»ÆÚéÇø, 1
+<==        Row: ÎäººººÑôÇø, 3
+<==        Row: ÎäººÎä²ıÇø, 6
+<==        Row: Îäºº½­ººÇø, 2
+<==        Row: ¹ãÖİÌìºÓÇø, 38
+<==        Row: ¹ãÖİ»ÆÆÒÇø, 25
+<==        Row: ¹ãÖİ, 26
+<==        Row: ¹ãÖİ·¬Ø®Çø, 13
+<==        Row: ¹ãÖİÀóÍåÇø, 5
+<==        Row: ¹ãÖİÔ½ĞãÇø, 2
+<==        Row: ¹ãÖİÔö³ÇÇø, 3
+<==        Row: ³¤É³Íû³ÇÇø, 1
+<==        Row: ³¤É³Ü½ÈØÇø, 6
+<==        Row: Îäºº, 13
+<==        Row: ÎäººĞÂÖŞÇø, 1
+<==        Row: ¹ãÖİ°×ÔÆÇø, 8
+<==        Row: ÉîÛÚÁú»ªÇø, 5
+<==        Row: ÉîÛÚ±¦°²Çø, 12
+<==        Row: ÉîÛÚ¹âÃ÷Çø, 3
+<==        Row: ÉîÛÚ, 10
+<==        Row: ÉîÛÚÁú¸ÚÇø, 7
+<==        Row: ÉîÛÚÄÏÉ½Çø, 12
+<==        Row: ÉîÛÚ¸£ÌïÇø, 12
+<==        Row: º¼ÖİÇ®ÌÁÇø, 7
+<==        Row: º¼Öİ, 18
+<==        Row: º¼ÖİÏôÉ½Çø, 6
+<==        Row: º¼ÖİÁÙÆ½Çø, 2
+<==        Row: º¼ÖİÎ÷ºşÇø, 6
+<==        Row: º¼ÖİÓàº¼Çø, 7
+<==        Row: º¼Öİ±õ½­Çø, 10
+<==        Row: º¼ÖİÉÏ³ÇÇø, 3
+<==        Row: ³É¶¼½õ½­Çø, 4
+<==        Row: ³É¶¼ÎäºîÇø, 8
+<==        Row: ³É¶¼, 15
+<==        Row: ³É¶¼³É»ªÇø, 2
+<==        Row: ³É¶¼½ğÅ£Çø, 1
+<==        Row: ³É¶¼Ë«Á÷Çø, 1
+<==        Row: ³É¶¼Û¯¶¼Çø, 5
+<==        Row: ±±¾©º£µíÇø, 9
+<==        Row: ±±¾©³¯ÑôÇø, 14
+<==        Row: ±±¾©Í¨ÖİÇø, 3
+<==        Row: ±±¾©²ıÆ½Çø, 4
+<==        Row: ±±¾©Î÷³ÇÇø, 2
+<==        Row: ±±¾©Ë³ÒåÇø, 2
+<==        Row: ÄÏ¾©½¨ÚşÇø, 4
+<==        Row: ÄÏ¾©½­ÄşÇø, 2
+<==        Row: ÄÏ¾©, 21
+<==        Row: ÄÏ¾©ÇØ»´Çø, 3
+<==        Row: ÄÏ¾©ÆÖ¿ÚÇø, 1
+<==        Row: ÄÏ¾©Óê»¨Ì¨Çø, 9
+<==        Row: ÄÏ¾©¹ÄÂ¥Çø, 3
+<==        Row: ÄÏ¾©ĞşÎäÇø, 3
+<==        Row: Î÷°²ÑãËşÇø, 15
+<==        Row: Î÷°²Î´ÑëÇø, 2
+<==        Row: Î÷°², 21
+<==        Row: Î÷°²±®ÁÖÇø, 1
+<==        Row: Î÷°²³¤°²Çø, 1
+<==        Row: ËÕÖİ, 25
+<==        Row: ËÕÖİÀ¥É½ÊĞ, 1
+<==        Row: ËÕÖİÎâÖĞÇø, 3
+<==        Row: Ö£ÖİÖĞÔ­Çø, 6
+<==        Row: Ö£Öİ½ğË®Çø, 12
+<==        Row: Ö£Öİ¹Ü³Ç»Ø×åÇø, 1
+<==        Row: ÖØÇìÁ½½­ĞÂÇø, 8
+<==        Row: ÖØÇìÓåÖĞÇø, 3
+<==        Row: ÖØÇì¾ÅÁúÆÂÇø, 1
+<==        Row: ÖØÇì, 2
+<==        Row: ÖØÇìÄÏ°¶Çø, 1
+<==        Row: Ìì½òÎ÷ÇàÇø, 4
+<==        Row: Ìì½ò, 2
+<==        Row: Ìì½òºÓÎ÷Çø, 1
+<==        Row: Ìì½ò¶«ÀöÇø, 4
+<==        Row: Ìì½òÄÏ¿ªÇø, 1
+<==        Row: Ìì½òºìÇÅÇø, 2
+<==        Row: Ìì½ò±±³½Çø, 1
+<==        Row: ¶«İ¸, 25
+<==        Row: ¶«İ¸å¼²½Õò, 1
+<==        Row: ¶«İ¸ºáÁ¤Õò, 1
+<==        Row: ¶«İ¸´óÀÊÕò, 6
+<==        Row: ¶«İ¸ÄÏ³Ç½ÖµÀ, 3
+<==        Row: ¶«İ¸ÍûÅ£¶ÕÕò, 1
+<==        Row: ¼ÃÄÏÀúÏÂÇø, 9
+<==        Row: ¼ÃÄÏ»±ÒñÇø, 1
+<==        Row: ¼ÃÄÏÌìÇÅÇø, 1
+<==        Row: ¼ÃÄÏÀú³ÇÇø, 3
+<==        Row: ¼ÃÄÏ, 1
+<==        Row: ¸§Ë³ĞÂ¸§Çø, 1
+<==        Row: ¼ÃÄÏÕÂÇğ, 1
+<==        Row: Çàµº³ÇÑô, 2
+<==        Row: º£¿ÚÁú»ª, 1
+<==        Row: Ìì½ò¶«Àö, 1
+<==        Row: ±±¾©Í¨Öİ, 2
+<==        Row: ÎŞÎı±õºş, 2
+<==        Row: ¼ÃÄÏÊĞÖĞ, 1
+<==        Row: ±±¾©·áÌ¨, 2
+<==        Row: º¼Öİ±õ½­, 11
+<==        Row: ´óÁ¬½ğÖİ, 2
+<==        Row: ¹ãÖİ»ÆÆÒ, 28
+<==        Row: ÉîÛÚ±¦°², 6
+<==        Row: ³¤´ºÄÏ¹Ø, 1
+<==        Row: ÖØÇì½­½ò, 1
+<==        Row: Äş²¨Û´Öİ, 1
+<==        Row: ÑÌÌ¨¸£É½, 2
+<==        Row: ÉÏº£³¤Äş, 1
+<==        Row: ¼ÃÄşÈÎ³ÇÇø, 1
+<==        Row: º¼ÖİÏôÉ½, 5
+<==        Row: µÂÖİÓí³ÇÊĞ, 1
+<==        Row: ÌÆÉ½·áÄÏÇø, 1
+<==        Row: Õò½­¾©¿ÚÇø, 1
+<==        Row: Ç­¶«ÄÏµ¤Õ¯ÏØ, 1
+<==        Row: ±õÖİÑôĞÅÏØ, 1
+<==        Row: Ö£Öİ¹Ü³Ç, 1
+<==        Row: ËŞÖİˆ¬ÇÅÇø, 1
+<==        Row: ÁÙÒÊÀ¼É½, 1
+<==        Row: Íşº£»·´äÇø, 1
+<==        Row: À¥Ã÷¹Ù¶É, 1
+<==        Row: ºªµ¦Îä°²ÊĞ, 1
+<==        Row: ÎŞÎıĞÂÎâ, 1
+<==        Row: ×Í²©ÕÅµêÇø, 1
+<==        Row: ±±¾©³¯Ñô, 16
+<==        Row: Íşº£ÎÄµÇÇø, 1
+<==        Row: ÕØÇìËÄ»áÊĞ, 1
+<==        Row: Î÷°²Î´Ñë, 1
+<==        Row: ×¤Âíµêæä³ÇÇø, 1
+<==        Row: ×ñÒåºì»¨¸ÚÇø, 1
+<==        Row: ¹ãÖİ·¬Ø®, 8
+<==        Row: ÉòÑôÌúÎ÷, 1
+<==        Row: ³¤É³, 54
+<==        Row: ¹ãÖİº£ÖéÇø, 7
+<==        Row: ÉîÛÚÂŞºşÇø, 3
+<==        Row: ¹ãÖİÄÏÉ³Çø, 1
+<==        Row: ¹ãÖİ»¨¶¼Çø, 1
+<==        Row: ³¤É³ÌìĞÄÇø, 11
+<==        Row: ¶«İ¸¶«³ÇÇø, 1
+<==        Row: ¶«İ¸ËÉÉ½ºş, 5
+<==        Row: ¶«İ¸³¤°²Õò, 2
+<==        Row: ¶«İ¸Ê¯ÅÅÕò, 1
+<==        Row: ·ğÉ½Ë³µÂÇø, 14
+<==        Row: ·ğÉ½ÄÏº£Çø, 7
+<==        Row: ·ğÉ½, 7
+<==        Row: ·ğÉ½ìø³ÇÇø, 2
+<==        Row: ±±¾©, 8
+<==        Row: ±±¾©·áÌ¨Çø, 4
+<==        Row: ÉÏº£ÆÖ¶«ĞÂÇø, 17
+<==        Row: ÉÏº£, 27
+<==        Row: ÉÏº£ãÉĞĞÇø, 8
+<==        Row: ÉÏº£¾²°²Çø, 3
+<==        Row: ÉÏº£³¤ÄşÇø, 2
+<==        Row: ÉÏº£Ğì»ãÇø, 6
+<==        Row: ÉÏº£ºç¿ÚÇø, 3
+<==        Row: ÉÏº£±¦É½Çø, 2
+<==        Row: ÉÏº£ÆÕÍÓÇø, 2
+<==        Row: º¼Öİ¹°ÊûÇø, 2
+<==        Row: ³É¶¼¸ßĞÂÇø, 8
+<==        Row: ³É¶¼ÁúÈªæäÇø, 1
+<==        Row: Îäºº¶«Î÷ºşÇø, 1
+<==        Row: ËÕÖİ¹¤ÒµÔ°Çø, 12
+<==        Row: ËÕÖİÏà³ÇÇø, 1
+<==        Row: ËÕÖİ»¢ÇğÇø, 1
+<==        Row: ËÕÖİÀ¥É½, 2
+<==        Row: Î÷°²ÁÙäüÇø, 1
+<==        Row: Î÷°²¸ßĞÂÇø, 4
+<==        Row: Ö£Öİ¾­¿ªÇø, 4
+<==        Row: Ö£Öİº½¿Õ¸ÛÇø, 3
+<==        Row: Ö£Öİ, 12
+<==        Row: Ö£Öİ¹Ü³ÇÇø, 1
+<==        Row: Ö£ÖİÖ£¶«ĞÂÇø, 3
+<==        Row: Ö£Öİ¸ßĞÂÇø, 2
+<==        Row: Ö£Öİ¶şÆßÇø, 1
+<==        Row: ºÏ·Ê¸ßĞÂÇø, 5
+<==        Row: ºÏ·Ê°üºÓÇø, 3
+<==        Row: ºÏ·Ê, 15
+<==        Row: ºÏ·ÊÊñÉ½Çø, 3
+<==        Row: ºÏ·Ê·ÊÎ÷ÏØ, 1
+<==        Row: ¹ãÖİÌìºÓ, 32
+<==        Row: ¹ãÖİÀóÍå, 2
+<==        Row: ¹ãÖİ´Ó»¯, 4
+<==        Row: ¹ãÖİÔ½Ğã, 7
+<==        Row: ¹ãÖİ°×ÔÆ, 9
+<==        Row: ¹ãÖİº£Öé, 10
+<==        Row: ¹ãÖİ»¨¶¼, 4
+<==        Row: ¹ãÖİÄÏÉ³, 2
+<==        Row: ÉîÛÚÄÏÉ½, 24
+<==        Row: ÉîÛÚÂŞºş, 2
+<==        Row: ÉîÛÚÁú»ª, 8
+<==        Row: ÉîÛÚ¸£Ìï, 12
+<==        Row: ÉîÛÚÁú¸Ú, 12
+<==        Row: ÉîÛÚ¹âÃ÷, 2
+<==        Row: ³¤É³¿ª¸£, 12
+<==        Row: ³¤É³Óê»¨, 8
+<==        Row: ³¤É³ÔÀÂ´, 13
+<==        Row: ³¤É³Íû³Ç, 3
+<==        Row: ³¤É³Ü½ÈØ, 3
+<==        Row: ³¤É³ÌìĞÄ, 3
+<==        Row: Îäºº½­ºº, 4
+<==        Row: Îäºº½­ÏÄ, 7
+<==        Row: ÎäººººÑô, 4
+<==        Row: ÎäºººéÉ½, 8
+<==        Row: Îäºº½­°¶, 5
+<==        Row: Îäºº²Ìµé, 1
+<==        Row: Îäºº¶«Î÷ºş, 1
+<==        Row: ±±¾©º£µí, 14
+<==        Row: ±±¾©´óĞË, 3
+<==        Row: ±±¾©Î÷³Ç, 2
+<==        Row: ±±¾©·¿É½, 1
+<==        Row: ±±¾©Ë³Òå, 3
+<==        Row: ±±¾©²ıÆ½, 2
+<==        Row: ±±¾©Ê¯¾°É½, 2
+<==        Row: ÉÏº£¼Î¶¨, 2
+<==        Row: ÉÏº£ÆÖ¶«, 16
+<==        Row: ÉÏº£¾²°², 3
+<==        Row: ÉÏº£±¦É½, 1
+<==        Row: ÉÏº£»ÆÆÖ, 5
+<==        Row: ÉÏº£ËÉ½­, 1
+<==        Row: ÉÏº£ÇàÆÖ, 4
+<==        Row: ÉÏº£ãÉĞĞ, 3
+<==        Row: ÉÏº£ÆÕÍÓ, 1
+<==        Row: ÉÏº£ºç¿Ú, 2
+<==        Row: ÉÏº£Ğì»ã, 2
+<==        Row: ÉÏº£ÑîÆÖ, 1
+<==        Row: º¼ÖİÎ÷ºş, 3
+<==        Row: º¼ÖİÓàº¼, 6
+<==        Row: º¼ÖİÇ®ÌÁ, 1
+<==        Row: º¼ÖİÍ©Â®, 1
+<==        Row: º¼Öİ¹°Êû, 2
+<==        Row: º¼ÖİÉÏ³Ç, 2
+<==        Row: ³É¶¼½õ½­, 4
+<==        Row: ³É¶¼Ë«Á÷, 5
+<==        Row: ³É¶¼Îäºî, 11
+<==        Row: ³É¶¼Û¯¶¼, 4
+<==        Row: ³É¶¼½ğÅ£, 3
+<==        Row: ³É¶¼³É»ª, 1
+<==        Row: ³É¶¼ÇàÑò, 2
+<==        Row: ÄÏ¾©½¨Úş, 4
+<==        Row: ÄÏ¾©ÆÜÏ¼, 4
+<==        Row: ÄÏ¾©Óê»¨Ì¨, 9
+<==        Row: ÄÏ¾©ÇØ»´, 2
+<==        Row: ÄÏ¾©½­Äş, 5
+<==        Row: ÄÏ¾©¹ÄÂ¥, 1
+<==        Row: ÄÏ¾©ÁùºÏ, 1
+<==        Row: ÄÏ¾©äàË®, 1
+<==        Row: ÄÏ¾©ÆÖ¿Ú, 2
+<==        Row: ÉîÛÚÆºÉ½, 3
+<==        Row: ³¤É³ÄşÏç, 4
+<==        Row: ³¤É³ä¯Ñô, 4
+<==        Row: ÉÏº£ÑîÆÖÇø, 2
+<==        Row: ÉÏº£ËÉ½­Çø, 1
+<==      Total: 255
+Closing non transactional SqlSession [org.apache.ibatis.session.defaults.DefaultSqlSession@245e9374]
+2026-10-24T18:51:36.569+08:00  WARN 66528 --- [job-service] [     job-warmup] c.s.job.service.impl.JobServiceImpl      : CityCatalog ç™½åå•æœªå‘½ä¸­ 9 ä¸ª city åŸå€¼ï¼Œå·²æŒ‰ã€Œæ•´ä¸²å½“åŸå¸‚ã€å…œåº•å±•ç¤ºï¼ˆå²—ä½ä¸ä¼šä¸¢ï¼Œä½†ç²’åº¦æ²¡å½’å¹¶ï¼‰ï¼š[ä½›å±±é¡ºå¾·åŒº, ä½›å±±å—æµ·åŒº, ä½›å±±, ä½›å±±ç¦…åŸåŒº, åˆè‚¥é«˜æ–°åŒº, åˆè‚¥åŒ…æ²³åŒº, åˆè‚¥, åˆè‚¥èœ€å±±åŒº, åˆè‚¥è‚¥è¥¿å¿] â€”â€” å»ºè®®è¡¥è¿› CityCatalog.CITIES
+Creating a new SqlSession
+SqlSession [org.apache.ibatis.session.defaults.DefaultSqlSession@2c4e539a] was not registered for synchronization because synchronization is not active
+JDBC Connection [HikariProxyConnection@1724319510 wrapping com.mysql.cj.jdbc.ConnectionImpl@60573b4a] will not be managed by Spring
+==>  Preparing: SELECT DISTINCT experience_required FROM job WHERE (status = ? AND experience_required IS NOT NULL AND experience_required <> ?) ORDER BY experience_required ASC
+==> Parameters: 1(Integer), (String)
+<==    Columns: experience_required
+<==        Row: 1-10Äê
+<==        Row: 1-3Äê
+<==        Row: 1-5Äê
+<==        Row: 1-8Äê
+<==        Row: 10ÄêÒÔÉÏ
+<==        Row: 10ÄêÒÔÏÂ
+<==        Row: 1ÄêÒÔÉÏ
+<==        Row: 1ÄêÒÔÏÂ
+<==        Row: 1ÄêÒÔÄÚ
+<==        Row: 2-4Äê
+<==        Row: 2-5Äê
+<==        Row: 2-6Äê
+<==        Row: 2ÄêÒÔÉÏ
+<==        Row: 3-10Äê
+<==        Row: 3-5Äê
+<==        Row: 3-6Äê
+<==        Row: 3-8Äê
+<==        Row: 3ÄêÒÔÉÏ
+<==        Row: 4ÄêÒÔÉÏ
+<==        Row: 5-10Äê
+<==        Row: 5-8Äê
+<==        Row: 5ÄêÒÔÉÏ
+<==        Row: 6-10Äê
+<==        Row: 6ÄêÒÔÉÏ
+<==        Row: 7ÄêÒÔÉÏ
+<==        Row: 8-10Äê
+<==        Row: 8ÄêÒÔÉÏ
+<==        Row: 8ÄêÒÔÏÂ
+<==        Row: 9ÄêÒÔÏÂ
+<==        Row: ÔÚĞ£/Ó¦½ì
+<==        Row: ¾­Ñé²»ÏŞ
+<==      Total: 31
+Closing non transactional SqlSession [org.apache.ibatis.session.defaults.DefaultSqlSession@2c4e539a]
+Creating a new SqlSession
+SqlSession [org.apache.ibatis.session.defaults.DefaultSqlSession@5746d3c4] was not registered for synchronization because synchronization is not active
+JDBC Connection [HikariProxyConnection@1331319404 wrapping com.mysql.cj.jdbc.ConnectionImpl@60573b4a] will not be managed by Spring
+==>  Preparing: SELECT DISTINCT education_required FROM job WHERE (status = ? AND education_required IS NOT NULL AND education_required <> ?) ORDER BY education_required ASC
+==> Parameters: 1(Integer), (String)
+<==    Columns: education_required
+<==        Row: ÖĞ×¨/ÖĞ¼¼
+<==        Row: ³õÖĞ¼°ÒÔÏÂ
+<==        Row: ²©Ê¿
+<==        Row: ´ó×¨
+<==        Row: Ñ§Àú²»ÏŞ
+<==        Row: ±¾¿Æ
+<==        Row: Ë¶Ê¿
+<==        Row: Í³ÕĞ±¾¿Æ
+<==        Row: ¸ßÖĞ
+<==      Total: 9
+Closing non transactional SqlSession [org.apache.ibatis.session.defaults.DefaultSqlSession@5746d3c4]
+Creating a new SqlSession
+SqlSession [org.apache.ibatis.session.defaults.DefaultSqlSession@68bad85f] was not registered for synchronization because synchronization is not active
+JDBC Connection [HikariProxyConnection@159641215 wrapping com.mysql.cj.jdbc.ConnectionImpl@60573b4a] will not be managed by Spring
+==>  Preparing: SELECT company_scale FROM job WHERE status = 1 AND company_scale IS NOT NULL AND company_scale <> '' GROUP BY company_scale ORDER BY CASE company_scale WHEN '0-20ÈË' THEN 1 WHEN '20-99ÈË' THEN 2 WHEN '100-499ÈË' THEN 3 WHEN '500-999ÈË' THEN 4 WHEN '1000-9999ÈË' THEN 5 WHEN '10000ÈËÒÔÉÏ' THEN 6 ELSE 999 END, CAST(REGEXP_SUBSTR(company_scale, '[0-9]+') AS UNSIGNED), company_scale
+==> Parameters: 
+<==    Columns: company_scale
+<==        Row: 0-20ÈË
+<==        Row: 20-99ÈË
+<==        Row: 100-499ÈË
+<==        Row: 500-999ÈË
+<==        Row: 1000-9999ÈË
+<==        Row: 10000ÈËÒÔÉÏ
+<==        Row: 1-49ÈË
+<==        Row: 20ÈËÒÔÏÂ
+<==        Row: 50-99ÈË
+<==        Row: 100-299ÈË
+<==        Row: 300-499ÈË
+<==        Row: 1000-2000ÈË
+<==        Row: 2000-5000ÈË
+<==        Row: 5000-10000ÈË
+<==      Total: 14
+Closing non transactional SqlSession [org.apache.ibatis.session.defaults.DefaultSqlSession@68bad85f]
+Creating a new SqlSession
+SqlSession [org.apache.ibatis.session.defaults.DefaultSqlSession@3f311e92] was not registered for synchronization because synchronization is not active
+JDBC Connection [HikariProxyConnection@702017309 wrapping com.mysql.cj.jdbc.ConnectionImpl@60573b4a] will not be managed by Spring
+==>  Preparing: SELECT DISTINCT source FROM job WHERE (status = ? AND source IS NOT NULL AND source <> ?) ORDER BY source ASC
+==> Parameters: 1(Integer), (String)
+<==    Columns: source
+<==        Row: boss
+<==        Row: liepin
+<==        Row: zhilian
+<==      Total: 3
+Closing non transactional SqlSession [org.apache.ibatis.session.defaults.DefaultSqlSession@3f311e92]
+2026-10-24T18:51:36.661+08:00  WARN 66528 --- [job-service] [     job-warmup] c.s.job.cache.JobCacheService            : å†™ç¼“å­˜å¤±è´¥ï¼ˆä¸å½±å“æœ¬æ¬¡ç»“æœï¼‰ï¼škey=job:filter-options, Unable to connect to Redis
+2026-10-24T18:51:36.661+08:00  INFO 66528 --- [job-service] [     job-warmup] c.s.job.task.JobWarmupListener           : JOB-WARMUP done (credibility-stats + filter-options cached)
+2026-10-24T18:51:51.952+08:00  INFO 66528 --- [job-service] [.1-18083-exec-2] o.a.c.c.C.[Tomcat].[localhost].[/]       : Initializing Spring DispatcherServlet 'dispatcherServlet'
+2026-10-24T18:51:51.952+08:00  INFO 66528 --- [job-service] [.1-18083-exec-2] o.s.web.servlet.DispatcherServlet        : Initializing Servlet 'dispatcherServlet'
+2026-10-24T18:51:51.953+08:00  INFO 66528 --- [job-service] [.1-18083-exec-2] o.s.web.servlet.DispatcherServlet        : Completed initialization in 1 ms
+2026-10-24T18:51:52.122+08:00  INFO 66528 --- [job-service] [.1-18083-exec-2] c.s.job.controller.JobController         : æ”¶åˆ°é‡‡é›†è¯·æ±‚: query=Javaå¼€å‘å·¥ç¨‹å¸ˆ, city=å¹¿å·, pages=1, count=1
+2026-10-24T18:51:52.143+08:00  INFO 66528 --- [job-service] [.1-18083-exec-2] c.smartrecruit.job.client.BossApiClient  : è°ƒç”¨é‡‡é›†ç«¯: http://127.0.0.1:8001/api/jobs/search?query=Java%E5%BC%80%E5%8F%91%E5%B7%A5%E7%A8%8B%E5%B8%88&pages=1&count=1&platform=boss&city=%E5%B9%BF%E5%B7%9E&delay_min=1.0&delay_max=1.0&with_detail=true
+2026-10-24T18:51:52.195+08:00  INFO 66528 --- [job-service] [.1-18083-exec-2] c.s.j.service.impl.JobIngestServiceImpl  : é‡‡é›†ç«¯è¿”å› 1 æ¡ï¼Œå¼€å§‹å…¥åº“
+Creating a new SqlSession
+Registering transaction synchronization for SqlSession [org.apache.ibatis.session.defaults.DefaultSqlSession@4f9d7c07]
+JDBC Connection [HikariProxyConnection@1463435164 wrapping com.mysql.cj.jdbc.ConnectionImpl@60573b4a] will be managed by Spring
+==>  Preparing: SELECT COUNT(1) FROM spider_log WHERE url_hash = ?
+==> Parameters: bc71c9ce8cb6d6ea9be307985bc5b868(String)
+<==    Columns: COUNT(1)
+<==        Row: 1
+<==      Total: 1
+Releasing transactional SqlSession [org.apache.ibatis.session.defaults.DefaultSqlSession@4f9d7c07]
+Fetched SqlSession [org.apache.ibatis.session.defaults.DefaultSqlSession@4f9d7c07] from current transaction
+==>  Preparing: UPDATE job SET jd_text = ?, jd_source = ?, last_seen_at = ? WHERE source_url = ? AND (jd_text IS NULL OR CHAR_LENGTH(jd_text) < ?)
+==> Parameters: ¸ÚÎ»Ö°Ôğ£º
+1¡¢¸ºÔğ¹«Ë¾ºËĞÄÒµÎñÏµÍ³µÄºó¶ËÉè¼ÆÓë¿ª·¢£¬²ÎÓëĞèÇóÆÀÉóÓë¼¼Êõ·½°¸Êä³ö£»
+2¡¢¸ºÔğ½Ó¿ÚĞÔÄÜÓÅ»¯ÓëÏßÉÏÎÊÌâÅÅ²é£¬±£ÕÏ·şÎñÎÈ¶¨ĞÔ£»
+3¡¢²ÎÓëÊı¾İ²É¼¯Á´Â·µÄÇåÏ´¹æÔòÓëÈë¿âÁ÷³Ì½¨Éè£»
+4¡¢ÓëÇ°¶Ë¡¢²âÊÔĞ­×÷Íê³É°æ±¾µü´ú¡£
+ÈÎÖ°ÒªÇó£º
+1¡¢ÊìÏ¤ Java »ù´¡Óë Spring Boot / Spring Cloud ÌåÏµ£¬Àí½â JVM ÄÚ´æÄ£ĞÍ£»
+2¡¢ÊìÏ¤ MySQL Ë÷ÒıÓë SQL µ÷ÓÅ£¬ÁË½â Redis ³£¼ûÊ¹ÓÃ³¡¾°£»
+3¡¢ÓĞÎ¢·şÎñ¡¢ÏûÏ¢¶ÓÁĞÊµ¼ù¾­ÑéÕßÓÅÏÈ£»
+4¡¢¾ß±¸Á¼ºÃµÄ¹µÍ¨ÄÜÁ¦ÓëÔğÈÎĞÄ¡£(String), detail(String), 2026-10-24T18:51:52.195701300(LocalDateTime), https://www.zhipin.com/job_detail/89e17adbf5f5281d0nF82tm_ElFS.html(String), 80(Integer)
+<==    Updates: 1
+Releasing transactional SqlSession [org.apache.ibatis.session.defaults.DefaultSqlSession@4f9d7c07]
+2026-10-24T18:51:52.216+08:00  INFO 66528 --- [job-service] [.1-18083-exec-2] c.s.j.service.impl.JobIngestServiceImpl  : [T112/A] è€å²—ä½è¡¥ JDï¼šJavaå¼€å‘å·¥ç¨‹å¸ˆï¼ˆ249 å­—ç¬¦ï¼Œæ¥æº detailï¼Œå½±å“ 1 è¡Œï¼‰
+Fetched SqlSession [org.apache.ibatis.session.defaults.DefaultSqlSession@4f9d7c07] from current transaction
+==>  Preparing: UPDATE job SET last_seen_at = ?, miss_count = 0 WHERE status = 1 AND source_url IN ( ? )
+==> Parameters: 2026-10-24T18:51:52.217439200(LocalDateTime), https://www.zhipin.com/job_detail/89e17adbf5f5281d0nF82tm_ElFS.html(String)
+<==    Updates: 1
+Releasing transactional SqlSession [org.apache.ibatis.session.defaults.DefaultSqlSession@4f9d7c07]
+2026-10-24T18:51:52.222+08:00  INFO 66528 --- [job-service] [.1-18083-exec-2] c.s.j.service.impl.JobIngestServiceImpl  : åˆ·æ–° last_seen_atï¼šæœ¬æ‰¹å‡ºç° 1 æ¡ï¼Œå‘½ä¸­å·²æœ‰åœ¨æ‹›å²—ä½ 1 æ¡
+2026-10-24T18:51:52.222+08:00  INFO 66528 --- [job-service] [.1-18083-exec-2] c.s.j.service.impl.JobIngestServiceImpl  : å…¥åº“å®Œæˆï¼šæ‹‰å– 1 æ¡ï¼Œæ–°å¢ 0 æ¡ï¼Œé‡å¤ 0 æ¡ï¼Œå¤±è´¥ 0 æ¡ï¼ˆå…¶ä¸­æ–°å¢å¸¦ JD 0 æ¡ï¼Œè€å²—ä½è¡¥ JD 1 æ¡ï¼‰
+Transaction synchronization committing SqlSession [org.apache.ibatis.session.defaults.DefaultSqlSession@4f9d7c07]
+Transaction synchronization deregistering SqlSession [org.apache.ibatis.session.defaults.DefaultSqlSession@4f9d7c07]
+Transaction synchronization closing SqlSession [org.apache.ibatis.session.defaults.DefaultSqlSession@4f9d7c07]
+Creating a new SqlSession
+SqlSession [org.apache.ibatis.session.defaults.DefaultSqlSession@22844700] was not registered for synchronization because synchronization is not active
+JDBC Connection [HikariProxyConnection@1736891700 wrapping com.mysql.cj.jdbc.ConnectionImpl@60573b4a] will not be managed by Spring
+==>  Preparing: SELECT id, source, title, city, company_name AS companyName, source_url AS sourceUrl, CHAR_LENGTH(IFNULL(jd_text, '')) AS jdLen FROM job WHERE source = ? AND (jd_text IS NULL OR CHAR_LENGTH(jd_text) < ?) ORDER BY id LIMIT ?
+==> Parameters: boss(String), 80(Integer), 10(Integer)
+<==    Columns: id, source, title, city, companyName, sourceUrl, jdLen
+<==        Row: 30, boss, Java/C/C++/Python/Ç°¶Ë/²âÊÔ£¨0¾­Ñé¿ÉÍ¶£©, ³¤É³¿ª¸£Çø, ÍâÆóµÂ¿ÆÊı×Ö, https://www.zhipin.com/job_detail/00514afaee09b5fc0nJ93dq_EFVZ.html, 0
+<==        Row: 31, boss, java¿ª·¢¹¤³ÌÊ¦, ³¤É³ÔÀÂ´Çø, ³¤É³ÆæÑÇ×Ñ¿Æ¼¼, https://www.zhipin.com/job_detail/3dc16accf051334203N_39-5FVtW.html, 0
+<==        Row: 32, boss, ºó¶ËJava¹ËÎÊ, ³¤É³ÏØ, ÉîÛÚÊĞ½õÓîÍ¨¿Æ¼¼, https://www.zhipin.com/job_detail/b15718a4a2531a4f0nJ_3tS6FFtQ.html, 0
+<==        Row: 33, boss, Java¿ª·¢£¨¹«»ı½ğÈ«¶î/ÖÜÄ©Ë«Ğİ£©, ³¤É³ÔÀÂ´Çø, ²©Ñå¿Æ¼¼, https://www.zhipin.com/job_detail/33357c76dabba1da0nVz2tm-E1NS.html, 0
+<==        Row: 34, boss, Java /Python¿ª·¢¹¤³ÌÊ¦  ÒµÎñÎÈ¶¨, ³¤É³¿ª¸£Çø, »ªÎª, https://www.zhipin.com/job_detail/0ae759ed373e650c0nB82N2-EFpR.html, 0
+<==        Row: 35, boss, Java³õÖĞ¼¶È«Õ»java¿ª·¢, ³¤É³ÔÀÂ´Çø, ´Ïºè, https://www.zhipin.com/job_detail/584284f8248b63670nN53Ny9GFRQ.html, 0
+<==        Row: 36, boss, Java, ³¤É³Óê»¨Çø, ÈğÁú¹«Ë¾, https://www.zhipin.com/job_detail/49d94c6f6e951c210nN53d--FFtX.html, 0
+<==        Row: 37, boss, £¨ÊµÏ°£©JavaÈí¼ş¿ª·¢¹¤³ÌÊ¦, ³¤É³Óê»¨Çø, ³¤É³ÌíÒÚĞÂÄÜÔ´¿ª·¢, https://www.zhipin.com/job_detail/5dfdb6bd5983172c03x82d-0GVVU.html, 0
+<==        Row: 38, boss, javaºó¶Ë¹¤³ÌÊ¦, ³¤É³ÏØ, Ò×½³Í¨¿Æ¼¼, https://www.zhipin.com/job_detail/ac730e4c79fc2c670nN439q8F1pZ.html, 0
+<==        Row: 39, boss, java, ³¤É³Óê»¨Çø, ÄûÃÊÔÆ²ÆË°, https://www.zhipin.com/job_detail/590ccd8dd8adfc290nN52dm7E1JY.html, 0
+<==      Total: 10
+Closing non transactional SqlSession [org.apache.ibatis.session.defaults.DefaultSqlSession@22844700]
+2026-10-24T18:51:57.631+08:00  INFO 66528 --- [job-service] [.1-18083-exec-3] c.smartrecruit.job.client.BossApiClient  : è°ƒç”¨é‡‡é›†ç«¯: http://127.0.0.1:8001/api/jobs/search?query=Java/C/C++/Python/%E5%89%8D%E7%AB%AF/%E6%B5%8B%E8%AF%95%EF%BC%880%E7%BB%8F%E9%AA%8C%E5%8F%AF%E6%8A%95%EF%BC%89&pages=1&count=15&platform=boss&city=%E9%95%BF%E6%B2%99&delay_min=3.0&delay_max=5.0
+2026-10-24T18:51:57.637+08:00  INFO 66528 --- [job-service] [.1-18083-exec-3] c.s.j.service.impl.JobIngestServiceImpl  : [T112/B] æœç´¢ query=Java/C/C++/Python/å‰ç«¯/æµ‹è¯•ï¼ˆ0ç»éªŒå¯æŠ•ï¼‰ city=é•¿æ²™ count=15 withDetail=false platform=boss -> 12 æ¡ï¼Œè€—æ—¶ 6ms
+2026-10-24T18:51:57.638+08:00  INFO 66528 --- [job-service] [.1-18083-exec-3] c.smartrecruit.job.client.BossApiClient  : è°ƒç”¨é‡‡é›†ç«¯: http://127.0.0.1:8001/api/jobs/search?query=Java/C/C++/Python/%E5%89%8D%E7%AB%AF/%E6%B5%8B%E8%AF%95%EF%BC%880%E7%BB%8F%E9%AA%8C%E5%8F%AF%E6%8A%95%EF%BC%89&pages=1&count=2&platform=boss&city=%E9%95%BF%E6%B2%99&delay_min=3.0&delay_max=5.0&with_detail=true
+2026-10-24T18:51:57.641+08:00  INFO 66528 --- [job-service] [.1-18083-exec-3] c.s.j.service.impl.JobIngestServiceImpl  : [T112/B] æœç´¢ query=Java/C/C++/Python/å‰ç«¯/æµ‹è¯•ï¼ˆ0ç»éªŒå¯æŠ•ï¼‰ city=é•¿æ²™ count=2 withDetail=true platform=boss -> 2 æ¡ï¼Œè€—æ—¶ 4ms
+Creating a new SqlSession
+SqlSession [org.apache.ibatis.session.defaults.DefaultSqlSession@56172af0] was not registered for synchronization because synchronization is not active
+JDBC Connection [HikariProxyConnection@128524923 wrapping com.mysql.cj.jdbc.ConnectionImpl@60573b4a] will not be managed by Spring
+==>  Preparing: UPDATE job SET jd_text = ?, jd_source = ? WHERE id = ? AND (jd_text IS NULL OR CHAR_LENGTH(jd_text) < ?)
+==> Parameters: ¸ÚÎ»Ö°Ôğ£º
+1¡¢¸ºÔğ¹«Ë¾ºËĞÄÒµÎñÏµÍ³µÄºó¶ËÉè¼ÆÓë¿ª·¢£¬²ÎÓëĞèÇóÆÀÉóÓë¼¼Êõ·½°¸Êä³ö£»
+2¡¢¸ºÔğ½Ó¿ÚĞÔÄÜÓÅ»¯ÓëÏßÉÏÎÊÌâÅÅ²é£¬±£ÕÏ·şÎñÎÈ¶¨ĞÔ£»
+3¡¢²ÎÓëÊı¾İ²É¼¯Á´Â·µÄÇåÏ´¹æÔòÓëÈë¿âÁ÷³Ì½¨Éè£»
+4¡¢ÓëÇ°¶Ë¡¢²âÊÔĞ­×÷Íê³É°æ±¾µü´ú¡£
+ÈÎÖ°ÒªÇó£º
+1¡¢ÊìÏ¤ Java »ù´¡Óë Spring Boot / Spring Cloud ÌåÏµ£¬Àí½â JVM ÄÚ´æÄ£ĞÍ£»
+2¡¢ÊìÏ¤ MySQL Ë÷ÒıÓë SQL µ÷ÓÅ£¬ÁË½â Redis ³£¼ûÊ¹ÓÃ³¡¾°£»
+3¡¢ÓĞÎ¢·şÎñ¡¢ÏûÏ¢¶ÓÁĞÊµ¼ù¾­ÑéÕßÓÅÏÈ£»
+4¡¢¾ß±¸Á¼ºÃµÄ¹µÍ¨ÄÜÁ¦ÓëÔğÈÎĞÄ¡£(String), detail(String), 30(Long), 80(Integer)
+<==    Updates: 1
+Closing non transactional SqlSession [org.apache.ibatis.session.defaults.DefaultSqlSession@56172af0]
+2026-10-24T18:51:57.648+08:00  INFO 66528 --- [job-service] [.1-18083-exec-3] c.s.j.service.impl.JobIngestServiceImpl  : [T112/B] å²—ä½ 30 è¡¥ JD æˆåŠŸï¼š249 å­—ç¬¦ï¼Œæ¥æº detail
+2026-10-24T18:51:57.650+08:00  INFO 66528 --- [job-service] [.1-18083-exec-3] c.s.j.service.impl.JobIngestServiceImpl  : [T112/B] ä¸²è¡Œé™æµï¼šä¸‹ä¸€æ¡å‰ç­‰å¾… 15s
+2026-10-24T18:52:12.653+08:00  INFO 66528 --- [job-service] [.1-18083-exec-3] c.smartrecruit.job.client.BossApiClient  : è°ƒç”¨é‡‡é›†ç«¯: http://127.0.0.1:8001/api/jobs/search?query=java%E5%BC%80%E5%8F%91%E5%B7%A5%E7%A8%8B%E5%B8%88&pages=1&count=15&platform=boss&city=%E9%95%BF%E6%B2%99&delay_min=3.0&delay_max=5.0
+2026-10-24T18:52:12.659+08:00  INFO 66528 --- [job-service] [.1-18083-exec-3] c.s.j.service.impl.JobIngestServiceImpl  : [T112/B] æœç´¢ query=javaå¼€å‘å·¥ç¨‹å¸ˆ city=é•¿æ²™ count=15 withDetail=false platform=boss -> 12 æ¡ï¼Œè€—æ—¶ 6ms
+2026-10-24T18:52:12.659+08:00  INFO 66528 --- [job-service] [.1-18083-exec-3] c.smartrecruit.job.client.BossApiClient  : è°ƒç”¨é‡‡é›†ç«¯: http://127.0.0.1:8001/api/jobs/search?query=java%E5%BC%80%E5%8F%91%E5%B7%A5%E7%A8%8B%E5%B8%88&pages=1&count=3&platform=boss&city=%E9%95%BF%E6%B2%99&delay_min=3.0&delay_max=5.0&with_detail=true
+2026-10-24T18:52:12.664+08:00  INFO 66528 --- [job-service] [.1-18083-exec-3] c.s.j.service.impl.JobIngestServiceImpl  : [T112/B] æœç´¢ query=javaå¼€å‘å·¥ç¨‹å¸ˆ city=é•¿æ²™ count=3 withDetail=true platform=boss -> 3 æ¡ï¼Œè€—æ—¶ 5ms
+Creating a new SqlSession
+SqlSession [org.apache.ibatis.session.defaults.DefaultSqlSession@20ebd15f] was not registered for synchronization because synchronization is not active
+JDBC Connection [HikariProxyConnection@20052828 wrapping com.mysql.cj.jdbc.ConnectionImpl@60573b4a] will not be managed by Spring
+==>  Preparing: UPDATE job SET jd_text = ?, jd_source = ? WHERE id = ? AND (jd_text IS NULL OR CHAR_LENGTH(jd_text) < ?)
+==> Parameters: ¸ÚÎ»Ö°Ôğ£º
+1¡¢¸ºÔğ¹«Ë¾ºËĞÄÒµÎñÏµÍ³µÄºó¶ËÉè¼ÆÓë¿ª·¢£¬²ÎÓëĞèÇóÆÀÉóÓë¼¼Êõ·½°¸Êä³ö£»
+2¡¢¸ºÔğ½Ó¿ÚĞÔÄÜÓÅ»¯ÓëÏßÉÏÎÊÌâÅÅ²é£¬±£ÕÏ·şÎñÎÈ¶¨ĞÔ£»
+3¡¢²ÎÓëÊı¾İ²É¼¯Á´Â·µÄÇåÏ´¹æÔòÓëÈë¿âÁ÷³Ì½¨Éè£»
+4¡¢ÓëÇ°¶Ë¡¢²âÊÔĞ­×÷Íê³É°æ±¾µü´ú¡£
+ÈÎÖ°ÒªÇó£º
+1¡¢ÊìÏ¤ Java »ù´¡Óë Spring Boot / Spring Cloud ÌåÏµ£¬Àí½â JVM ÄÚ´æÄ£ĞÍ£»
+2¡¢ÊìÏ¤ MySQL Ë÷ÒıÓë SQL µ÷ÓÅ£¬ÁË½â Redis ³£¼ûÊ¹ÓÃ³¡¾°£»
+3¡¢ÓĞÎ¢·şÎñ¡¢ÏûÏ¢¶ÓÁĞÊµ¼ù¾­ÑéÕßÓÅÏÈ£»
+4¡¢¾ß±¸Á¼ºÃµÄ¹µÍ¨ÄÜÁ¦ÓëÔğÈÎĞÄ¡£(String), detail(String), 31(Long), 80(Integer)
+<==    Updates: 1
+Closing non transactional SqlSession [org.apache.ibatis.session.defaults.DefaultSqlSession@20ebd15f]
+2026-10-24T18:52:12.677+08:00  INFO 66528 --- [job-service] [.1-18083-exec-3] c.s.j.service.impl.JobIngestServiceImpl  : [T112/B] å²—ä½ 31 è¡¥ JD æˆåŠŸï¼š249 å­—ç¬¦ï¼Œæ¥æº detail
+2026-10-24T18:52:12.677+08:00  INFO 66528 --- [job-service] [.1-18083-exec-3] c.s.j.service.impl.JobIngestServiceImpl  : [T112/B] ä¸²è¡Œé™æµï¼šä¸‹ä¸€æ¡å‰ç­‰å¾… 24s
+2026-10-24T18:52:36.685+08:00  INFO 66528 --- [job-service] [.1-18083-exec-3] c.smartrecruit.job.client.BossApiClient  : è°ƒç”¨é‡‡é›†ç«¯: http://127.0.0.1:8001/api/jobs/search?query=%E5%90%8E%E7%AB%AFJava%E9%A1%BE%E9%97%AE&pages=1&count=15&platform=boss&city=%E9%95%BF%E6%B2%99&delay_min=3.0&delay_max=5.0
+2026-10-24T18:52:36.691+08:00  INFO 66528 --- [job-service] [.1-18083-exec-3] c.s.j.service.impl.JobIngestServiceImpl  : [T112/B] æœç´¢ query=åç«¯Javaé¡¾é—® city=é•¿æ²™ count=15 withDetail=false platform=boss -> 12 æ¡ï¼Œè€—æ—¶ 6ms
+2026-10-24T18:52:36.692+08:00  INFO 66528 --- [job-service] [.1-18083-exec-3] c.smartrecruit.job.client.BossApiClient  : è°ƒç”¨é‡‡é›†ç«¯: http://127.0.0.1:8001/api/jobs/search?query=%E5%90%8E%E7%AB%AFJava%E9%A1%BE%E9%97%AE&pages=1&count=4&platform=boss&city=%E9%95%BF%E6%B2%99&delay_min=3.0&delay_max=5.0&with_detail=true
+2026-10-24T18:52:36.695+08:00  INFO 66528 --- [job-service] [.1-18083-exec-3] c.s.j.service.impl.JobIngestServiceImpl  : [T112/B] æœç´¢ query=åç«¯Javaé¡¾é—® city=é•¿æ²™ count=4 withDetail=true platform=boss -> 4 æ¡ï¼Œè€—æ—¶ 4ms
+Creating a new SqlSession
+SqlSession [org.apache.ibatis.session.defaults.DefaultSqlSession@4327a456] was not registered for synchronization because synchronization is not active
+JDBC Connection [HikariProxyConnection@1035527236 wrapping com.mysql.cj.jdbc.ConnectionImpl@60573b4a] will not be managed by Spring
+==>  Preparing: UPDATE job SET jd_text = ?, jd_source = ? WHERE id = ? AND (jd_text IS NULL OR CHAR_LENGTH(jd_text) < ?)
+==> Parameters: ¸ÚÎ»Ö°Ôğ£º
+1¡¢¸ºÔğ¹«Ë¾ºËĞÄÒµÎñÏµÍ³µÄºó¶ËÉè¼ÆÓë¿ª·¢£¬²ÎÓëĞèÇóÆÀÉóÓë¼¼Êõ·½°¸Êä³ö£»
+2¡¢¸ºÔğ½Ó¿ÚĞÔÄÜÓÅ»¯ÓëÏßÉÏÎÊÌâÅÅ²é£¬±£ÕÏ·şÎñÎÈ¶¨ĞÔ£»
+3¡¢²ÎÓëÊı¾İ²É¼¯Á´Â·µÄÇåÏ´¹æÔòÓëÈë¿âÁ÷³Ì½¨Éè£»
+4¡¢ÓëÇ°¶Ë¡¢²âÊÔĞ­×÷Íê³É°æ±¾µü´ú¡£
+ÈÎÖ°ÒªÇó£º
+1¡¢ÊìÏ¤ Java »ù´¡Óë Spring Boot / Spring Cloud ÌåÏµ£¬Àí½â JVM ÄÚ´æÄ£ĞÍ£»
+2¡¢ÊìÏ¤ MySQL Ë÷ÒıÓë SQL µ÷ÓÅ£¬ÁË½â Redis ³£¼ûÊ¹ÓÃ³¡¾°£»
+3¡¢ÓĞÎ¢·şÎñ¡¢ÏûÏ¢¶ÓÁĞÊµ¼ù¾­ÑéÕßÓÅÏÈ£»
+4¡¢¾ß±¸Á¼ºÃµÄ¹µÍ¨ÄÜÁ¦ÓëÔğÈÎĞÄ¡£(String), detail(String), 32(Long), 80(Integer)
+<==    Updates: 1
+Closing non transactional SqlSession [org.apache.ibatis.session.defaults.DefaultSqlSession@4327a456]
+2026-10-24T18:52:36.709+08:00  INFO 66528 --- [job-service] [.1-18083-exec-3] c.s.j.service.impl.JobIngestServiceImpl  : [T112/B] å²—ä½ 32 è¡¥ JD æˆåŠŸï¼š249 å­—ç¬¦ï¼Œæ¥æº detail
+2026-10-24T18:52:36.709+08:00  INFO 66528 --- [job-service] [.1-18083-exec-3] c.s.j.service.impl.JobIngestServiceImpl  : [T112/B] ä¸²è¡Œé™æµï¼šä¸‹ä¸€æ¡å‰ç­‰å¾… 21s
+2026-10-24T18:52:57.721+08:00  INFO 66528 --- [job-service] [.1-18083-exec-3] c.smartrecruit.job.client.BossApiClient  : è°ƒç”¨é‡‡é›†ç«¯: http://127.0.0.1:8001/api/jobs/search?query=Java%E5%BC%80%E5%8F%91%EF%BC%88%E5%85%AC%E7%A7%AF%E9%87%91%E5%85%A8%E9%A2%9D/%E5%91%A8%E6%9C%AB%E5%8F%8C%E4%BC%91%EF%BC%89&pages=1&count=15&platform=boss&city=%E9%95%BF%E6%B2%99&delay_min=3.0&delay_max=5.0
+2026-10-24T18:52:57.727+08:00  INFO 66528 --- [job-service] [.1-18083-exec-3] c.s.j.service.impl.JobIngestServiceImpl  : [T112/B] æœç´¢ query=Javaå¼€å‘ï¼ˆå…¬ç§¯é‡‘å…¨é¢/å‘¨æœ«åŒä¼‘ï¼‰ city=é•¿æ²™ count=15 withDetail=false platform=boss -> 12 æ¡ï¼Œè€—æ—¶ 6ms
+2026-10-24T18:52:57.728+08:00  INFO 66528 --- [job-service] [.1-18083-exec-3] c.smartrecruit.job.client.BossApiClient  : è°ƒç”¨é‡‡é›†ç«¯: http://127.0.0.1:8001/api/jobs/search?query=Java%E5%BC%80%E5%8F%91%EF%BC%88%E5%85%AC%E7%A7%AF%E9%87%91%E5%85%A8%E9%A2%9D/%E5%91%A8%E6%9C%AB%E5%8F%8C%E4%BC%91%EF%BC%89&pages=1&count=5&platform=boss&city=%E9%95%BF%E6%B2%99&delay_min=3.0&delay_max=5.0&with_detail=true
+2026-10-24T18:52:57.731+08:00  INFO 66528 --- [job-service] [.1-18083-exec-3] c.s.j.service.impl.JobIngestServiceImpl  : [T112/B] æœç´¢ query=Javaå¼€å‘ï¼ˆå…¬ç§¯é‡‘å…¨é¢/å‘¨æœ«åŒä¼‘ï¼‰ city=é•¿æ²™ count=5 withDetail=true platform=boss -> 5 æ¡ï¼Œè€—æ—¶ 3ms
+Creating a new SqlSession
+SqlSession [org.apache.ibatis.session.defaults.DefaultSqlSession@54d85b10] was not registered for synchronization because synchronization is not active
+JDBC Connection [HikariProxyConnection@715342025 wrapping com.mysql.cj.jdbc.ConnectionImpl@60573b4a] will not be managed by Spring
+==>  Preparing: UPDATE job SET jd_text = ?, jd_source = ? WHERE id = ? AND (jd_text IS NULL OR CHAR_LENGTH(jd_text) < ?)
+==> Parameters: ¸ÚÎ»Ö°Ôğ£º
+1¡¢¸ºÔğ¹«Ë¾ºËĞÄÒµÎñÏµÍ³µÄºó¶ËÉè¼ÆÓë¿ª·¢£¬²ÎÓëĞèÇóÆÀÉóÓë¼¼Êõ·½°¸Êä³ö£»
+2¡¢¸ºÔğ½Ó¿ÚĞÔÄÜÓÅ»¯ÓëÏßÉÏÎÊÌâÅÅ²é£¬±£ÕÏ·şÎñÎÈ¶¨ĞÔ£»
+3¡¢²ÎÓëÊı¾İ²É¼¯Á´Â·µÄÇåÏ´¹æÔòÓëÈë¿âÁ÷³Ì½¨Éè£»
+4¡¢ÓëÇ°¶Ë¡¢²âÊÔĞ­×÷Íê³É°æ±¾µü´ú¡£
+ÈÎÖ°ÒªÇó£º
+1¡¢ÊìÏ¤ Java »ù´¡Óë Spring Boot / Spring Cloud ÌåÏµ£¬Àí½â JVM ÄÚ´æÄ£ĞÍ£»
+2¡¢ÊìÏ¤ MySQL Ë÷ÒıÓë SQL µ÷ÓÅ£¬ÁË½â Redis ³£¼ûÊ¹ÓÃ³¡¾°£»
+3¡¢ÓĞÎ¢·şÎñ¡¢ÏûÏ¢¶ÓÁĞÊµ¼ù¾­ÑéÕßÓÅÏÈ£»
+4¡¢¾ß±¸Á¼ºÃµÄ¹µÍ¨ÄÜÁ¦ÓëÔğÈÎĞÄ¡£(String), detail(String), 33(Long), 80(Integer)
+<==    Updates: 1
+Closing non transactional SqlSession [org.apache.ibatis.session.defaults.DefaultSqlSession@54d85b10]
+2026-10-24T18:52:57.737+08:00  INFO 66528 --- [job-service] [.1-18083-exec-3] c.s.j.service.impl.JobIngestServiceImpl  : [T112/B] å²—ä½ 33 è¡¥ JD æˆåŠŸï¼š249 å­—ç¬¦ï¼Œæ¥æº detail
+2026-10-24T18:52:57.737+08:00  INFO 66528 --- [job-service] [.1-18083-exec-3] c.s.j.service.impl.JobIngestServiceImpl  : [T112/B] ä¸²è¡Œé™æµï¼šä¸‹ä¸€æ¡å‰ç­‰å¾… 20s
+2026-10-24T18:53:17.742+08:00  INFO 66528 --- [job-service] [.1-18083-exec-3] c.smartrecruit.job.client.BossApiClient  : è°ƒç”¨é‡‡é›†ç«¯: http://127.0.0.1:8001/api/jobs/search?query=Java%20/Python%E5%BC%80%E5%8F%91%E5%B7%A5%E7%A8%8B%E5%B8%88%20%20%E4%B8%9A%E5%8A%A1%E7%A8%B3%E5%AE%9A&pages=1&count=15&platform=boss&city=%E9%95%BF%E6%B2%99&delay_min=3.0&delay_max=5.0
+2026-10-24T18:53:17.748+08:00  INFO 66528 --- [job-service] [.1-18083-exec-3] c.s.j.service.impl.JobIngestServiceImpl  : [T112/B] æœç´¢ query=Java /Pythonå¼€å‘å·¥ç¨‹å¸ˆ  ä¸šåŠ¡ç¨³å®š city=é•¿æ²™ count=15 withDetail=false platform=boss -> 12 æ¡ï¼Œè€—æ—¶ 6ms
+2026-10-24T18:53:17.748+08:00  INFO 66528 --- [job-service] [.1-18083-exec-3] c.smartrecruit.job.client.BossApiClient  : è°ƒç”¨é‡‡é›†ç«¯: http://127.0.0.1:8001/api/jobs/search?query=Java%20/Python%E5%BC%80%E5%8F%91%E5%B7%A5%E7%A8%8B%E5%B8%88%20%20%E4%B8%9A%E5%8A%A1%E7%A8%B3%E5%AE%9A&pages=1&count=6&platform=boss&city=%E9%95%BF%E6%B2%99&delay_min=3.0&delay_max=5.0&with_detail=true
+2026-10-24T18:53:17.751+08:00  INFO 66528 --- [job-service] [.1-18083-exec-3] c.s.j.service.impl.JobIngestServiceImpl  : [T112/B] æœç´¢ query=Java /Pythonå¼€å‘å·¥ç¨‹å¸ˆ  ä¸šåŠ¡ç¨³å®š city=é•¿æ²™ count=6 withDetail=true platform=boss -> 6 æ¡ï¼Œè€—æ—¶ 3ms
+Creating a new SqlSession
+SqlSession [org.apache.ibatis.session.defaults.DefaultSqlSession@b58f202] was not registered for synchronization because synchronization is not active
+JDBC Connection [HikariProxyConnection@500050082 wrapping com.mysql.cj.jdbc.ConnectionImpl@60573b4a] will not be managed by Spring
+==>  Preparing: UPDATE job SET jd_text = ?, jd_source = ? WHERE id = ? AND (jd_text IS NULL OR CHAR_LENGTH(jd_text) < ?)
+==> Parameters: ¸ÚÎ»Ö°Ôğ£º
+1¡¢¸ºÔğ¹«Ë¾ºËĞÄÒµÎñÏµÍ³µÄºó¶ËÉè¼ÆÓë¿ª·¢£¬²ÎÓëĞèÇóÆÀÉóÓë¼¼Êõ·½°¸Êä³ö£»
+2¡¢¸ºÔğ½Ó¿ÚĞÔÄÜÓÅ»¯ÓëÏßÉÏÎÊÌâÅÅ²é£¬±£ÕÏ·şÎñÎÈ¶¨ĞÔ£»
+3¡¢²ÎÓëÊı¾İ²É¼¯Á´Â·µÄÇåÏ´¹æÔòÓëÈë¿âÁ÷³Ì½¨Éè£»
+4¡¢ÓëÇ°¶Ë¡¢²âÊÔĞ­×÷Íê³É°æ±¾µü´ú¡£
+ÈÎÖ°ÒªÇó£º
+1¡¢ÊìÏ¤ Java »ù´¡Óë Spring Boot / Spring Cloud ÌåÏµ£¬Àí½â JVM ÄÚ´æÄ£ĞÍ£»
+2¡¢ÊìÏ¤ MySQL Ë÷ÒıÓë SQL µ÷ÓÅ£¬ÁË½â Redis ³£¼ûÊ¹ÓÃ³¡¾°£»
+3¡¢ÓĞÎ¢·şÎñ¡¢ÏûÏ¢¶ÓÁĞÊµ¼ù¾­ÑéÕßÓÅÏÈ£»
+4¡¢¾ß±¸Á¼ºÃµÄ¹µÍ¨ÄÜÁ¦ÓëÔğÈÎĞÄ¡£(String), detail(String), 34(Long), 80(Integer)
+<==    Updates: 1
+Closing non transactional SqlSession [org.apache.ibatis.session.defaults.DefaultSqlSession@b58f202]
+2026-10-24T18:53:17.764+08:00  INFO 66528 --- [job-service] [.1-18083-exec-3] c.s.j.service.impl.JobIngestServiceImpl  : [T112/B] å²—ä½ 34 è¡¥ JD æˆåŠŸï¼š249 å­—ç¬¦ï¼Œæ¥æº detail
+2026-10-24T18:53:17.764+08:00  INFO 66528 --- [job-service] [.1-18083-exec-3] c.s.j.service.impl.JobIngestServiceImpl  : [T112/B] ä¸²è¡Œé™æµï¼šä¸‹ä¸€æ¡å‰ç­‰å¾… 17s
+2026-10-24T18:53:34.774+08:00  INFO 66528 --- [job-service] [.1-18083-exec-3] c.smartrecruit.job.client.BossApiClient  : è°ƒç”¨é‡‡é›†ç«¯: http://127.0.0.1:8001/api/jobs/search?query=Java%E5%88%9D%E4%B8%AD%E7%BA%A7%E5%85%A8%E6%A0%88java%E5%BC%80%E5%8F%91&pages=1&count=15&platform=boss&city=%E9%95%BF%E6%B2%99&delay_min=3.0&delay_max=5.0
+2026-10-24T18:53:34.780+08:00  INFO 66528 --- [job-service] [.1-18083-exec-3] c.s.j.service.impl.JobIngestServiceImpl  : [T112/B] æœç´¢ query=Javaåˆä¸­çº§å…¨æ ˆjavaå¼€å‘ city=é•¿æ²™ count=15 withDetail=false platform=boss -> 12 æ¡ï¼Œè€—æ—¶ 6ms
+2026-10-24T18:53:34.780+08:00  INFO 66528 --- [job-service] [.1-18083-exec-3] c.smartrecruit.job.client.BossApiClient  : è°ƒç”¨é‡‡é›†ç«¯: http://127.0.0.1:8001/api/jobs/search?query=Java%E5%88%9D%E4%B8%AD%E7%BA%A7%E5%85%A8%E6%A0%88java%E5%BC%80%E5%8F%91&pages=1&count=7&platform=boss&city=%E9%95%BF%E6%B2%99&delay_min=3.0&delay_max=5.0&with_detail=true
+2026-10-24T18:53:34.785+08:00  INFO 66528 --- [job-service] [.1-18083-exec-3] c.s.j.service.impl.JobIngestServiceImpl  : [T112/B] æœç´¢ query=Javaåˆä¸­çº§å…¨æ ˆjavaå¼€å‘ city=é•¿æ²™ count=7 withDetail=true platform=boss -> 7 æ¡ï¼Œè€—æ—¶ 5ms
+Creating a new SqlSession
+SqlSession [org.apache.ibatis.session.defaults.DefaultSqlSession@6588eb9f] was not registered for synchronization because synchronization is not active
+JDBC Connection [HikariProxyConnection@697097678 wrapping com.mysql.cj.jdbc.ConnectionImpl@60573b4a] will not be managed by Spring
+==>  Preparing: UPDATE job SET jd_text = ?, jd_source = ? WHERE id = ? AND (jd_text IS NULL OR CHAR_LENGTH(jd_text) < ?)
+==> Parameters: ¸ÚÎ»Ö°Ôğ£º
+1¡¢¸ºÔğ¹«Ë¾ºËĞÄÒµÎñÏµÍ³µÄºó¶ËÉè¼ÆÓë¿ª·¢£¬²ÎÓëĞèÇóÆÀÉóÓë¼¼Êõ·½°¸Êä³ö£»
+2¡¢¸ºÔğ½Ó¿ÚĞÔÄÜÓÅ»¯ÓëÏßÉÏÎÊÌâÅÅ²é£¬±£ÕÏ·şÎñÎÈ¶¨ĞÔ£»
+3¡¢²ÎÓëÊı¾İ²É¼¯Á´Â·µÄÇåÏ´¹æÔòÓëÈë¿âÁ÷³Ì½¨Éè£»
+4¡¢ÓëÇ°¶Ë¡¢²âÊÔĞ­×÷Íê³É°æ±¾µü´ú¡£
+ÈÎÖ°ÒªÇó£º
+1¡¢ÊìÏ¤ Java »ù´¡Óë Spring Boot / Spring Cloud ÌåÏµ£¬Àí½â JVM ÄÚ´æÄ£ĞÍ£»
+2¡¢ÊìÏ¤ MySQL Ë÷ÒıÓë SQL µ÷ÓÅ£¬ÁË½â Redis ³£¼ûÊ¹ÓÃ³¡¾°£»
+3¡¢ÓĞÎ¢·şÎñ¡¢ÏûÏ¢¶ÓÁĞÊµ¼ù¾­ÑéÕßÓÅÏÈ£»
+4¡¢¾ß±¸Á¼ºÃµÄ¹µÍ¨ÄÜÁ¦ÓëÔğÈÎĞÄ¡£(String), detail(String), 35(Long), 80(Integer)
+<==    Updates: 1
+Closing non transactional SqlSession [org.apache.ibatis.session.defaults.DefaultSqlSession@6588eb9f]
+2026-10-24T18:53:34.789+08:00  INFO 66528 --- [job-service] [.1-18083-exec-3] c.s.j.service.impl.JobIngestServiceImpl  : [T112/B] å²—ä½ 35 è¡¥ JD æˆåŠŸï¼š249 å­—ç¬¦ï¼Œæ¥æº detail
+2026-10-24T18:53:34.790+08:00  INFO 66528 --- [job-service] [.1-18083-exec-3] c.s.j.service.impl.JobIngestServiceImpl  : [T112/B] ä¸²è¡Œé™æµï¼šä¸‹ä¸€æ¡å‰ç­‰å¾… 15s
+2026-10-24T18:53:49.801+08:00  INFO 66528 --- [job-service] [.1-18083-exec-3] c.smartrecruit.job.client.BossApiClient  : è°ƒç”¨é‡‡é›†ç«¯: http://127.0.0.1:8001/api/jobs/search?query=Java&pages=1&count=15&platform=boss&city=%E9%95%BF%E6%B2%99&delay_min=3.0&delay_max=5.0
+2026-10-24T18:53:49.808+08:00  INFO 66528 --- [job-service] [.1-18083-exec-3] c.s.j.service.impl.JobIngestServiceImpl  : [T112/B] æœç´¢ query=Java city=é•¿æ²™ count=15 withDetail=false platform=boss -> 12 æ¡ï¼Œè€—æ—¶ 7ms
+2026-10-24T18:53:49.808+08:00  INFO 66528 --- [job-service] [.1-18083-exec-3] c.smartrecruit.job.client.BossApiClient  : è°ƒç”¨é‡‡é›†ç«¯: http://127.0.0.1:8001/api/jobs/search?query=Java&pages=1&count=8&platform=boss&city=%E9%95%BF%E6%B2%99&delay_min=3.0&delay_max=5.0&with_detail=true
+2026-10-24T18:53:49.812+08:00  INFO 66528 --- [job-service] [.1-18083-exec-3] c.s.j.service.impl.JobIngestServiceImpl  : [T112/B] æœç´¢ query=Java city=é•¿æ²™ count=8 withDetail=true platform=boss -> 8 æ¡ï¼Œè€—æ—¶ 4ms
+Creating a new SqlSession
+SqlSession [org.apache.ibatis.session.defaults.DefaultSqlSession@3477d844] was not registered for synchronization because synchronization is not active
+JDBC Connection [HikariProxyConnection@369166662 wrapping com.mysql.cj.jdbc.ConnectionImpl@60573b4a] will not be managed by Spring
+==>  Preparing: UPDATE job SET jd_text = ?, jd_source = ? WHERE id = ? AND (jd_text IS NULL OR CHAR_LENGTH(jd_text) < ?)
+==> Parameters: ¸ÚÎ»Ö°Ôğ£º
+1¡¢¸ºÔğ¹«Ë¾ºËĞÄÒµÎñÏµÍ³µÄºó¶ËÉè¼ÆÓë¿ª·¢£¬²ÎÓëĞèÇóÆÀÉóÓë¼¼Êõ·½°¸Êä³ö£»
+2¡¢¸ºÔğ½Ó¿ÚĞÔÄÜÓÅ»¯ÓëÏßÉÏÎÊÌâÅÅ²é£¬±£ÕÏ·şÎñÎÈ¶¨ĞÔ£»
+3¡¢²ÎÓëÊı¾İ²É¼¯Á´Â·µÄÇåÏ´¹æÔòÓëÈë¿âÁ÷³Ì½¨Éè£»
+4¡¢ÓëÇ°¶Ë¡¢²âÊÔĞ­×÷Íê³É°æ±¾µü´ú¡£
+ÈÎÖ°ÒªÇó£º
+1¡¢ÊìÏ¤ Java »ù´¡Óë Spring Boot / Spring Cloud ÌåÏµ£¬Àí½â JVM ÄÚ´æÄ£ĞÍ£»
+2¡¢ÊìÏ¤ MySQL Ë÷ÒıÓë SQL µ÷ÓÅ£¬ÁË½â Redis ³£¼ûÊ¹ÓÃ³¡¾°£»
+3¡¢ÓĞÎ¢·şÎñ¡¢ÏûÏ¢¶ÓÁĞÊµ¼ù¾­ÑéÕßÓÅÏÈ£»
+4¡¢¾ß±¸Á¼ºÃµÄ¹µÍ¨ÄÜÁ¦ÓëÔğÈÎĞÄ¡£(String), detail(String), 36(Long), 80(Integer)
+<==    Updates: 1
+Closing non transactional SqlSession [org.apache.ibatis.session.defaults.DefaultSqlSession@3477d844]
+2026-10-24T18:53:49.825+08:00  INFO 66528 --- [job-service] [.1-18083-exec-3] c.s.j.service.impl.JobIngestServiceImpl  : [T112/B] å²—ä½ 36 è¡¥ JD æˆåŠŸï¼š249 å­—ç¬¦ï¼Œæ¥æº detail
+2026-10-24T18:53:49.825+08:00  INFO 66528 --- [job-service] [.1-18083-exec-3] c.s.j.service.impl.JobIngestServiceImpl  : [T112/B] ä¸²è¡Œé™æµï¼šä¸‹ä¸€æ¡å‰ç­‰å¾… 16s
+2026-10-24T18:54:05.839+08:00  INFO 66528 --- [job-service] [.1-18083-exec-3] c.smartrecruit.job.client.BossApiClient  : è°ƒç”¨é‡‡é›†ç«¯: http://127.0.0.1:8001/api/jobs/search?query=%EF%BC%88%E5%AE%9E%E4%B9%A0%EF%BC%89Java%E8%BD%AF%E4%BB%B6%E5%BC%80%E5%8F%91%E5%B7%A5%E7%A8%8B%E5%B8%88&pages=1&count=15&platform=boss&city=%E9%95%BF%E6%B2%99&delay_min=3.0&delay_max=5.0
+2026-10-24T18:54:05.847+08:00  INFO 66528 --- [job-service] [.1-18083-exec-3] c.s.j.service.impl.JobIngestServiceImpl  : [T112/B] æœç´¢ query=ï¼ˆå®ä¹ ï¼‰Javaè½¯ä»¶å¼€å‘å·¥ç¨‹å¸ˆ city=é•¿æ²™ count=15 withDetail=false platform=boss -> 12 æ¡ï¼Œè€—æ—¶ 9ms
+2026-10-24T18:54:05.847+08:00  INFO 66528 --- [job-service] [.1-18083-exec-3] c.smartrecruit.job.client.BossApiClient  : è°ƒç”¨é‡‡é›†ç«¯: http://127.0.0.1:8001/api/jobs/search?query=%EF%BC%88%E5%AE%9E%E4%B9%A0%EF%BC%89Java%E8%BD%AF%E4%BB%B6%E5%BC%80%E5%8F%91%E5%B7%A5%E7%A8%8B%E5%B8%88&pages=1&count=9&platform=boss&city=%E9%95%BF%E6%B2%99&delay_min=3.0&delay_max=5.0&with_detail=true
+2026-10-24T18:54:05.851+08:00  INFO 66528 --- [job-service] [.1-18083-exec-3] c.s.j.service.impl.JobIngestServiceImpl  : [T112/B] æœç´¢ query=ï¼ˆå®ä¹ ï¼‰Javaè½¯ä»¶å¼€å‘å·¥ç¨‹å¸ˆ city=é•¿æ²™ count=9 withDetail=true platform=boss -> 9 æ¡ï¼Œè€—æ—¶ 4ms
+Creating a new SqlSession
+SqlSession [org.apache.ibatis.session.defaults.DefaultSqlSession@1c2cf7dc] was not registered for synchronization because synchronization is not active
+JDBC Connection [HikariProxyConnection@2033919373 wrapping com.mysql.cj.jdbc.ConnectionImpl@60573b4a] will not be managed by Spring
+==>  Preparing: UPDATE job SET jd_text = ?, jd_source = ? WHERE id = ? AND (jd_text IS NULL OR CHAR_LENGTH(jd_text) < ?)
+==> Parameters: ¸ÚÎ»Ö°Ôğ£º
+1¡¢¸ºÔğ¹«Ë¾ºËĞÄÒµÎñÏµÍ³µÄºó¶ËÉè¼ÆÓë¿ª·¢£¬²ÎÓëĞèÇóÆÀÉóÓë¼¼Êõ·½°¸Êä³ö£»
+2¡¢¸ºÔğ½Ó¿ÚĞÔÄÜÓÅ»¯ÓëÏßÉÏÎÊÌâÅÅ²é£¬±£ÕÏ·şÎñÎÈ¶¨ĞÔ£»
+3¡¢²ÎÓëÊı¾İ²É¼¯Á´Â·µÄÇåÏ´¹æÔòÓëÈë¿âÁ÷³Ì½¨Éè£»
+4¡¢ÓëÇ°¶Ë¡¢²âÊÔĞ­×÷Íê³É°æ±¾µü´ú¡£
+ÈÎÖ°ÒªÇó£º
+1¡¢ÊìÏ¤ Java »ù´¡Óë Spring Boot / Spring Cloud ÌåÏµ£¬Àí½â JVM ÄÚ´æÄ£ĞÍ£»
+2¡¢ÊìÏ¤ MySQL Ë÷ÒıÓë SQL µ÷ÓÅ£¬ÁË½â Redis ³£¼ûÊ¹ÓÃ³¡¾°£»
+3¡¢ÓĞÎ¢·şÎñ¡¢ÏûÏ¢¶ÓÁĞÊµ¼ù¾­ÑéÕßÓÅÏÈ£»
+4¡¢¾ß±¸Á¼ºÃµÄ¹µÍ¨ÄÜÁ¦ÓëÔğÈÎĞÄ¡£(String), detail(String), 37(Long), 80(Integer)
+<==    Updates: 1
+Closing non transactional SqlSession [org.apache.ibatis.session.defaults.DefaultSqlSession@1c2cf7dc]
+2026-10-24T18:54:05.867+08:00  INFO 66528 --- [job-service] [.1-18083-exec-3] c.s.j.service.impl.JobIngestServiceImpl  : [T112/B] å²—ä½ 37 è¡¥ JD æˆåŠŸï¼š249 å­—ç¬¦ï¼Œæ¥æº detail
+2026-10-24T18:54:05.867+08:00  INFO 66528 --- [job-service] [.1-18083-exec-3] c.s.j.service.impl.JobIngestServiceImpl  : [T112/B] ä¸²è¡Œé™æµï¼šä¸‹ä¸€æ¡å‰ç­‰å¾… 17s
+2026-10-24T18:54:22.868+08:00  INFO 66528 --- [job-service] [.1-18083-exec-3] c.smartrecruit.job.client.BossApiClient  : è°ƒç”¨é‡‡é›†ç«¯: http://127.0.0.1:8001/api/jobs/search?query=java%E5%90%8E%E7%AB%AF%E5%B7%A5%E7%A8%8B%E5%B8%88&pages=1&count=15&platform=boss&city=%E9%95%BF%E6%B2%99&delay_min=3.0&delay_max=5.0
+2026-10-24T18:54:22.874+08:00  INFO 66528 --- [job-service] [.1-18083-exec-3] c.s.j.service.impl.JobIngestServiceImpl  : [T112/B] æœç´¢ query=javaåç«¯å·¥ç¨‹å¸ˆ city=é•¿æ²™ count=15 withDetail=false platform=boss -> 12 æ¡ï¼Œè€—æ—¶ 6ms
+2026-10-24T18:54:22.874+08:00  INFO 66528 --- [job-service] [.1-18083-exec-3] c.smartrecruit.job.client.BossApiClient  : è°ƒç”¨é‡‡é›†ç«¯: http://127.0.0.1:8001/api/jobs/search?query=java%E5%90%8E%E7%AB%AF%E5%B7%A5%E7%A8%8B%E5%B8%88&pages=1&count=10&platform=boss&city=%E9%95%BF%E6%B2%99&delay_min=3.0&delay_max=5.0&with_detail=true
+2026-10-24T18:54:22.877+08:00  INFO 66528 --- [job-service] [.1-18083-exec-3] c.s.j.service.impl.JobIngestServiceImpl  : [T112/B] æœç´¢ query=javaåç«¯å·¥ç¨‹å¸ˆ city=é•¿æ²™ count=10 withDetail=true platform=boss -> 10 æ¡ï¼Œè€—æ—¶ 3ms
+Creating a new SqlSession
+SqlSession [org.apache.ibatis.session.defaults.DefaultSqlSession@72a4f141] was not registered for synchronization because synchronization is not active
+JDBC Connection [HikariProxyConnection@156072670 wrapping com.mysql.cj.jdbc.ConnectionImpl@60573b4a] will not be managed by Spring
+==>  Preparing: UPDATE job SET jd_text = ?, jd_source = ? WHERE id = ? AND (jd_text IS NULL OR CHAR_LENGTH(jd_text) < ?)
+==> Parameters: ¸ÚÎ»Ö°Ôğ£º
+1¡¢¸ºÔğ¹«Ë¾ºËĞÄÒµÎñÏµÍ³µÄºó¶ËÉè¼ÆÓë¿ª·¢£¬²ÎÓëĞèÇóÆÀÉóÓë¼¼Êõ·½°¸Êä³ö£»
+2¡¢¸ºÔğ½Ó¿ÚĞÔÄÜÓÅ»¯ÓëÏßÉÏÎÊÌâÅÅ²é£¬±£ÕÏ·şÎñÎÈ¶¨ĞÔ£»
+3¡¢²ÎÓëÊı¾İ²É¼¯Á´Â·µÄÇåÏ´¹æÔòÓëÈë¿âÁ÷³Ì½¨Éè£»
+4¡¢ÓëÇ°¶Ë¡¢²âÊÔĞ­×÷Íê³É°æ±¾µü´ú¡£
+ÈÎÖ°ÒªÇó£º
+1¡¢ÊìÏ¤ Java »ù´¡Óë Spring Boot / Spring Cloud ÌåÏµ£¬Àí½â JVM ÄÚ´æÄ£ĞÍ£»
+2¡¢ÊìÏ¤ MySQL Ë÷ÒıÓë SQL µ÷ÓÅ£¬ÁË½â Redis ³£¼ûÊ¹ÓÃ³¡¾°£»
+3¡¢ÓĞÎ¢·şÎñ¡¢ÏûÏ¢¶ÓÁĞÊµ¼ù¾­ÑéÕßÓÅÏÈ£»
+4¡¢¾ß±¸Á¼ºÃµÄ¹µÍ¨ÄÜÁ¦ÓëÔğÈÎĞÄ¡£(String), detail(String), 38(Long), 80(Integer)
+<==    Updates: 1
+Closing non transactional SqlSession [org.apache.ibatis.session.defaults.DefaultSqlSession@72a4f141]
+2026-10-24T18:54:22.883+08:00  INFO 66528 --- [job-service] [.1-18083-exec-3] c.s.j.service.impl.JobIngestServiceImpl  : [T112/B] å²—ä½ 38 è¡¥ JD æˆåŠŸï¼š249 å­—ç¬¦ï¼Œæ¥æº detail
+2026-10-24T18:54:22.883+08:00  INFO 66528 --- [job-service] [.1-18083-exec-3] c.s.j.service.impl.JobIngestServiceImpl  : [T112/B] ä¸²è¡Œé™æµï¼šä¸‹ä¸€æ¡å‰ç­‰å¾… 19s
+2026-10-24T18:54:41.886+08:00  INFO 66528 --- [job-service] [.1-18083-exec-3] c.smartrecruit.job.client.BossApiClient  : è°ƒç”¨é‡‡é›†ç«¯: http://127.0.0.1:8001/api/jobs/search?query=java&pages=1&count=15&platform=boss&city=%E9%95%BF%E6%B2%99&delay_min=3.0&delay_max=5.0
+2026-10-24T18:54:41.894+08:00  INFO 66528 --- [job-service] [.1-18083-exec-3] c.s.j.service.impl.JobIngestServiceImpl  : [T112/B] æœç´¢ query=java city=é•¿æ²™ count=15 withDetail=false platform=boss -> 12 æ¡ï¼Œè€—æ—¶ 8ms
+2026-10-24T18:54:41.894+08:00  INFO 66528 --- [job-service] [.1-18083-exec-3] c.smartrecruit.job.client.BossApiClient  : è°ƒç”¨é‡‡é›†ç«¯: http://127.0.0.1:8001/api/jobs/search?query=java&pages=1&count=11&platform=boss&city=%E9%95%BF%E6%B2%99&delay_min=3.0&delay_max=5.0&with_detail=true
+2026-10-24T18:54:41.899+08:00  INFO 66528 --- [job-service] [.1-18083-exec-3] c.s.j.service.impl.JobIngestServiceImpl  : [T112/B] æœç´¢ query=java city=é•¿æ²™ count=11 withDetail=true platform=boss -> 11 æ¡ï¼Œè€—æ—¶ 5ms
+Creating a new SqlSession
+SqlSession [org.apache.ibatis.session.defaults.DefaultSqlSession@3c664278] was not registered for synchronization because synchronization is not active
+JDBC Connection [HikariProxyConnection@1763545676 wrapping com.mysql.cj.jdbc.ConnectionImpl@60573b4a] will not be managed by Spring
+==>  Preparing: UPDATE job SET jd_text = ?, jd_source = ? WHERE id = ? AND (jd_text IS NULL OR CHAR_LENGTH(jd_text) < ?)
+==> Parameters: ¸ÚÎ»Ö°Ôğ£º
+1¡¢¸ºÔğ¹«Ë¾ºËĞÄÒµÎñÏµÍ³µÄºó¶ËÉè¼ÆÓë¿ª·¢£¬²ÎÓëĞèÇóÆÀÉóÓë¼¼Êõ·½°¸Êä³ö£»
+2¡¢¸ºÔğ½Ó¿ÚĞÔÄÜÓÅ»¯ÓëÏßÉÏÎÊÌâÅÅ²é£¬±£ÕÏ·şÎñÎÈ¶¨ĞÔ£»
+3¡¢²ÎÓëÊı¾İ²É¼¯Á´Â·µÄÇåÏ´¹æÔòÓëÈë¿âÁ÷³Ì½¨Éè£»
+4¡¢ÓëÇ°¶Ë¡¢²âÊÔĞ­×÷Íê³É°æ±¾µü´ú¡£
+ÈÎÖ°ÒªÇó£º
+1¡¢ÊìÏ¤ Java »ù´¡Óë Spring Boot / Spring Cloud ÌåÏµ£¬Àí½â JVM ÄÚ´æÄ£ĞÍ£»
+2¡¢ÊìÏ¤ MySQL Ë÷ÒıÓë SQL µ÷ÓÅ£¬ÁË½â Redis ³£¼ûÊ¹ÓÃ³¡¾°£»
+3¡¢ÓĞÎ¢·şÎñ¡¢ÏûÏ¢¶ÓÁĞÊµ¼ù¾­ÑéÕßÓÅÏÈ£»
+4¡¢¾ß±¸Á¼ºÃµÄ¹µÍ¨ÄÜÁ¦ÓëÔğÈÎĞÄ¡£(String), detail(String), 39(Long), 80(Integer)
+<==    Updates: 1
+Closing non transactional SqlSession [org.apache.ibatis.session.defaults.DefaultSqlSession@3c664278]
+2026-10-24T18:54:41.913+08:00  INFO 66528 --- [job-service] [.1-18083-exec-3] c.s.j.service.impl.JobIngestServiceImpl  : [T112/B] å²—ä½ 39 è¡¥ JD æˆåŠŸï¼š249 å­—ç¬¦ï¼Œæ¥æº detail
+2026-10-24T18:54:41.913+08:00  INFO 66528 --- [job-service] [.1-18083-exec-3] c.s.j.service.impl.JobIngestServiceImpl  : [T112/B] å›å¡«å®Œæˆï¼šrequested=10 updated=10 skipped=0 failed=0 è€—æ—¶ 164s
+Creating a new SqlSession
+SqlSession [org.apache.ibatis.session.defaults.DefaultSqlSession@307644bc] was not registered for synchronization because synchronization is not active
+JDBC Connection [HikariProxyConnection@877254250 wrapping com.mysql.cj.jdbc.ConnectionImpl@60573b4a] will not be managed by Spring
+==>  Preparing: SELECT id, source, title, city, company_name AS companyName, source_url AS sourceUrl, CHAR_LENGTH(IFNULL(jd_text, '')) AS jdLen FROM job WHERE id IN ( ? , ? ) ORDER BY id
+==> Parameters: 30(Long), 31(Long)
+<==    Columns: id, source, title, city, companyName, sourceUrl, jdLen
+<==        Row: 30, boss, Java/C/C++/Python/Ç°¶Ë/²âÊÔ£¨0¾­Ñé¿ÉÍ¶£©, ³¤É³¿ª¸£Çø, ÍâÆóµÂ¿ÆÊı×Ö, https://www.zhipin.com/job_detail/00514afaee09b5fc0nJ93dq_EFVZ.html, 249
+<==        Row: 31, boss, java¿ª·¢¹¤³ÌÊ¦, ³¤É³ÔÀÂ´Çø, ³¤É³ÆæÑÇ×Ñ¿Æ¼¼, https://www.zhipin.com/job_detail/3dc16accf051334203N_39-5FVtW.html, 249
+<==      Total: 2
+Closing non transactional SqlSession [org.apache.ibatis.session.defaults.DefaultSqlSession@307644bc]
+2026-10-24T18:54:59.451+08:00  INFO 66528 --- [job-service] [.1-18083-exec-7] c.s.j.service.impl.JobIngestServiceImpl  : [T112/B] ä¸²è¡Œé™æµï¼šä¸‹ä¸€æ¡å‰ç­‰å¾… 25s
+2026-10-24T18:55:24.462+08:00  INFO 66528 --- [job-service] [.1-18083-exec-7] c.s.j.service.impl.JobIngestServiceImpl  : [T112/B] å›å¡«å®Œæˆï¼šrequested=2 updated=0 skipped=2 failed=0 è€—æ—¶ 25s
+2026-10-24T18:55:24.906+08:00  WARN 66528 --- [job-service] [.1-18083-exec-8] c.s.c.security.LoginRequiredAuthFilter   : ä¸šåŠ¡æ¥å£è¢«æœªç™»å½•è®¿é—®ï¼šPOST /api/job/admin/jobs/backfill-jdï¼ˆæ— æœ‰æ•ˆ tokenï¼Œå·²æŒ‰ 401 æ‹’ç»ï¼‰
+2026-10-24T18:55:34.888+08:00  WARN 66528 --- [job-service] [.1-18083-exec-1] c.s.common.security.AdminOnlyAuthFilter  : ç®¡ç†ç«¯æ¥å£è¢«éç®¡ç†å‘˜è®¿é—®ï¼šPOST /api/job/admin/jobs/backfill-jdï¼ˆuserId=99, role=0ï¼‰

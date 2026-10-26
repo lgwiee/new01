@@ -2,7 +2,7 @@
 import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Promotion, VideoPause, RefreshRight, Monitor, VideoPlay, DataAnalysis } from '@element-plus/icons-vue'
-import { startSpider, stopSpider, getTaskList, checkCollectorHealth, startCollector, getDataQuality } from '@/api/admin'
+import { startSpider, stopSpider, getTaskList, checkCollectorHealth, startCollector, getDataQuality, submitJdBackfill, getJdBackfillTask } from '@/api/admin'
 
 const form = ref({
   query: 'Java开发',
@@ -307,6 +307,135 @@ const offlineReasonText = computed(() => {
   return rows.map(r => `${label[r.reason] || r.reason} ${r.cnt}`).join(' / ')
 })
 
+// ── T113：存量 JD 回填（异步受理 + 2 秒轮询）──────────────────────────
+//
+// 为什么不直接等接口返回：T112 那版是同步的，5 条实测 344 秒，
+// 而 axios 全局超时只有 10 秒 —— 第 10 秒请求就断了，服务端还在跑，
+// 页面只会显示"失败"。现在提交立刻拿到 taskId，用轮询看进度。
+const backfillForm = ref({ source: 'boss', limit: 5, onlyMissing: true })
+const backfillSubmitting = ref(false)
+/** 当前任务：{taskId,total,status,done,updated,skipped,notFound,failed,items[],elapsedMs,note,searchCalls,detailCalls} */
+const backfillTask = ref(null)
+/** 轮询句柄。2 秒一次：批次的每一条都要等 15~25 秒，2 秒的粒度足够细。 */
+let backfillTimer = null
+
+const backfillRunning = computed(
+  () => !!backfillTask.value && backfillTask.value.status === 'running'
+)
+
+const backfillPercent = computed(() => {
+  const task = backfillTask.value
+  if (!task || !task.total) return 0
+  return Math.min(100, Math.round(((task.done || 0) / task.total) * 100))
+})
+
+/**
+ * 「已完成 2/5 · 成功 1 · 未找到 1 · 失败 0」。
+ *
+ * 「未找到」单独一栏而不是并进失败：它的含义是"标题与公司名各搜 1 页都没有，
+ * 大概率已下架"，重跑一百次也一样。混进失败会让人去查采集端日志，
+ * 而那边什么都没有。
+ */
+const backfillSummary = computed(() => {
+  const task = backfillTask.value
+  if (!task) return ''
+  return `已完成 ${task.done ?? 0}/${task.total ?? 0} · 成功 ${task.updated ?? 0}`
+    + ` · 未找到 ${task.notFound ?? 0} · 失败 ${task.failed ?? 0}`
+})
+
+/** 逐条明细的四态文案与颜色（与后端 Detail.result 一一对应）。 */
+const BACKFILL_TAG = {
+  updated: { text: '已补入', type: 'success' },
+  skipped: { text: '已跳过', type: 'info' },
+  // 用 info 不用 danger：未找到通常是岗位下架，不是系统出错。
+  notFound: { text: '未找到', type: 'info' },
+  failed: { text: '失败', type: 'danger' }
+}
+const backfillTagOf = (item) => BACKFILL_TAG[item?.result] || { text: item?.result || '-', type: 'info' }
+
+/**
+ * T114：单条明细走的是哪条详情路径。
+ *
+ * ⚠️ 后端实际值是 `per_id`（JobIngestServiceImpl 的 DETAIL_MODE_PER_ID + T113 测试断言），
+ * 而工单里写的是 `direct`。这里两个都收，映射到同一句文案 —— 不改后端枚举是因为
+ * 那个值已经被 T113 的验收和单测锁住了，改它等于拿一个已验收的结论去换一个字面一致。
+ */
+const DETAIL_MODE_TEXT = {
+  per_id: '单条直取',
+  direct: '单条直取',
+  batch_prefix: '前缀补',
+  none: '未用详情'
+}
+const detailModeTextOf = (item) => DETAIL_MODE_TEXT[item?.detailMode] || '未用详情'
+
+/**
+ * 单条耗时。口径是"从上一处理完到本条处理完"，含详情前的节流等待，
+ * 所以 20 秒上下是正常的 —— 别把它读成请求耗时。
+ */
+const formatElapsed = (ms) => {
+  if (ms === null || ms === undefined) return '—'
+  return ms < 1000 ? `${ms}ms` : `${(ms / 1000).toFixed(1)}s`
+}
+
+const stopBackfillPolling = () => {
+  if (backfillTimer) {
+    clearInterval(backfillTimer)
+    backfillTimer = null
+  }
+}
+
+const pollBackfill = async () => {
+  const taskId = backfillTask.value?.taskId
+  if (!taskId) return
+  try {
+    const res = await getJdBackfillTask(taskId)
+    if (res.code !== 200) {
+      // 任务过期（服务重启 / 超过 20 个被淘汰）：停轮询并说清原因，不要静默空转。
+      stopBackfillPolling()
+      ElMessage.warning(res.message || '回填任务已过期')
+      return
+    }
+    backfillTask.value = res.data
+    if (res.data.status !== 'running') {
+      stopBackfillPolling()
+      if (res.data.status === 'done') {
+        ElMessage.success(`回填完成：成功 ${res.data.updated ?? 0} 条，未找到 ${res.data.notFound ?? 0} 条`)
+      } else {
+        ElMessage.warning(`回填中止：${res.data.note || '详见任务明细'}`)
+      }
+      // 补完就刷新数据质量卡片 —— 用户关心的是 JD 覆盖率有没有涨。
+      loadQuality()
+    }
+  } catch (e) {
+    // 单次轮询失败不中断：下一次还会再问。网络抖一下不该让进度条停在半路。
+  }
+}
+
+const handleBackfill = async () => {
+  backfillSubmitting.value = true
+  stopBackfillPolling()
+  try {
+    const res = await submitJdBackfill({
+      source: backfillForm.value.source,
+      limit: Number(backfillForm.value.limit) || 5,
+      onlyMissing: backfillForm.value.onlyMissing
+    })
+    // 受理回执是 HTTP 202 + body.code=200，这里判业务码。
+    if (res.code !== 200) {
+      ElMessage.error(res.message || '提交回填任务失败')
+      return
+    }
+    // done=0 先补上：后端回执里没有 done 字段，但进度条要立刻能算百分比。
+    backfillTask.value = { ...res.data, done: 0, items: [] }
+    if (res.data.note) ElMessage.info(res.data.note)
+    backfillTimer = setInterval(pollBackfill, 2000)
+  } catch (e) {
+    ElMessage.error(pickError(e, '提交回填任务失败'))
+  } finally {
+    backfillSubmitting.value = false
+  }
+}
+
 onMounted(() => {
   loadTasks()
   loadQuality()
@@ -318,6 +447,8 @@ onBeforeUnmount(() => {
     clearInterval(timer)
     timer = null
   }
+  // T113：离开页面必须停掉回填轮询，否则切走后还在每 2 秒打一次接口。
+  stopBackfillPolling()
 })
 </script>
 
@@ -504,6 +635,106 @@ onBeforeUnmount(() => {
         <p>单次最多 5 页（{{ maxByPlatformText }}）。</p>
         <p>任务会<b>逐页入库</b>，进度在下方表格实时刷新，无需等全部跑完。</p>
         <p class="spider-control__hint--warn">页间隔固定 3–5 秒，频率过高会触发平台风控，请勿短时间内重复采集同一关键词。</p>
+      </div>
+    </div>
+
+    <!-- T113：存量 JD 回填。与上面的「新建采集任务」刻意分成两张卡：
+         那个是采**新**岗位（页间隔 3–5 秒），这个是给**已有**岗位补正文
+         （详情每条间隔 15–25 秒）。两者的风控成本差一个数量级，
+         混在一个按钮里迟早会有人在直播演示时点错。 -->
+    <div class="spider-control__card">
+      <div class="spider-control__cardTitle">
+        <el-icon class="spider-control__cardIcon"><RefreshRight /></el-icon>
+        存量 JD 回填
+        <span class="quality-subtitle">
+          挑一批「没有 JD」的老岗位去平台补正文 · 详情每条间隔 15–25 秒，串行不并发
+        </span>
+      </div>
+
+      <div class="spider-control__form">
+        <div class="spider-control__field spider-control__field--narrow">
+          <label class="spider-control__label">来源</label>
+          <el-select v-model="backfillForm.source" style="width: 100%">
+            <el-option label="BOSS 直聘" value="boss" />
+            <el-option label="智联招聘" value="zhilian" />
+            <el-option label="猎聘" value="liepin" />
+          </el-select>
+        </div>
+        <div class="spider-control__field spider-control__field--narrow">
+          <label class="spider-control__label">条数</label>
+          <el-input-number
+            v-model="backfillForm.limit"
+            :min="1"
+            :max="50"
+            :step="5"
+            controls-position="right"
+          />
+        </div>
+        <div class="spider-control__field">
+          <label class="spider-control__label">只补缺的（不覆盖已有 JD）</label>
+          <el-switch v-model="backfillForm.onlyMissing" />
+        </div>
+        <div class="spider-control__field spider-control__field--action">
+          <el-button
+            type="primary"
+            :icon="RefreshRight"
+            :loading="backfillSubmitting"
+            :disabled="backfillRunning"
+            @click="handleBackfill"
+          >
+            开始回填
+          </el-button>
+        </div>
+      </div>
+
+      <!-- 进度区：提交后立刻出现，此后每 2 秒刷新一次 -->
+      <div v-if="backfillTask" class="jdback">
+        <div class="jdback__summary">
+          <span class="jdback__text">{{ backfillSummary }}</span>
+          <el-tag
+            size="small"
+            effect="plain"
+            :type="backfillTask.status === 'running' ? 'warning' : (backfillTask.status === 'done' ? 'success' : 'danger')"
+          >
+            {{ backfillTask.status === 'running' ? '进行中' : (backfillTask.status === 'done' ? '已完成' : '已中止') }}
+          </el-tag>
+          <span class="jdback__meta">
+            已用时 {{ Math.round((backfillTask.elapsedMs || 0) / 1000) }} 秒
+            · 共搜索 {{ backfillTask.searchCalls ?? 0 }} 次
+            / 详情 {{ backfillTask.detailCalls ?? 0 }} 次
+          </span>
+        </div>
+
+        <el-progress
+          :percentage="backfillPercent"
+          :stroke-width="10"
+          :status="backfillTask.status === 'done' ? 'success' : undefined"
+        />
+
+        <div class="jdback__items">
+          <div v-for="item in backfillTask.items" :key="item.id" class="jdback__item">
+            <span class="jdback__id">#{{ item.id }}</span>
+            <el-tag size="small" effect="plain" :type="backfillTagOf(item).type">
+              {{ backfillTagOf(item).text }}
+            </el-tag>
+            <span v-if="item.jdLen" class="jdback__len">{{ item.jdLen }} 字</span>
+            <!-- T114：模式与耗时。这两列是判断"有没有白打详情"的唯一依据：
+                 模式显示 batch_prefix 说明采集端没升级、正在为无关岗位陪跑；
+                 耗时分布能看出慢在节流还是慢在请求。 -->
+            <span class="jdback__mode">模式：{{ detailModeTextOf(item) }}</span>
+            <span class="jdback__elapsed">用时 {{ formatElapsed(item.elapsedMs) }}</span>
+            <span v-if="item.error" class="jdback__err">{{ item.error }}</span>
+          </div>
+          <div v-if="!backfillTask.items || !backfillTask.items.length" class="jdback__empty">
+            还没有处理结果，第一条通常要等十几秒（正在搜索定位）…
+          </div>
+        </div>
+
+        <p class="spider-control__hint">
+          <b>「未找到」不算失败</b>：它表示按标题与公司名各搜 1 页都没有该岗位，
+          大概率<b>已下架</b> —— 重跑也不会变，不用去查采集端日志。
+          <template v-if="backfillTask.note">（{{ backfillTask.note }}）</template>
+        </p>
       </div>
     </div>
 
@@ -1155,6 +1386,81 @@ onBeforeUnmount(() => {
   flex-direction: column;
   align-items: center;
   gap: 8px;
+  color: #a8a29e;
+}
+
+/* ── T113：存量 JD 回填进度区 ─────────────────────────────────────── */
+.jdback {
+  margin-top: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.jdback__summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.jdback__text {
+  font-size: 14px;
+  font-weight: 600;
+  color: #292524;
+}
+
+.jdback__meta {
+  font-size: 12px;
+  color: #78716c;
+}
+
+/* 明细列表限高滚动：「50 条全展开」会把下面的采集任务列表顶出屏幕。 */
+.jdback__items {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.jdback__item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  /* T114：一行里从 3 个字段涨到 5 个，窄屏必须能换行，否则 #id 会被挤变形 */
+  flex-wrap: wrap;
+  font-size: 12px;
+}
+
+.jdback__id {
+  min-width: 48px;
+  color: #57534e;
+}
+
+.jdback__len {
+  color: #78716c;
+}
+
+/* T114：模式与耗时。用更淡的一档，让它们读起来像"注解"而不是结论，
+   视线仍然先落在左侧的结果标签上。 */
+.jdback__mode {
+  color: var(--sr-text-muted);
+}
+
+.jdback__elapsed {
+  color: var(--sr-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 失败原因往往很长（采集端原始报错），独占一行，别去挤前面的字段 */
+.jdback__err {
+  flex: 1 1 100%;
+  color: #b91c1c;
+}
+
+.jdback__empty {
+  font-size: 12px;
   color: #a8a29e;
 }
 </style>

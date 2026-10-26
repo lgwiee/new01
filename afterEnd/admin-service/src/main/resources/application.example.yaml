@@ -50,8 +50,13 @@ mybatis-plus:
 # 如果改成一次调用抓完所有页，任务就中途掐不断了。
 collector:
   base-url: http://127.0.0.1:8000
-  # 单页采集含翻页等待，给足超时
+  # 不带详情时的读超时；带详情时由 CrawlTimingProperties 按条数现算（60 + count×(detail-delay-max+5)，上限 900）
   timeout-seconds: 180
+  # T115：详情间隔（秒）。采集端默认 15–25，是风控红线，不要为了跑快去调小
+  detail-delay-min-seconds: 15
+  detail-delay-max-seconds: 25
+  # T115：带 JD 时每批几条（5 条最坏 5×25+60 ≈ 185s）
+  detail-batch-size: 5
 
 # ══════════════════════════════════════════════════════════════════
 #  ⚠️ 安全相关必配项（2026-09-22 T51 / T54 / T56 之后）

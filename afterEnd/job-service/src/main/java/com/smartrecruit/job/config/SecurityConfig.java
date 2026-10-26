@@ -106,7 +106,32 @@ public class SecurityConfig {
                 // 忘登记就等于开了一扇匿名可写的窗 —— 而这扇窗不会报错。
                 // 反过来，用户端的 POST/GET /api/job/{jobId}/offline-report **不在**这条规则里
                 // （路径段数不同，AntPathMatcher 不会误命中），它只需登录，由下面的 LoginRequiredAuthFilter 兜。
-                AdminOnlyAuthFilter.rule("*", "/api/job/admin/offline-report/**")
+                AdminOnlyAuthFilter.rule("*", "/api/job/admin/offline-report/**"),
+
+                // ===== T112/B：存量 JD 批量回填 =====
+                // 它会**出网**（调采集端逐条打详情），消耗的是 BOSS 账号的风控额度 ——
+                // 这跟"钱"是同一类稀缺资源：撞上 code 35/36 要停 30 分钟以上，
+                // 期间连正常采集都做不了。所以它比普通写接口更需要管理员口径：
+                // 求职者一个 curl 就能把账号打到限流，代价却由全体用户承担。
+                //
+                // 只登记 POST + 精确路径：这条路径没有子路径，用 * 反而会把它将来的
+                // "查询进度"之类只读端点一起收成管理员（那未必需要）。
+                // 管理端入口在 admin-service（/api/admin/jobs/backfill-jd），
+                // 它经 Feign 转发到这里并透传管理员 token，所以这条规则不会挡住正常链路。
+                AdminOnlyAuthFilter.rule("POST", "/api/job/admin/jobs/backfill-jd"),
+
+                // ===== T113：回填任务的进度查询 =====
+                // 上面那段注释当时留了个问题："查询进度该不该算管理员？" —— T113 加了
+                // GET /api/job/admin/jobs/backfill-jd/{taskId}，现在要回答它。
+                //
+                // 结论：**算**。它返回的不只是几个计数，还有 items[]（每条 job.id +
+                // 处理结果 + "该岗位可能已下架"这类判断），等于把"哪些岗位补不到"摊开给
+                // 调用方看；而且它就在 /api/job/admin/** 下 —— 按本服务的惯例，
+                // 落在这个前缀下的端点一律管理员口径，没有"只读所以放宽"的先例。
+                //
+                // 前端轮询走 admin-service 的 GET /api/admin/jobs/backfill-jd/{taskId}，
+                // 同样是透传管理员 token，不受影响。
+                AdminOnlyAuthFilter.rule("GET", "/api/job/admin/jobs/backfill-jd/*")
         ));
     }
 

@@ -1,0 +1,12 @@
+09:06:11 search query='Java/C/C  /Python/前端/测试（0经验可投）' city='长沙' count=15 with_detail=false -> 2 条
+09:06:12 search query='外企德科数字' city='长沙' count=15 with_detail=false -> 2 条
+09:07:05 search query='Java/C/C  /Python/前端/测试（0经验可投）' city='长沙' count=15 with_detail=false -> 15 条
+09:07:06 search query='长沙奇亚籽科技' city='长沙' count=15 with_detail=false -> 2 条
+09:07:09 detail security_id=SEC-00514afaee09b5… job_id=00514afaee09b5fc0nJ93dq_EFVZ
+09:07:32 detail security_id=SEC-33357c76dabba1… job_id=33357c76dabba1da0nVz2tm-E1NS
+09:07:58 detail security_id=SEC-49d94c6f6e951c… job_id=49d94c6f6e951c210nN53d--FFtX
+09:08:26 search query='Java/C/C  /Python/前端/测试（0经验可投）' city='长沙' count=15 with_detail=false -> 15 条
+09:08:28 search query='长沙奇亚籽科技' city='长沙' count=15 with_detail=false -> 2 条
+09:08:31 detail security_id=SEC-00514afaee09b5… job_id=00514afaee09b5fc0nJ93dq_EFVZ
+09:08:49 detail security_id=SEC-33357c76dabba1… job_id=33357c76dabba1da0nVz2tm-E1NS
+09:09:10 detail security_id=SEC-49d94c6f6e951c… job_id=49d94c6f6e951c210nN53d--FFtX

@@ -1,3 +1,18 @@
+/* ============================================================
+ * 登录 / 注册 / 忘记密码 / 重置密码 共用样式
+ *
+ * T114：配色从 teal(0f766e)+slate 迁到设计系统（暖白 + 橙）。
+ * 本次**只**改色值、圆角、阴影三样 —— 布局（grid 两栏）、间距、
+ * 断点、过渡动画的写法一律没动，所以视觉结构和之前完全一致。
+ *
+ * 全部颜色走 var(--sr-*)（定义在 assets/styles/global.scss 的 :root，
+ * 值由 variables.scss 插值而来）。之所以用 CSS 变量而不是 SCSS 变量：
+ * 这是纯 .css 文件，编译期拿不到 $text-strong。颜色只有一份真相源，
+ * 改 variables.scss 这里自动跟着变。
+ *
+ * 不要在这里新增裸写的 #rrggbb —— npm run check:colors 会拦（本文件不在白名单）。
+ * ============================================================ */
+
 .login-container {
   min-height: 100vh;
   display: grid;
@@ -10,6 +25,8 @@
   }
 }
 
+/* 左侧品牌区：暖白底 + 橙色光斑。
+   原来是纯冷白（无色）+ 两团蓝色 blur，属于和全局毫不相干的一套。 */
 .login-leftPanel {
   position: relative;
   display: flex;
@@ -17,6 +34,9 @@
   justify-content: space-between;
   padding: 48px;
   overflow: hidden;
+  background:
+    radial-gradient(circle at 15% 20%, rgba(var(--sr-accent-rgb), 0.1), transparent 45%),
+    linear-gradient(165deg, var(--sr-bg-primary) 0%, var(--sr-bg-secondary) 58%, var(--sr-accent-wash) 100%);
 }
 
 @media (max-width: 1024px) {
@@ -33,16 +53,17 @@
   gap: 10px;
   font-size: 20px;
   font-weight: 700;
-  color: #ffffff;
+  /* 原来是白色 fff —— 那是深色底时代的写法，放在现在的暖白底上会直接看不见 */
+  color: var(--sr-text-strong);
   letter-spacing: 0.5px;
 }
 
 .login-brandMark {
   width: 40px;
   height: 40px;
-  border-radius: 10px;
-  background: rgba(255, 255, 255, 0.12);
-  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: var(--sr-radius-md);
+  background: rgba(var(--sr-accent-rgb), 0.1);
+  border: 1px solid rgba(var(--sr-accent-rgb), 0.22);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -51,7 +72,7 @@
 }
 
 .login-brandName {
-  color: #ffffff;
+  color: var(--sr-text-strong);
   font-size: 20px;
   font-weight: 700;
   letter-spacing: 1px;
@@ -66,13 +87,14 @@
   height: 500px;
 }
 
+/* 两团光的形状/位置一字未改，只把蓝换成橙 */
 .login-decorBlur1 {
   position: absolute;
   top: 15%;
   right: 10%;
   width: 300px;
   height: 300px;
-  background: rgba(59, 130, 246, 0.25);
+  background: rgba(var(--sr-accent-rgb), 0.16);
   border-radius: 50%;
   filter: blur(80px);
   pointer-events: none;
@@ -85,42 +107,44 @@
   left: 5%;
   width: 400px;
   height: 400px;
-  background: rgba(30, 64, 175, 0.3);
+  background: rgba(var(--sr-accent-rgb), 0.2);
   border-radius: 50%;
   filter: blur(100px);
   pointer-events: none;
   z-index: 0;
 }
 
+/* 网格线原来是白色（只在深底上可见），暖白底上要反过来用深色 */
 .login-decorGrid {
   position: absolute;
   inset: 0;
   background-image:
-    linear-gradient(rgba(255, 255, 255, 0.03) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(255, 255, 255, 0.03) 1px, transparent 1px);
+    linear-gradient(rgba(var(--sr-strong-rgb), 0.03) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(var(--sr-strong-rgb), 0.03) 1px, transparent 1px);
   background-size: 40px 40px;
   pointer-events: none;
   z-index: 1;
 }
 
+/* 右侧表单区：原来是 f8fafc/eef2ff/ecfeff 的蓝紫青三色渐变 */
 .login-rightPanel {
   display: flex;
   align-items: center;
   justify-content: center;
   padding: 48px;
   background:
-    radial-gradient(circle at 20% 0%, rgba(241, 245, 255, 0.9), transparent 35%),
-    radial-gradient(circle at 90% 80%, rgba(221, 255, 246, 0.9), transparent 40%),
-    linear-gradient(160deg, #f8fafc 0%, #eef2ff 52%, #ecfeff 100%);
+    radial-gradient(circle at 20% 0%, rgba(var(--sr-accent-rgb), 0.07), transparent 38%),
+    radial-gradient(circle at 90% 85%, rgba(var(--sr-accent-rgb), 0.05), transparent 42%),
+    linear-gradient(160deg, var(--sr-bg-primary) 0%, var(--sr-bg-secondary) 55%, var(--sr-accent-wash) 100%);
 }
 
 .login-formWrapper {
   width: 100%;
   max-width: 430px;
-  border-radius: 24px;
-  background: rgba(255, 255, 255, 0.86);
-  border: 1px solid rgba(148, 163, 184, 0.24);
-  box-shadow: 0 24px 50px rgba(30, 41, 59, 0.12);
+  border-radius: var(--sr-radius-xl);
+  background: var(--sr-bg-card);
+  border: 1px solid var(--sr-border);
+  box-shadow: var(--sr-shadow-xl);
   backdrop-filter: blur(14px);
   padding: 36px 32px 30px;
 }
@@ -131,7 +155,7 @@
   font-size: 11px;
   font-weight: 700;
   letter-spacing: 0.14em;
-  color: #0f766e;
+  color: var(--sr-accent-dark);
 }
 
 .login-mobileLogo {
@@ -141,7 +165,7 @@
   gap: 8px;
   font-size: 18px;
   font-weight: 700;
-  color: #0f172a;
+  color: var(--sr-text-strong);
   margin-bottom: 24px;
 }
 
@@ -154,8 +178,8 @@
 .login-mobileLogoIcon {
   width: 32px;
   height: 32px;
-  border-radius: 8px;
-  background: linear-gradient(135deg, #dbeafe 0%, #ccfbf1 100%);
+  border-radius: var(--sr-radius-sm);
+  background: linear-gradient(135deg, var(--sr-accent-wash-strong) 0%, var(--sr-accent-wash) 100%);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -170,14 +194,14 @@
   font-size: 28px;
   font-weight: 700;
   letter-spacing: -0.03em;
-  color: #0b1220;
+  color: var(--sr-text-strong);
   margin: 0 0 8px 0;
   line-height: 1.3;
 }
 
 .login-formSubtitle {
   font-size: 14px;
-  color: #64748b;
+  color: var(--sr-text-muted);
   margin: 0;
   line-height: 1.6;
 }
@@ -188,33 +212,33 @@
 
 .login-form .el-input__wrapper {
   height: 50px;
-  background: rgba(248, 250, 252, 0.95);
-  border: 1px solid #d8dee8;
-  border-radius: 14px;
+  background: var(--sr-bg-primary);
+  border: 1px solid var(--sr-border);
+  border-radius: var(--sr-radius-md);
   box-shadow: none !important;
   transition: border-color 0.2s, box-shadow 0.2s, background 0.2s;
 }
 
 .login-form .el-input__wrapper:hover {
-  border-color: #14b8a6;
-  background: #ffffff;
+  border-color: var(--sr-accent-light);
+  background: var(--sr-bg-card);
 }
 
 .login-form .el-input__wrapper.is-focus,
 .login-form .el-input__wrapper:focus {
-  border-color: #0f766e !important;
-  box-shadow: 0 0 0 4px rgba(20, 184, 166, 0.15) !important;
-  background: #ffffff;
+  border-color: var(--sr-accent) !important;
+  box-shadow: 0 0 0 4px rgba(var(--sr-accent-rgb), 0.15) !important;
+  background: var(--sr-bg-card);
 }
 
 .login-form .el-input__inner {
   background: transparent !important;
   font-size: 14px !important;
-  color: #111827 !important;
+  color: var(--sr-text-strong) !important;
 }
 
 .login-form .el-input__inner::placeholder {
-  color: #9aa4b2 !important;
+  color: var(--sr-text-muted) !important;
 }
 
 .login-form .el-form-item__error {
@@ -225,19 +249,19 @@
 .login-fieldLabel {
   font-size: 13px;
   font-weight: 600;
-  color: #334155;
+  color: var(--sr-text-body);
   margin-bottom: 6px;
   letter-spacing: 0.3px;
   text-transform: uppercase;
 }
 
 .login-prefixIcon {
-  color: #94a3b8;
+  color: var(--sr-text-muted);
   font-size: 15px;
 }
 
 .login-eyeToggle {
-  color: #64748b;
+  color: var(--sr-text-muted);
   cursor: pointer;
   font-size: 16px;
   display: flex;
@@ -246,16 +270,18 @@
 }
 
 .login-eyeToggle:hover {
-  color: #0f766e;
+  color: var(--sr-accent-dark);
 }
 
+/* 错误态保留红色语义（不该为了统一配色把"出错"画成橙色），
+   但换成设计系统里的暖调红，跟暖白底不打架。 */
 .login-errorBox {
   padding: 11px 14px;
   font-size: 13px;
-  color: #b91c1c;
-  background: #fff1f2;
-  border: 1px solid #fecdd3;
-  border-radius: 12px;
+  color: var(--sr-danger-text);
+  background: var(--sr-danger-bg);
+  border: 1px solid var(--sr-danger-border);
+  border-radius: var(--sr-radius-md);
   margin-bottom: 16px;
 }
 
@@ -263,11 +289,11 @@
   height: 52px !important;
   font-size: 15px !important;
   font-weight: 600 !important;
-  border-radius: 14px !important;
-  background: linear-gradient(135deg, #0f766e 0%, #14b8a6 55%, #22d3ee 100%) !important;
+  border-radius: var(--sr-radius-md) !important;
+  background: linear-gradient(135deg, var(--sr-accent-dark) 0%, var(--sr-accent) 55%, var(--sr-accent-light) 100%) !important;
   border: none !important;
   letter-spacing: 0.5px;
-  box-shadow: 0 14px 26px rgba(15, 118, 110, 0.24);
+  box-shadow: 0 14px 26px rgba(var(--sr-accent-rgb), 0.24);
   transition: transform 0.2s, box-shadow 0.2s, opacity 0.2s !important;
   cursor: pointer;
   width: 100%;
@@ -275,7 +301,7 @@
 
 .login-submitBtn:hover {
   transform: translateY(-1px);
-  box-shadow: 0 16px 28px rgba(15, 118, 110, 0.32);
+  box-shadow: 0 16px 28px rgba(var(--sr-accent-rgb), 0.32);
   opacity: 1 !important;
 }
 
@@ -295,16 +321,17 @@
 .login-socialDividerLine {
   flex: 1;
   height: 1px;
-  background: #e2e8f0;
+  background: var(--sr-border);
 }
 
 .login-socialDividerText {
   font-size: 12px;
-  color: #94a3b8;
+  color: var(--sr-text-muted);
   white-space: nowrap;
   font-weight: 500;
 }
 
+/* Gitee 的品牌橙本来就和设计系统的橙同族，这套按钮色几乎不用挪 */
 .login-giteeBtn {
   width: 100%;
   height: 48px;
@@ -314,18 +341,18 @@
   gap: 10px;
   font-size: 14px;
   font-weight: 600;
-  color: #c2410c;
-  background: #fff7ed;
-  border: 1px solid #fed7aa;
-  border-radius: 14px;
+  color: var(--sr-accent-dark);
+  background: var(--sr-accent-wash);
+  border: 1px solid var(--sr-accent-wash-strong);
+  border-radius: var(--sr-radius-md);
   cursor: pointer;
   transition: background 0.2s, border-color 0.2s, box-shadow 0.2s, transform 0.15s;
 }
 
 .login-giteeBtn:hover {
-  background: #ffedd5;
-  border-color: #fdba74;
-  box-shadow: 0 4px 14px rgba(194, 65, 12, 0.12);
+  background: var(--sr-accent-wash-strong);
+  border-color: var(--sr-accent-light);
+  box-shadow: 0 4px 14px rgba(var(--sr-accent-rgb), 0.12);
   transform: translateY(-1px);
 }
 
@@ -357,18 +384,18 @@
   margin-top: 2px;
   width: 15px;
   height: 15px;
-  accent-color: #0f766e;
+  accent-color: var(--sr-accent);
   cursor: pointer;
 }
 
 .login-agreementText {
   font-size: 12px;
-  color: #64748b;
+  color: var(--sr-text-muted);
   line-height: 1.7;
 }
 
 .login-agreementLink {
-  color: #0f766e;
+  color: var(--sr-accent-dark);
   text-decoration: none;
   font-weight: 500;
 }
@@ -397,12 +424,12 @@
 .login-toggleRow {
   text-align: center;
   font-size: 13px;
-  color: #64748b;
+  color: var(--sr-text-muted);
   margin: 18px 0 0;
 }
 
 .login-toggleLink {
-  color: #0f766e;
+  color: var(--sr-accent-dark);
   font-weight: 600;
   text-decoration: none;
   cursor: pointer;

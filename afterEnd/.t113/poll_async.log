@@ -1,0 +1,82 @@
+[  0.1s] code=200 status=running done=3/5 updated=1 skipped=0 notFound=2 failed=0 search=2 detail=1 mode=per_id
+[  2.1s] code=200 status=running done=3/5 updated=1 skipped=0 notFound=2 failed=0 search=2 detail=1 mode=per_id
+[  4.1s] code=200 status=running done=3/5 updated=1 skipped=0 notFound=2 failed=0 search=2 detail=1 mode=per_id
+[  6.1s] code=200 status=running done=3/5 updated=1 skipped=0 notFound=2 failed=0 search=2 detail=1 mode=per_id
+[  8.1s] code=200 status=running done=3/5 updated=1 skipped=0 notFound=2 failed=0 search=2 detail=1 mode=per_id
+[ 10.1s] code=200 status=running done=3/5 updated=1 skipped=0 notFound=2 failed=0 search=2 detail=1 mode=per_id
+[ 12.1s] code=200 status=running done=3/5 updated=1 skipped=0 notFound=2 failed=0 search=2 detail=1 mode=per_id
+[ 14.1s] code=200 status=running done=3/5 updated=1 skipped=0 notFound=2 failed=0 search=2 detail=1 mode=per_id
+[ 16.1s] code=200 status=running done=3/5 updated=1 skipped=0 notFound=2 failed=0 search=2 detail=1 mode=per_id
+[ 18.2s] code=200 status=running done=3/5 updated=1 skipped=0 notFound=2 failed=0 search=2 detail=1 mode=per_id
+[ 20.2s] code=200 status=running done=3/5 updated=1 skipped=0 notFound=2 failed=0 search=2 detail=2 mode=per_id
+[ 22.2s] code=200 status=running done=3/5 updated=1 skipped=0 notFound=2 failed=0 search=2 detail=2 mode=per_id
+[ 24.2s] code=200 status=running done=4/5 updated=2 skipped=0 notFound=2 failed=0 search=2 detail=2 mode=per_id
+[ 26.2s] code=200 status=running done=4/5 updated=2 skipped=0 notFound=2 failed=0 search=2 detail=2 mode=per_id
+[ 28.2s] code=200 status=running done=4/5 updated=2 skipped=0 notFound=2 failed=0 search=2 detail=2 mode=per_id
+[ 30.2s] code=200 status=running done=4/5 updated=2 skipped=0 notFound=2 failed=0 search=2 detail=2 mode=per_id
+[ 32.2s] code=200 status=running done=4/5 updated=2 skipped=0 notFound=2 failed=0 search=2 detail=2 mode=per_id
+[ 34.3s] code=200 status=running done=4/5 updated=2 skipped=0 notFound=2 failed=0 search=2 detail=2 mode=per_id
+[ 36.3s] code=200 status=running done=4/5 updated=2 skipped=0 notFound=2 failed=0 search=2 detail=2 mode=per_id
+[ 38.3s] code=200 status=running done=4/5 updated=2 skipped=0 notFound=2 failed=0 search=2 detail=2 mode=per_id
+[ 40.3s] code=200 status=running done=4/5 updated=2 skipped=0 notFound=2 failed=0 search=2 detail=2 mode=per_id
+[ 42.3s] code=200 status=running done=4/5 updated=2 skipped=0 notFound=2 failed=0 search=2 detail=2 mode=per_id
+[ 44.3s] code=200 status=running done=4/5 updated=2 skipped=0 notFound=2 failed=0 search=2 detail=2 mode=per_id
+[ 46.3s] code=200 status=running done=4/5 updated=2 skipped=0 notFound=2 failed=0 search=2 detail=3 mode=per_id
+[ 48.4s] code=200 status=running done=4/5 updated=2 skipped=0 notFound=2 failed=0 search=2 detail=3 mode=per_id
+[ 50.4s] code=200 status=done done=5/5 updated=3 skipped=0 notFound=2 failed=0 search=2 detail=3 mode=per_id
+
+最终态：
+{
+  "taskId": "8530ecb5bc5447c69e0dbc133888df9e",
+  "status": "done",
+  "total": 5,
+  "done": 5,
+  "updated": 3,
+  "skipped": 0,
+  "notFound": 2,
+  "failed": 0,
+  "items": [
+    {
+      "id": 31,
+      "ok": false,
+      "result": "notFound",
+      "jdLen": 0,
+      "error": "重搜未命中：按标题与公司名各搜 1 页（15 条）都没有该岗位，可能已下架"
+    },
+    {
+      "id": 35,
+      "ok": false,
+      "result": "notFound",
+      "jdLen": 0,
+      "error": "重搜未命中：按标题与公司名各搜 1 页（15 条）都没有该岗位，可能已下架"
+    },
+    {
+      "id": 30,
+      "ok": true,
+      "result": "updated",
+      "jdLen": 242,
+      "error": null
+    },
+    {
+      "id": 33,
+      "ok": true,
+      "result": "updated",
+      "jdLen": 242,
+      "error": null
+    },
+    {
+      "id": 36,
+      "ok": true,
+      "result": "updated",
+      "jdLen": 242,
+      "error": null
+    }
+  ],
+  "detailMode": "per_id",
+  "searchCalls": 2,
+  "detailCalls": 3,
+  "startedAt": "2026-10-26T09:07:03.82",
+  "finishedAt": "2026-10-26T09:07:58.286",
+  "elapsedMs": 54466,
+  "note": null
+}

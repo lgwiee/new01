@@ -3,6 +3,7 @@ package com.smartrecruit.job.mapper;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.smartrecruit.job.dto.JdBackfillTarget;
 import com.smartrecruit.job.entity.Job;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
@@ -369,4 +370,106 @@ public interface JobMapper extends BaseMapper<Job> {
             + " WHERE status = 0 AND offline_reason IS NOT NULL "
             + " GROUP BY offline_reason ORDER BY cnt DESC")
     List<Map<String, Object>> countOfflineByReason();
+
+    // ==================== T112：JD 增量补写（A 日常路径 / B 存量批量） ====================
+
+    /**
+     * T112/A：判重命中时，把本次采到的 JD 补写进已有行（<b>按 source_url 定位</b>）。
+     *
+     * <p><b>WHERE 里的第二个条件才是本方法的全部安全性所在</b>：
+     * {@code jd_text IS NULL OR CHAR_LENGTH(jd_text) < minLength} —— 库里已有合格 JD 的行
+     * 一律不匹配，于是：
+     * <ul>
+     *   <li>不会覆盖更好的正文（新采到的不一定比旧的完整）；</li>
+     *   <li>天然幂等 —— 同一批数据重跑第二次，返回 0 行，什么都不会变。</li>
+     * </ul>
+     *
+     * <p><b>为什么按 source_url 而不是 id</b>：A 这条路径（{@code JobIngestServiceImpl#ingest}）
+     * 手里只有采集端给的 URL，没有 id —— 判重用的也是 URL 的 MD5，两者口径一致。
+     *
+     * <p><b>只写三列，故意不写 {@code updated_at}</b>：那会让这条岗位看起来"刚更新过"，
+     * 而新鲜度面板和"多久没重采"的判断都建立在时间列上（S6 事故就是这么来的）。
+     * {@code description}（标签串，T19 的解析输入）与 {@code status} 一并不动。
+     *
+     * @param sourceUrl 职位详情页 URL（与 spider_log 的指纹同源）
+     * @param jdText    JD 正文，调用方已保证长度 ≥ minLength
+     * @param jdSource  正文来源：detail / raw_fallback（取值与入库时一致）
+     * @param seenAt    本次"看到"的时间
+     * @param minLength 「有 JD」的字符数下界，与 {@code JD_MIN_LENGTH} 同值
+     * @return 受影响行数：1 = 真的补上了；0 = 库里已有 JD 或 URL 对不上
+     */
+    @Update("UPDATE job SET jd_text = #{jdText}, jd_source = #{jdSource}, last_seen_at = #{seenAt} "
+            + " WHERE source_url = #{sourceUrl} "
+            + "   AND (jd_text IS NULL OR CHAR_LENGTH(jd_text) < #{minLength})")
+    int backfillJdBySourceUrl(@Param("sourceUrl") String sourceUrl,
+                              @Param("jdText") String jdText,
+                              @Param("jdSource") String jdSource,
+                              @Param("seenAt") LocalDateTime seenAt,
+                              @Param("minLength") int minLength);
+
+    /**
+     * T112/B：同 {@link #backfillJdBySourceUrl}，按主键定位，<b>不动 {@code last_seen_at}</b>。
+     *
+     * <p>为什么 B 不写 {@code last_seen_at}：A 那一路本来就是"列表里又出现了"，
+     * 刷 last_seen_at 名副其实；而 B 是"专门去补一条老岗位的正文"，
+     * 并没有证明这条岗位还在招 —— 拿它去刷新"最近一次看到"，
+     * 会让 {@code not_in_list_7d} 的下架扫描永远扫不到它（静默错误：扫描照跑，
+     * 但该下架的岗位一直不下架）。所以 B 只写 JD 两列。
+     */
+    @Update("UPDATE job SET jd_text = #{jdText}, jd_source = #{jdSource} "
+            + " WHERE id = #{id} "
+            + "   AND (jd_text IS NULL OR CHAR_LENGTH(jd_text) < #{minLength})")
+    int backfillJdById(@Param("id") Long id,
+                       @Param("jdText") String jdText,
+                       @Param("jdSource") String jdSource,
+                       @Param("minLength") int minLength);
+
+    /**
+     * T112/B：按来源取一批待补 JD 的岗位（{@code ORDER BY id}，顺序稳定 ⇒ 可复跑）。
+     *
+     * <p><b>只取回填要用的列</b>：回填只需要 id / source / title / city / company_name /
+     * source_url，加上判断"是不是已经有 JD"的 {@code CHAR_LENGTH(jd_text)}。
+     * 不 SELECT * 是因为 {@code raw_text} 平均 2.6KB、{@code jd_text} 本身就是要跳过的那列，
+     * 全取回来纯属白传（与 T96 的 {@code selectCredibilityInputs} 同一个理由）。
+     *
+     * <p>列别名显式写成驼峰，不依赖 {@code map-underscore-to-camel-case} 的开关
+     * （那个开关一旦关掉，{@code company_name} 会静默映射成 null —— 不报错，只是重搜关键词变空）。
+     */
+    @Select({
+            "<script>",
+            "SELECT id, source, title, city,",
+            "       company_name AS companyName,",
+            "       source_url   AS sourceUrl,",
+            "       CHAR_LENGTH(IFNULL(jd_text, '')) AS jdLen",
+            "  FROM job",
+            " WHERE source = #{source}",
+            "<if test='onlyMissing'>",
+            "   AND (jd_text IS NULL OR CHAR_LENGTH(jd_text) &lt; #{minLen})",
+            "</if>",
+            " ORDER BY id LIMIT #{limit}",
+            "</script>"
+    })
+    List<JdBackfillTarget> selectJdBackfillBySource(@Param("source") String source,
+                                                    @Param("onlyMissing") boolean onlyMissing,
+                                                    @Param("minLen") int minLen,
+                                                    @Param("limit") int limit);
+
+    /**
+     * T112/B：按 id 取待补 JD 的岗位，列与 {@link #selectJdBackfillBySource} 相同。
+     *
+     * <p>调用方需保证 {@code ids} 非空（空列表拼出的 SQL 是 {@code IN ()}，直接语法错误）。
+     */
+    @Select({
+            "<script>",
+            "SELECT id, source, title, city,",
+            "       company_name AS companyName,",
+            "       source_url   AS sourceUrl,",
+            "       CHAR_LENGTH(IFNULL(jd_text, '')) AS jdLen",
+            "  FROM job",
+            " WHERE id IN",
+            "<foreach collection='ids' item='id' open='(' separator=',' close=')'>#{id}</foreach>",
+            " ORDER BY id",
+            "</script>"
+    })
+    List<JdBackfillTarget> selectJdBackfillByIds(@Param("ids") List<Long> ids);
 }

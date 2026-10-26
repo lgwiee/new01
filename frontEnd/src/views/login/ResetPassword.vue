@@ -122,8 +122,9 @@ const handleReset = async (formEl) => {
         <div class="login-mobileLogo">
           <div class="login-mobileLogoIcon">
             <svg width="20" height="20" viewBox="0 0 28 28" fill="none">
-              <path d="M7 14L12 9L17 14L12 19L7 14Z" fill="#1E40AF" fill-opacity="0.9" />
-              <path d="M13 14L18 9L21 12V16L18 19L13 14Z" fill="#3B82F6" fill-opacity="0.7" />
+              <!-- T114：与 Login.vue 同一个 logo，同步改成品牌橙 -->
+              <path d="M7 14L12 9L17 14L12 19L7 14Z" fill="var(--sr-accent)" fill-opacity="0.95" />
+              <path d="M13 14L18 9L21 12V16L18 19L13 14Z" fill="var(--sr-accent)" fill-opacity="0.6" />
             </svg>
           </div>
           <!-- T72 §2：同为模板残留的英文占位名（移动端 Logo 旁）→ 项目自称 -->

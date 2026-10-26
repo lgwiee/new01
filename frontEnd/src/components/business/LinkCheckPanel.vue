@@ -336,7 +336,7 @@ function formatDateTime(v) {
   margin-left: auto;
   padding: 5px 12px;
   font-size: 0.8125rem;
-  color: #0f766e;
+  color: #ea580c;
   background: #fff;
   border: 1px solid #99f6e4;
   border-radius: 999px;
@@ -357,7 +357,7 @@ function formatDateTime(v) {
 .lc__refreshMsg {
   margin: 0 0 10px;
   font-size: 0.8125rem;
-  color: #0f766e;
+  color: #ea580c;
   background: #f0fdfa;
   border: 1px solid #ccfbf1;
   border-radius: 8px;

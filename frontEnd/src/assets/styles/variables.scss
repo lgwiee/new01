@@ -39,3 +39,29 @@ $success-color: #22c55e;
 $warning-color: #eab308;
 $danger-color: #ef4444;
 $info-color: #78716c;
+
+// ── T114：语义别名（新代码请用这一组）─────────────────────────────────
+//
+// 为什么加别名而不是改名：上面那批名字（$text-primary / $border-color）已经被
+// 全仓 22 处引用着，改名要同时改调用点，收益是 0、风险是"漏改一处编译不过"。
+// 别名指向同一份变量，值只有一份真相，改上面的定义下面自动跟着变。
+//
+// 命名口径按"这个颜色是干什么的"而不是"它长什么样"：
+//   $text-strong  —— 标题、金额、需要压住视线的主文字（#18181b）
+//   $text-body    —— 正文（#57534e）
+//   $text-muted   —— 说明、placeholder、次要标注（#a8a29e）
+//   $border       —— 卡片/分隔线的默认描边（#e7e5e4）
+//   $border-hover —— 描边在被 hover 时的加深档（#d6d3d1）
+$text-strong: $text-primary;
+$text-body: $text-secondary;
+$border: $border-color;
+
+// 暖色调的"洗淡底色"：橙色系的极浅档，用于面板底、hover 底。
+// 单独定义是因为它既不是纯白也不是边框色，属于品牌色稀释后的第四档。
+$accent-wash: #fff7ed;
+$accent-wash-strong: #ffedd5;
+
+// 语义化的状态色（T114：登录页错误条等场景用，避免各页面自己挑红）
+$danger-bg: #fef2f2;
+$danger-border: #fecaca;
+$danger-text: #dc2626;

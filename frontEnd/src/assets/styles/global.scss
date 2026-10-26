@@ -1,5 +1,71 @@
+@use 'sass:color';
+@use './variables.scss' as *;
+
 * {
   margin: 0;
   padding: 0;
   box-sizing: border-box;
+}
+
+// ============================================
+// T114：把设计系统镜像成 CSS 自定义属性
+// ============================================
+//
+// 为什么需要这一层：SCSS 变量在编译期就没了，纯 .css 文件（比如登录页的
+// views/login/index.css）根本用不了 $text-strong —— 这就是它当初另起一套
+// teal 配色的技术原因。
+//
+// 这里每个值都**直接取自 variables.scss**（#{$var} 插值），不是抄一遍常量。
+// 所以颜色只有一份真相源：改 variables.scss，下面全部跟着变，不存在
+// "scss 变量改了但 css 变量还是旧色"这种漂移。
+//
+// 新代码两种写法都行：
+//   .vue 的 <style lang="scss"> → 直接用 $text-strong
+//   .css 文件 / 内联 style     → 用 var(--sr-text-strong)
+:root {
+  --sr-bg-primary: #{$bg-primary};
+  --sr-bg-secondary: #{$bg-secondary};
+  --sr-bg-card: #{$bg-card};
+  --sr-bg-hover: #{$bg-hover};
+
+  --sr-text-strong: #{$text-strong};
+  --sr-text-body: #{$text-body};
+  --sr-text-muted: #{$text-muted};
+
+  --sr-accent: #{$accent-primary};
+  --sr-accent-light: #{$accent-secondary};
+  --sr-accent-dark: #{$accent-dark};
+  --sr-accent-wash: #{$accent-wash};
+  --sr-accent-wash-strong: #{$accent-wash-strong};
+
+  // 半透明场景需要"三元组"形式的通道值：rgba(var(--sr-accent-rgb), .12)
+  // 不能写成 rgb(var(--sr-accent) / 12%)，那个在旧 WebView 上会整条失效。
+  //
+  // 用 color.channel() 而不是 red()/green()/blue()：后者在 sass 1.79+ 已废弃，
+  // 每次 build 都会刷 6 条 DEPRECATION，把真正的报错淹掉。
+  --sr-accent-rgb:
+    #{color.channel($accent-primary, 'red', $space: rgb)},
+    #{color.channel($accent-primary, 'green', $space: rgb)},
+    #{color.channel($accent-primary, 'blue', $space: rgb)};
+  --sr-strong-rgb:
+    #{color.channel($text-strong, 'red', $space: rgb)},
+    #{color.channel($text-strong, 'green', $space: rgb)},
+    #{color.channel($text-strong, 'blue', $space: rgb)};
+
+  --sr-border: #{$border};
+  --sr-border-hover: #{$border-hover};
+
+  --sr-danger-text: #{$danger-text};
+  --sr-danger-bg: #{$danger-bg};
+  --sr-danger-border: #{$danger-border};
+
+  --sr-radius-sm: #{$radius-sm};
+  --sr-radius-md: #{$radius-md};
+  --sr-radius-lg: #{$radius-lg};
+  --sr-radius-xl: #{$radius-xl};
+
+  --sr-shadow-sm: #{$shadow-sm};
+  --sr-shadow-md: #{$shadow-md};
+  --sr-shadow-lg: #{$shadow-lg};
+  --sr-shadow-xl: #{$shadow-xl};
 }

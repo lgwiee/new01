@@ -6,6 +6,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.smartrecruit.admin.client.CollectorClient;
 import com.smartrecruit.admin.client.JobFeignClient;
+import com.smartrecruit.admin.config.CrawlTimingProperties;
 import com.smartrecruit.admin.dto.CrawlStartRequest;
 import com.smartrecruit.admin.entity.CrawlTask;
 import com.smartrecruit.admin.mapper.CrawlTaskMapper;
@@ -17,6 +18,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -45,6 +47,15 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
     private final CollectorClient collectorClient;
     private final JobFeignClient jobFeignClient;
     private final ObjectMapper objectMapper;
+
+    /**
+     * T115：详情间隔与批大小的唯一来源。
+     *
+     * <p>为什么详情间隔要独立于 {@link CrawlStartRequest#getDelayMin()}/{@code delayMax}
+     * （那两个是 3–5s 的<b>翻页</b>间隔）：详情接口的风控红线是 15–25s，
+     * 两者差着一个量级，混用一个参数迟早会被"顺手调小"调穿。
+     */
+    private final CrawlTimingProperties timing;
 
     /**
      * 单线程执行器：同一时刻只跑一个采集任务，后来的排队。
@@ -106,6 +117,10 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
 
     @Override
     public CrawlTask start(CrawlStartRequest request, String authorization) {
+        // T115：未知字段必须在最前面拦掉。
+        // 放在 query/platform 校验之后也行，但"你把 count 写成了 targetCount"是**最根本**的错，
+        // 先报它，用户才不会被后面的连带错误（比如按默认条数算出来的页数）带偏。
+        request.rejectUnknownFields();
         if (request.getQuery() == null || request.getQuery().isBlank()) {
             throw new IllegalArgumentException("搜索关键词不能为空");
         }
@@ -122,6 +137,16 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
         int targetCount;
         int pages;
         if (request.getCount() != null) {
+            // T115：count<=0 不再被 clamp 悄悄改成 1。
+            // 改造前的行为是 clamp(0, 1, 100) = 1 —— 用户写了 0，系统一声不响按 1 条跑，
+            // 与"静默走默认值"是同一类错误。上限仍保留 clamp（100 是前端 :max，
+            // 超了截到 100 是可解释的；而为 0 或负数没有任何合理解释）。
+            if (request.getCount() <= 0) {
+                throw new IllegalArgumentException(
+                        "count 必须是正整数（当前传的是 " + request.getCount() + "）。"
+                                + "想要 5 条就传 {\"count\": 5}；不想指定就别传这个字段，"
+                                + "服务端会按默认 " + DEFAULT_TARGET_COUNT + " 条处理");
+            }
             targetCount = clamp(request.getCount(), 1, MAX_TARGET_COUNT);
             pages = pagesFor(targetCount, pageSize);
         } else if (request.getPages() != null) {
@@ -240,8 +265,13 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
                 }
                 int requestCount = Math.min(remaining, pageSize);
 
+                // T115：**一律先只拿列表**（with_detail=false）。
+                // 改造前带 JD 时这里传的是 true，一次请求要等采集端把 15 条详情全补完
+                // （15–25s × 15 ≈ 225–375s），一个 180s 的读超时必然把它打死 —— 那就是 id=73。
+                // 现在详情改由下面按批逐条打 /api/jobs/detail：请求次数不变、间隔不变（风险不增），
+                // 但每次 HTTP 都很短，且失败只影响一批。
                 CollectorClient.PageResult pageResult = collectorClient.searchPage(
-                        task.getQuery(), task.getCity(), page, platform, requestCount, withDetail);
+                        task.getQuery(), task.getCity(), page, platform, requestCount, false);
                 List<Map<String, Object>> items = pageResult.getItems();
 
                 if (items.isEmpty()) {
@@ -252,29 +282,53 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
                 }
                 fetched += items.size();
 
-                Map<String, Object> result = ingest(items, authorization);
-                inserted += intOf(result, "inserted");
-                duplicated += intOf(result, "duplicated");
-                failed += intOf(result, "failed");
-                // T108：job-service 现在会回报"新增里带 JD 的有几条"。
-                // 老版本 job-service 的响应里没有这个键，intOf 返回 0 —— 不会炸，
-                // 只是这一列显示 0，与"确实一条没抓到"看起来一样，属于已知的兼容代价。
-                withJd += intOf(result, "withJd");
+                if (!withDetail) {
+                    // ── 旧路径：不带详情时一字未改（工单验收第 3 条要求"耗时不变"）──
+                    Map<String, Object> result = ingest(items, authorization);
+                    inserted += intOf(result, "inserted");
+                    duplicated += intOf(result, "duplicated");
+                    failed += intOf(result, "failed");
+                    // T108：job-service 会回报"新增里带 JD 的有几条"。
+                    // 老版本 job-service 的响应里没有这个键，intOf 返回 0 —— 不会炸，
+                    // 只是这一列显示 0，与"确实一条没抓到"看起来一样，属于已知的兼容代价。
+                    withJd += intOf(result, "withJd");
 
-                // 每页都回写进度，前端轮询就能看到实时结果，不用等任务结束
-                updateProgress(taskId, fetched, inserted, duplicated, failed, withJd);
+                    // 每页都回写进度，前端轮询就能看到实时结果，不用等任务结束
+                    updateProgress(taskId, fetched, inserted, duplicated, failed, withJd);
+                } else {
+                    // ── T115 新路径：把这一页按 5 条一批切开，逐批补 JD + 入库 ──
+                    // 单批最坏 5×25+60 ≈ 185s，任何一次调用都不会撞读超时；
+                    // 某批崩了只 failed += 这一批的条数，后面的批照跑（改造前是一崩全崩，0 条入库）。
+                    List<List<Map<String, Object>>> batches = partition(items, timing.getDetailBatchSize());
+                    boolean stoppedByValve = false;
+                    for (int batchNo = 1; batchNo <= batches.size(); batchNo++) {
+                        if (cancelled.contains(taskId)) {
+                            finish(taskId, CrawlTask.STATUS_STOPPED,
+                                    targetCount, fetched, inserted, duplicated, failed, withJd, "任务被手动停止");
+                            return;
+                        }
 
-                // T108：安全阀检查放在入库<b>之后</b>。
-                // 采集端中止时，页面上那批列表数据是完整的（只是后面的 JD 没补上），
-                // 先入库再停，才不会把"已经拿到手的十五条岗位"白白丢掉。
-                if (withDetail) {
-                    String aborted = pageResult.getAborted();
-                    if (aborted != null) {
-                        abortReason = aborted;
-                        log.warn("带 JD 采集被安全阀中止：taskId={}, page={}, 原因={}, 本页尝试={}, 成功={}",
-                                taskId, page, aborted,
-                                pageResult.getDetailAttempted(), pageResult.getDetailOk());
-                        // 不能再往下翻页：风控状态下继续请求只会把账号问题拖得更严重。
+                        BatchOutcome outcome = enrichAndIngest(
+                                batches.get(batchNo - 1), authorization, taskId,
+                                page, batchNo, batches.size());
+
+                        inserted += outcome.inserted;
+                        duplicated += outcome.duplicated;
+                        failed += outcome.failed;
+                        withJd += outcome.withJd;
+                        updateProgress(taskId, fetched, inserted, duplicated, failed, withJd);
+
+                        if (outcome.abortReason != null) {
+                            abortReason = outcome.abortReason;
+                            log.warn("带 JD 采集被安全阀中止：taskId={}, page={}, batch={}/{}, 原因={}",
+                                    taskId, page, batchNo, batches.size(), outcome.abortReason);
+                            // 不能再往下打/翻页：风控状态下继续请求只会把账号问题拖得更严重。
+                            stoppedByValve = true;
+                            break;
+                        }
+                    }
+                    // 本页最后一批的成功/失败统计已在批内入库，这里只负责跳出外层翻页循环
+                    if (stoppedByValve) {
                         break;
                     }
                 }
@@ -316,6 +370,131 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
         } finally {
             cancelled.remove(taskId);
         }
+    }
+
+    // ==================== T115：带 JD 的分批执行 ====================
+
+    /**
+     * 把一页切成每批 size 条。
+     *
+     * <p>包级可见（而不是 private）是为了让单测能直接把切分结果钉死：
+     * 15 条 / 5 → 3 批；13 条 / 5 → 5、5、3（最后一批允许不满）。
+     * 这个"最后一批不满也要照跑"的行为是有意的 —— 丢掉尾巴等于目标 15 条只拿 12 条。
+     *
+     * @param size 每批条数；&lt;=0 时按 1 处理（不至于死循环，也不会返回空批）
+     */
+    static <T> List<List<T>> partition(List<T> source, int size) {
+        if (source == null || source.isEmpty()) {
+            return List.of();
+        }
+        int batchSize = Math.max(1, size);
+        List<List<T>> batches = new ArrayList<>((source.size() + batchSize - 1) / batchSize);
+        for (int i = 0; i < source.size(); i += batchSize) {
+            batches.add(new ArrayList<>(source.subList(i, Math.min(i + batchSize, source.size()))));
+        }
+        return batches;
+    }
+
+    /**
+     * 给一批岗位补 JD，然后把这一批入库（T115）。
+     *
+     * <h3>失败边界（工单第 2 条）</h3>
+     * <ul>
+     *   <li><b>补 JD 阶段出错</b>：不丢数据 —— 列表本身是好的，继续入库（JD 缺几条 &lt; 一条岗位都没有）；</li>
+     *   <li><b>入库阶段出错</b>：这一批真的没了，{@code failed += 这一批条数}，然后<b>继续下一批</b>。
+     *       改造前的写法是一页一入库，一条 SQL 炸了整页 15 条全丢、整个任务变失败；</li>
+     *   <li><b>风控 / 掉登录 / 限频</b>：{@link CollectorClient.DetailResult#shouldAbort()} 置位，
+     *       把原因带回上层，由上层终止整个任务（但仍先把本批已拿到的列表入库）。</li>
+     * </ul>
+     *
+     * <h3>间隔</h3>
+     * 批内两条详情之间等 {@code timing.getDetailDelayMin/MaxSeconds()}（默认 15–25s）——
+     * 这是采集端的风控红线，不是可调的性能参数，所以由配置兜住而不是由请求传。
+     */
+    private BatchOutcome enrichAndIngest(List<Map<String, Object>> batch, String authorization,
+                                         Long taskId, int page, int batchNo, int batchTotal) {
+        BatchOutcome outcome = new BatchOutcome();
+        long startedAt = System.currentTimeMillis();
+        int detailOk = 0;
+        int detailFailed = 0;
+        int skippedNoId = 0;
+        boolean first = true;
+
+        try {
+            for (Map<String, Object> item : batch) {
+                String securityId = textOf(item.get("security_id"));
+                if (securityId.isEmpty()) {
+                    // 采集端同样是"拿不到 security_id 就跳过"，这里口径保持一致
+                    skippedNoId++;
+                    continue;
+                }
+                if (!first) {
+                    // 第一条不打间隔：刚拿完列表，紧接着打一条详情不算高频。
+                    sleepRandom(timing.getDetailDelayMinSeconds(), timing.getDetailDelayMaxSeconds());
+                }
+                first = false;
+
+                CollectorClient.DetailResult detail = collectorClient.fetchDetail(securityId);
+                if (detail.isOk()) {
+                    // 键名与采集端 with_detail 路径写的一模一样（description / jd_source），
+                    // 这样 job-service 的入库逻辑不用区分"是采集端补的还是管理端补的"。
+                    item.put("description", detail.getDescription());
+                    item.put("jd_source", "detail");
+                    detailOk++;
+                } else if (detail.shouldAbort()) {
+                    outcome.abortReason = detail.getHumanMessage();
+                    break;
+                } else {
+                    item.put("jd_error", detail.getErrorCode());
+                    detailFailed++;
+                    log.info("单条详情未取到，跳过：taskId={}, batch={}/{}, code={}, 原因={}",
+                            taskId, batchNo, batchTotal, detail.getErrorCode(), detail.getHumanMessage());
+                }
+            }
+        } catch (Exception e) {
+            // 走到这里说明是"意料之外"的错误（网络抖、解析炸）。
+            // 仍然继续入库：把已经拿到的列表丢掉，比"这批 JD 不全"糟得多。
+            log.warn("补 JD 阶段异常，本批继续入库：taskId={}, page={}, batch={}/{}",
+                    taskId, page, batchNo, batchTotal, e);
+        }
+
+        try {
+            Map<String, Object> result = ingest(batch, authorization);
+            outcome.inserted = intOf(result, "inserted");
+            outcome.duplicated = intOf(result, "duplicated");
+            outcome.failed = intOf(result, "failed");
+            outcome.withJd = intOf(result, "withJd");
+        } catch (Exception e) {
+            // 入库失败才真的丢数据 —— 按工单口径记满这一批，下一批继续跑。
+            outcome.failed = batch.size();
+            log.error("分批入库失败，丢弃本批 " + batch.size() + " 条并继续下一批：taskId=" + taskId
+                    + ", page=" + page + ", batch=" + batchNo + "/" + batchTotal, e);
+        }
+
+        log.info("带 JD 分批：taskId={}, page={}, batch {}/{}, 本批 {} 条, 补到 JD {} 条, 详情失败 {} 条, "
+                        + "无 security_id {} 条, 新增 {}, 重复 {}, 失败 {}, 本批耗时 {}s",
+                taskId, page, batchNo, batchTotal, batch.size(), detailOk, detailFailed, skippedNoId,
+                outcome.inserted, outcome.duplicated, outcome.failed,
+                (System.currentTimeMillis() - startedAt) / 1000);
+
+        return outcome;
+    }
+
+    /** 一批的执行结果（累计进任务总数用）。 */
+    private static class BatchOutcome {
+        private int inserted;
+        private int duplicated;
+        private int failed;
+        private int withJd;
+        /** 非 null = 风控/掉登录/限频，上层要终止整个任务。 */
+        private String abortReason;
+    }
+
+    private static String textOf(Object value) {
+        if (value == null) {
+            return "";
+        }
+        return String.valueOf(value).trim();
     }
 
     /**
@@ -414,7 +593,8 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
         return Math.max(min, Math.min(value, max));
     }
 
-    private void sleepRandom(double min, double max) {        double lo = Math.max(0.5, Math.min(min, max));
+    private void sleepRandom(double min, double max) {
+        double lo = Math.max(0.5, Math.min(min, max));
         double hi = Math.max(lo, Math.max(min, max));
         long millis = (long) ((lo + Math.random() * (hi - lo)) * 1000);
 

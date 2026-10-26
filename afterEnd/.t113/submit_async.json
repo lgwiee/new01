@@ -1,0 +1,12 @@
+HTTP 202  提交耗时 72ms
+{
+  "code": 200,
+  "message": "操作成功",
+  "data": {
+    "taskId": "8530ecb5bc5447c69e0dbc133888df9e",
+    "total": 5,
+    "status": "running",
+    "pollUrl": "/api/job/admin/jobs/backfill-jd/8530ecb5bc5447c69e0dbc133888df9e",
+    "note": null
+  }
+}

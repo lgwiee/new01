@@ -1,5 +1,6 @@
 package com.smartrecruit.job.client;
 
+import com.smartrecruit.job.dto.BossDetailResponse;
 import com.smartrecruit.job.dto.BossJobItem;
 import com.smartrecruit.job.dto.BossSearchResponse;
 import com.smartrecruit.job.dto.IngestRequest;
@@ -12,6 +13,7 @@ import org.springframework.web.client.RestClientResponseException;
 import org.springframework.web.util.UriComponentsBuilder;
 
 import java.net.URI;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.List;
@@ -132,6 +134,74 @@ public class BossApiClient {
 
         List<BossJobItem> items = response.getData();
         return items == null ? Collections.emptyList() : items;
+    }
+
+    /**
+     * T113：探测采集端是否具备「按 security_id 取单条详情」的能力。
+     *
+     * <h3>为什么探测 {@code /openapi.json}，而不是直接发一次详情请求试</h3>
+     * 直接试会<b>消耗一次真实详情额度</b>（15~25s 的等待 + 一次风控暴露），
+     * 而失败时还分不清"端点不存在"和"这条岗位取不到"。
+     * FastAPI 自带 {@code /openapi.json}，读它只是本机一个 JSON GET，
+     * <b>不触发任何采集</b>、不消耗任何额度 —— 是这件事上唯一零成本的探法。
+     *
+     * <h3>为什么不缓存探测结果</h3>
+     * 缓存要失效策略：采集端重启后能力会变，而本服务不知道对方什么时候重启。
+     * 每批探测一次的代价是一次本机 HTTP（几毫秒），比"缓存了 true 但对方其实没升级"
+     * 导致的整批失败便宜得多。调用点也只在真要打详情之前——没有 BOSS 目标时根本不问。
+     *
+     * @return true = 采集端有该端点（可以只为目标岗位打详情）
+     */
+    public boolean supportsPerIdDetail() {
+        try {
+            String json = bossRestClient.get()
+                    .uri(URI.create(baseUrl + "/openapi.json"))
+                    .retrieve()
+                    .body(String.class);
+            boolean supported = json != null && json.contains("\"/api/jobs/detail\"");
+            log.info("[T113] 采集端能力探测：/api/jobs/detail = {}", supported ? "可用" : "缺失");
+            return supported;
+        } catch (Exception e) {
+            // 探测失败（采集端没起 / 老版本 FastAPI 没开 docs）一律当"不支持"：
+            // 退回 with_detail 前缀模式，功能仍然可用，只是慢。
+            log.warn("[T113] 采集端能力探测失败，退回批量前缀模式：{}", e.getMessage());
+            return false;
+        }
+    }
+
+    /**
+     * T113：按 {@code security_id} 取单条详情。
+     *
+     * <p><b>限流不在这里做</b>：本方法是一次原子调用，调用方
+     * （{@code JobIngestServiceImpl}）负责在两次调用之间等 15~25s。
+     * 在这里 sleep 会让"重试一次"和"跑一批"都变得无法预测。
+     *
+     * @param securityId 列表 item 里的 {@code security_id}（约 200 字符的加密串）
+     * @return 带 {@code description}（JD 正文）的 item；正文过短时采集端会回 ok=false
+     * @throws IllegalStateException 采集端报错（含 409 风控 —— 上层必须<b>停止</b>而不是重试）
+     */
+    public BossJobItem detailBySecurityId(String securityId) {
+        if (securityId == null || securityId.isBlank()) {
+            throw new IllegalArgumentException("security_id 为空，无法取详情");
+        }
+        URI uri = URI.create(baseUrl + "/api/jobs/detail?security_id="
+                + URLEncoder.encode(securityId, StandardCharsets.UTF_8));
+        BossDetailResponse response;
+        try {
+            response = bossRestClient.get()
+                    .uri(uri)
+                    .retrieve()
+                    .body(BossDetailResponse.class);
+        } catch (RestClientResponseException e) {
+            // 与 search 同一套翻译：409 是风控，看到就停，不要重试。
+            throw new IllegalStateException(describeCollectorError(e), e);
+        }
+        if (response == null || !Boolean.TRUE.equals(response.getOk()) || response.getData() == null) {
+            String reason = response == null || response.getError() == null
+                    ? "空响应" : response.getError().describe();
+            throw new IllegalStateException("详情未取到：" + reason);
+        }
+        return response.getData();
     }
 
     /**

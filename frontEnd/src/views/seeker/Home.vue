@@ -537,10 +537,10 @@ const toggleTheme = () => {
 <style scoped>
 /* ===== CSS Variable System ===== */
 .home {
-  --brand: #0f766e;
-  --brand-hover: #0d9488;
-  --brand-bg: #f0fdfa;
-  --brand-border: #ccfbf1;
+  --brand: #ea580c;
+  --brand-hover: #f97316;
+  --brand-bg: #fff7ed;
+  --brand-border: #fed7aa;
   --bg: #fafaf8;
   --bg-alt: #f5f4f0;
   --bg-card: #ffffff;

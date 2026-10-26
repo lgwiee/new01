@@ -1,6 +1,11 @@
 package com.smartrecruit.admin.dto;
 
+import com.fasterxml.jackson.annotation.JsonAnySetter;
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import lombok.Data;
+
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 /**
  * 启动一次采集任务。
@@ -82,4 +87,49 @@ public class CrawlStartRequest {
      * 详情间隔由采集端自己的 {@code detail_delay_min/max}（默认 4.0/6.0）控制，两套参数各管一段。
      */
     private Boolean withDetail = false;
+
+    /**
+     * T115：装 {@code request} 里那些"本类根本没有"的字段。
+     *
+     * <h3>为什么需要它</h3>
+     * 2026-10-26 实测踩到的坑：把目标条数写成了 {@code targetCount}（正确字段名是 {@code count}），
+     * Jackson 默认 {@code FAIL_ON_UNKNOWN_PROPERTIES=false}，于是这个字段被<b>静默丢掉</b>，
+     * 任务按默认 30 条跑完 —— 页面上看起来"成功了"，但条数完全不是要的那个数，
+     * 且没有任何地方能看出入参被忽略。这种"静默走默认值"比报错难查得多。
+     *
+     * <p>这里不改成全局 {@code FAIL_ON_UNKNOWN_PROPERTIES=true}：那是所有服务的所有 DTO 一起变严格，
+     * 前端随便多带一个字段就会全线 400。收在本 DTO 上，影响面只有这个接口。
+     */
+    private final Map<String, Object> unknownFields = new LinkedHashMap<>();
+
+    /** Jackson 遇到未知字段时回调（只记录，抛异常交给 {@link #rejectUnknownFields()} 统一处理）。 */
+    @JsonAnySetter
+    public void captureUnknownField(String name, Object value) {
+        unknownFields.put(name, value);
+    }
+
+    /** 未知字段清单。{@code @JsonIgnore} 是为了不让它出现在任何序列化结果里（本类只做入参，纯属防御）。 */
+    @JsonIgnore
+    public Map<String, Object> getUnknownFields() {
+        return unknownFields;
+    }
+
+    /**
+     * 出现未知字段就拒绝（由 service 在 {@code start()} 入口调用 → 全局异常处理器翻成 {@code code=400}）。
+     *
+     * <p>消息里必须同时给出三样东西，否则用户还是不知道怎么改：
+     * ① 他写了哪些不认识的字段；② 这个接口认哪些字段；③ 最常被写错的那个（{@code targetCount}）该怎么写。
+     */
+    public void rejectUnknownFields() {
+        if (unknownFields.isEmpty()) {
+            return;
+        }
+        String hint = unknownFields.containsKey("targetCount")
+                ? "条数的字段名是 count，不是 targetCount。"
+                : "";
+        throw new IllegalArgumentException(
+                "请求包含本接口不认识的字段：" + String.join("、", unknownFields.keySet())
+                        + "。" + hint
+                        + "可用字段：query、city、count、pages、platform、delayMin、delayMax、withDetail");
+    }
 }

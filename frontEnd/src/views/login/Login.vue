@@ -250,9 +250,11 @@ const handleRegister = async (formEl) => {
       <div class="login-leftTop">
         <div class="login-brandMark">
           <svg width="28" height="28" viewBox="0 0 28 28" fill="none">
-            <rect width="28" height="28" rx="7" fill="white" fill-opacity="0.15" />
-            <path d="M7 14L12 9L17 14L12 19L7 14Z" fill="white" fill-opacity="0.9" />
-            <path d="M13 14L18 9L21 12V16L18 19L13 14Z" fill="white" fill-opacity="0.5" />
+            <!-- T114：原来两个 path 都是 fill="white" + opacity，那是深色底时代的写法；
+                 现在左侧改成暖白底，白色图标会直接消失，所以改用品牌橙。 -->
+            <rect width="28" height="28" rx="7" fill="var(--sr-accent)" fill-opacity="0.12" />
+            <path d="M7 14L12 9L17 14L12 19L7 14Z" fill="var(--sr-accent)" fill-opacity="0.95" />
+            <path d="M13 14L18 9L21 12V16L18 19L13 14Z" fill="var(--sr-accent)" fill-opacity="0.55" />
           </svg>
         </div>
         <!-- T72 §2：品牌名从模板残留的 "Nexus" 改成项目自己的中文自称。
@@ -286,8 +288,9 @@ const handleRegister = async (formEl) => {
         <div class="login-mobileLogo">
           <div class="login-mobileLogoIcon">
             <svg width="20" height="20" viewBox="0 0 28 28" fill="none">
-              <path d="M7 14L12 9L17 14L12 19L7 14Z" fill="#1E40AF" fill-opacity="0.9" />
-              <path d="M13 14L18 9L21 12V16L18 19L13 14Z" fill="#3B82F6" fill-opacity="0.7" />
+              <!-- T114：原来是 1E40AF / 3B82F6 两个蓝，与全站橙系不同族 -->
+              <path d="M7 14L12 9L17 14L12 19L7 14Z" fill="var(--sr-accent)" fill-opacity="0.95" />
+              <path d="M13 14L18 9L21 12V16L18 19L13 14Z" fill="var(--sr-accent)" fill-opacity="0.6" />
             </svg>
           </div>
           <!-- T72 §2：同为模板残留的英文占位名，一并换成项目自称 -->
