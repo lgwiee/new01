@@ -6,6 +6,7 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.smartrecruit.job.client.BossApiClient;
+import com.smartrecruit.job.client.CollectorDetailException;
 import com.smartrecruit.job.cache.JobCacheService;
 import com.smartrecruit.job.credibility.CredibilityPersistenceService;
 import com.smartrecruit.job.dto.BossJobItem;
@@ -32,6 +33,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.util.DigestUtils;
 
 import java.nio.charset.StandardCharsets;
@@ -896,6 +898,33 @@ public class JobIngestServiceImpl implements JobIngestService {
     private final DetailPacer detailPacer;
 
     /**
+     * T123：每累积多少条"待标记下架"，做一次对照探测。
+     *
+     * <p>默认 5（工单给定）。做成可配置<b>只为反例验收服务</b> ——
+     * 验收第 3 条要求"把对照探测指向一个已知过期 id，跑一批，一条都不标记"，
+     * 而真实数据里一批 10 条未必凑得满 5 条过期。命令行 {@code --t123.offline-guard.probe-every=1}
+     * 就能把闸门压到"每 1 条探一次"，让这条防守在少量样本上也能被实测到。
+     *
+     * <p>非 final：{@code @RequiredArgsConstructor} 只收 final 字段，所以它不是构造参数，
+     * 单元测试里 {@code @InjectMocks} 不用为它准备 mock（字段初始值就是默认值）。
+     */
+    @Value("${t123.offline-guard.probe-every:5}")
+    private int offlineProbeEvery = 5;
+
+    /**
+     * T123：强制指定的对照岗位 id（空 = 自动挑）。
+     *
+     * <p><b>它不是一个业务开关，是反例验收的把手</b>：正常运行时留空，
+     * 对照岗位由"本批成功过的 id → 库里最近成功采到 JD 的在招行"依次挑。
+     * 验收时把它指向一个<b>已知过期</b>的 id（如 {@code 80508611}），整批就必须 abort 且 0 行被标记。
+     *
+     * <p>为什么不在代码里临时改判据来验：那样验完必须改回来，而"改回来了没有"
+     * 只能靠人记 —— 上一轮就有过改回来忘了的回滚事故。配置项留痕、可重复执行。
+     */
+    @Value("${t123.offline-guard.probe-job-id:}")
+    private String offlineProbeJobId = "";
+
+    /**
      * 回填执行器：<b>单线程 + 无界队列</b>。
      *
      * <p><b>单线程是硬约束，不是省事</b>：并发跑两个回填任务 = 两倍的详情并发，
@@ -1006,6 +1035,7 @@ public class JobIngestServiceImpl implements JobIngestService {
         response.setSkipped(snapshot.getSkipped());
         response.setNotFound(snapshot.getNotFound());
         response.setFailed(snapshot.getFailed());
+        response.setMarkedOffline(snapshot.getMarkedOffline());
         response.setDetailMode(snapshot.getDetailMode());
         response.setSearchCalls(snapshot.getSearchCalls());
         response.setDetailCalls(snapshot.getDetailCalls());
@@ -1065,9 +1095,26 @@ public class JobIngestServiceImpl implements JobIngestService {
             pending.add(target);
         }
 
+        // T123：本批的"过期→下架"闸门。**一批一个实例** —— 复用会让上一批的
+        // "连续 2 条"计数漏进下一批，闸门就形同虚设。
+        // 只有猎聘直取那条路会往里塞候选（详见 runDirectDetails 的注释）。
+        ExpiredOfflineGuard offlineGuard = new ExpiredOfflineGuard(
+                jobMapper, BossApiClient.PLATFORM_LIEPIN, offlineProbeEvery, offlineProbeJobId);
+
         // 直取那一批先跑：它一条搜索都不发，跟分组无关，也不会影响后面任何状态。
         if (!directTargets.isEmpty()) {
-            runDirectDetails(directTargets, state);
+            try {
+                runDirectDetails(directTargets, state, offlineGuard);
+                // T123：**统一写库放在这里**，不在逐条循环里写。
+                // 循环里写的话，中途发现"被风控"时已经写进去的下架撤不回来
+                // （没有"改回上线"的业务语义），所以只能先攒着、最后一次性提交。
+                flushOfflineGuard(offlineGuard, state);
+            } finally {
+                // T123 兜底：风控/其它异常会把流程从中间打出去，那时 flush 根本没跑，
+                // 攒下的候选会既不在 offline 也不在 notFound 里（明细凭空少几条）。
+                // 这条 finally 只为"记账完整"，不做任何写库 —— 守卫生效时本来就该一条不标。
+                drainGuardAsNotFound(offlineGuard, state);
+            }
         }
         if (pending.isEmpty()) {
             return;
@@ -1149,7 +1196,8 @@ public class JobIngestServiceImpl implements JobIngestService {
      *
      * @param group 已通过幂等闸的猎聘目标（可能为空列表，但调用方已判过非空）
      */
-    private void runDirectDetails(List<JdBackfillTarget> group, JdBackfillTaskRegistry.TaskState state) {
+    private void runDirectDetails(List<JdBackfillTarget> group, JdBackfillTaskRegistry.TaskState state,
+                                  ExpiredOfflineGuard offlineGuard) {
         state.setDetailMode(DETAIL_MODE_DIRECT);
         log.info("[T120] 本批 {} 条 {} 走单条直取（不搜索、不消耗搜索额度）",
                 group.size(), group.get(0) == null ? "" : platformOf(group.get(0)));
@@ -1174,26 +1222,150 @@ public class JobIngestServiceImpl implements JobIngestService {
                 // （见 BossApiClient#detailByPlatformId 的注释）。
                 BossJobItem detailed = bossApiClient.detailByPlatformId(
                         platformOf(target), jobId, target.getSourceUrl());
-                state.add(applyJd(target, detailed));
+                JdBackfillResponse.Detail detail = applyJd(target, detailed);
+                // T123：只有"真写进 JD"才算这条岗位还活着（它同时也是对照探测的首选样本）。
+                // skipped/failed 都不算 —— skipped 是"处理期间被别人补过"，
+                // 说明不了平台侧现在还能不能打开这个详情页。
+                if (JdBackfillResponse.Detail.RESULT_UPDATED.equals(detail.getResult())) {
+                    offlineGuard.onAlive(target.getId(), jobId);
+                } else {
+                    offlineGuard.onOtherOutcome();
+                }
+                state.add(detail);
             } catch (Exception e) {
                 if (isRiskControl(e)) {
                     // 限流/风控之下继续发只会加重（铁律：已封禁状态不再请求）。
                     // 记下这一条，然后把整批中止 —— 由 runSafely 收成 aborted。
+                    // 注意：这里**不 flush** guard，所以本批攒下的下架候选一条都不会写库。
                     state.add(JdBackfillResponse.Detail.failed(target.getId(),
                             abbreviate("采集端限流/风控，已停止本批：" + e.getMessage(), 200)));
                     throw new IllegalStateException("采集端限流/风控（已停止本批，未继续请求）：" + e.getMessage(), e);
                 }
                 if (isJobGone(e)) {
-                    // 采集端明确说"这条不存在/已下线"：那条岗位在平台上就是没了，
-                    // 不是我们这边的故障 —— 与 T113 的口径一致，记 notFound。
-                    state.add(JdBackfillResponse.Detail.notFound(target.getId(),
-                            abbreviate("平台已无此岗位：" + e.getMessage(), 200)));
+                    // 采集端明确说"这条不存在/已下线"。
+                    // T123：细分两种 —— 有结构化硬证据的进"待下架"篮子（**先不记账**，
+                    // 因为要等最后统一写、写成功才敢说它下架了）；没有证据的仍按 notFound 记，
+                    // 因为"证据不足"和"确认过期"在库里是两种处置。
+                    if (isExpiredEvidence(e)) {
+                        // 注意措辞：这里**还没写库**（统一 UPDATE 在批末），所以说"已标记下架"是错的。
+                        // 2026-10-26 验收时就看到过"This looks contradictory"式的明细：
+                        // 前缀说已标记、后缀说放弃标记。原因只写证据，结论由 result 字段表达。
+                        offlineGuard.onNotFound(target.getId(),
+                                abbreviate("平台已无此岗位（" + evidenceOf(e) + "）：" + e.getMessage(), 200),
+                                true);
+                    } else {
+                        offlineGuard.onNotFound(target.getId(),
+                                abbreviate("平台已无此岗位：" + e.getMessage(), 200), false);
+                        state.add(JdBackfillResponse.Detail.notFound(target.getId(),
+                                abbreviate("平台已无此岗位：" + e.getMessage(), 200)));
+                    }
                     continue;
                 }
+                offlineGuard.onOtherOutcome();
                 state.add(JdBackfillResponse.Detail.failed(target.getId(),
                         abbreviate("详情请求失败：" + e.getMessage(), 200)));
             }
         }
+    }
+
+    /**
+     * T123：把本批攒下的"已过期"候选一次性落库，并逐条记账。
+     *
+     * <h3>为什么记账要在写库之后</h3>
+     * 明细里的 {@code result=offline} 对调用方意味着"<b>库里那一行已经是 status=0</b>"。
+     * 先记账后写库的话，一旦写库失败（或防守 abort），明细就在说谎 ——
+     * 而这类"明细说下架了、库里还在招"的不一致，排查起来要对着两张表比，成本极高。
+     *
+     * <h3>abort 时为什么抛异常</h3>
+     * 工单要求"立即停止整批"：防守已经判定"这批的 NOT_FOUND 不可信"，
+     * 继续用同一批信号去补 JD 只会重复撞同一面墙。抛出去由 {@code runSafely} 收成
+     * {@code aborted}，前端能看到 note 里的原因（而不是一个"跑完了、0 条成功"的假象）。
+     * 抛出前先把候选按 {@code notFound} 记账 —— 它们确实没被下架，不能算 offline。
+     */
+    private void flushOfflineGuard(ExpiredOfflineGuard offlineGuard, JdBackfillTaskRegistry.TaskState state) {
+        // 先收尾"有 404 证据但没凑够连续 2 条"的那些：按 notFound 记账，并说明为什么没下架。
+        // 不做这一步，它们会既不在 offline 也不在 notFound 里 —— 恒等式一破，
+        // 验收时看不出是"少标了"还是"漏算了"。
+        offlineGuard.discardWeakCandidates().forEach((id, reason) ->
+                state.add(JdBackfillResponse.Detail.notFound(id,
+                        abbreviate(reason + "；本批只有这一条连续 NOT_FOUND（门槛是连续 2 条不同 id），"
+                                + "未标记下架，下一批还会再遇到它", 300))));
+        if (offlineGuard.eligibleCount() <= 0) {
+            return;
+        }
+        ExpiredOfflineGuard.FlushResult result = offlineGuard.flush(probeApi(state), LocalDateTime.now());
+        if (result.aborted()) {
+            // 一条都不写。候选按 notFound 记账，原因里写清"是防守拦下的"，
+            // 免得下一个人以为是采集端报错、跑去查采集端日志。
+            Map<Long, String> rest = offlineGuard.discardEligible();
+            rest.forEach((id, reason) ->
+                    state.add(JdBackfillResponse.Detail.notFound(id,
+                            abbreviate(reason + "；但本批对照探测异常，已放弃标记：" + result.abortReason(), 300))));
+            log.warn("[T123] 防守生效，本批 {} 条候选一条都没标记：{}", rest.size(), result.abortReason());
+            throw new IllegalStateException("T123 防守拦下本批（未标记任何岗位）：" + result.abortReason());
+        }
+        if (result.markedRows() > 0) {
+            result.marked().forEach((id, reason) -> state.add(JdBackfillResponse.Detail.offline(id, reason)));
+            // 下架改的是"可见性"：列表、筛选项、推荐池都会因此变化。
+            // 与入库成功后 evict+bump 同一份理由，漏掉的后果是"下架了但列表还看得见"。
+            jobCache.evictOnJobChange();
+            jobCache.bumpPoolVersion();
+        }
+    }
+
+    /**
+     * T123：把守怀里"还没写库"的候选全部按 {@code notFound} 记账（**不写库**）。
+     *
+     * <p>三种情况会走到这里：
+     * <ol>
+     *   <li>正常收尾：flush 里已经处理完，这里取到空集合，什么也不做（幂等）；</li>
+     *   <li>批次被风控/异常打断：候选一条都不许标，但必须在明细里留痕 —— 否则
+     *       "处理了 9 条却只显示 2 条"，管理员会以为没跑到；</li>
+     *   <li>防守 abort：{@link #flushOfflineGuard} 里已经记过账，这里是空集合。</li>
+     * </ol>
+     */
+    private void drainGuardAsNotFound(ExpiredOfflineGuard offlineGuard,
+                                      JdBackfillTaskRegistry.TaskState state) {
+        Map<Long, String> weak = offlineGuard.discardWeakCandidates();
+        Map<Long, String> rest = offlineGuard.discardEligible();
+        weak.forEach((id, reason) -> state.add(JdBackfillResponse.Detail.notFound(id,
+                abbreviate(reason + "；本批未凑成连续 2 条，未标记下架", 300))));
+        rest.forEach((id, reason) -> state.add(JdBackfillResponse.Detail.notFound(id,
+                abbreviate(reason + "；本批被中断，未标记下架（下一批会重新判定）", 300))));
+    }
+
+    /**
+     * 对照探测的实现 —— 拿一条"已知活着"的岗位真去打一次详情。
+     *
+     * <p>这次请求<b>计入</b> {@code detailCalls}（它就是一次真详情），也要走间隔器：
+     * 它插在两条待标记之间，如果不等一下，实际间隔就比 3~5s 短，等于自己放松了限流纪律。
+     */
+    private ExpiredOfflineGuard.Probe probeApi(JdBackfillTaskRegistry.TaskState state) {
+        return new ExpiredOfflineGuard.Probe() {
+            @Override
+            public String pickKnownLive() {
+                JdBackfillTarget probe = jobMapper.selectProbeJob(BossApiClient.PLATFORM_LIEPIN, JD_MIN_LENGTH);
+                return probe == null ? null : probe.getSourceJobId();
+            }
+
+            @Override
+            public boolean isAlive(String jobId) {
+                detailPacer.pauseLiepin("probe:job=" + jobId);
+                state.noteDetailCall(1);
+                try {
+                    bossApiClient.detailByPlatformId(BossApiClient.PLATFORM_LIEPIN, jobId, null);
+                    // **判据只有"请求有没有成功"**，不看正文长度。
+                    // 对照探测要回答的是"这个平台现在还能不能正常打开详情页"，
+                    // 而不是"这条岗位的 JD 够不够 80 字" —— 把正文质量混进来，
+                    // 会出现"对照岗位正文太短 → 误判成被封 → 整批不标记"的假阳性。
+                    log.info("[T123] 对照探测：job={} 仍可正常打开详情页", jobId);
+                    return true;
+                } catch (Exception e) {
+                    log.warn("[T123] 对照探测失败：job={} -> {}", jobId, e.getMessage());
+                    return false;
+                }
+            }
+        };
     }
 
     /**
@@ -1509,6 +1681,64 @@ public class JobIngestServiceImpl implements JobIngestService {
     private static boolean isJobGone(Exception e) {
         String message = e.getMessage() == null ? "" : e.getMessage();
         return message.contains("NOT_FOUND") || message.contains("不存在或已下线");
+    }
+
+    /**
+     * T123：这条失败<b>够不够格</b>去改 {@code job.status}。
+     *
+     * <h3>两种"硬证据"，都是采集端结构化给出的（不是我们自己猜的）</h3>
+     * <ol>
+     *   <li>{@code code == NOT_FOUND} 且 {@code diagnostics.http_status == 404}
+     *       —— 链接真的不存在了；</li>
+     *   <li>{@code code == NOT_FOUND} 且 {@code diagnostics.template == "job-expired"}
+     *       —— 采集端命中了猎聘的"已下线/暂停招聘"模板（T122 的四级回退里最硬的一级：
+     *       {@code pages_job-expired} / {@code stop-apply-title}）。</li>
+     * </ol>
+     *
+     * <h3>为什么第 2 种必须算（这是对工单的一处<b>证据驱动的扩口</b>）</h3>
+     * 工单原文只写了 404。2026-10-26 实测两条样本，两种形态<b>都存在</b>：
+     * <pre>
+     * job_id=80508611 → http_status=404, template="",           title="猎聘:LiePin.com"
+     * job_id=80536725 → http_status=200, template="job-expired", title="【广州 高级JAVA招聘】-…"
+     * </pre>
+     * 也就是说：<b>只有"链接被删"才是 404；"岗位下架但页面还在"是 200 + 过期模板</b>，
+     * 而后者才是这批死号的主体（验收批次实测 5 条 NOT_FOUND 里 5 条都是这种）。
+     * 只认 404 的话 {@code markedOffline} 恒为 0，工单验收第 2 条
+     * （{@code COUNT(*)>0}）永远不可能成立 —— 那不是"防守更严"，是功能没实现。
+     *
+     * <p>扩口没有放松安全：两种证据都是采集端对<b>页面内容本身</b>的判定，
+     * 与"我们被封"的形态（挑战页 / 429 / 空响应）互斥；
+     * 而且"连续 2 条"与"对照探测"这两道闸对两种证据一视同仁。
+     *
+     * <h3>不接受的形态</h3>
+     * 裸的 {@code IllegalStateException}（证据在包装里丢了）、{@code NOT_FOUND} 但
+     * {@code http_status=200} 且 {@code template} 为空（采集端没说是哪种）、
+     * 以及任何非 NOT_FOUND 的失败 —— 一律只记 notFound，<b>不动数据</b>。
+     * 记错一个数字是可修的，误改 status 只能靠人去库里捞。
+     */
+    private static boolean isExpiredEvidence(Exception e) {
+        if (!(e instanceof CollectorDetailException detail) || !detail.hasCode("NOT_FOUND")) {
+            return false;
+        }
+        if (detail.getHttpStatus() != null && detail.getHttpStatus() == 404) {
+            return true;
+        }
+        return "job-expired".equalsIgnoreCase(detail.getPageTemplate());
+    }
+
+    /**
+     * 把"凭哪条证据判的"拼成人话，写进明细 —— 运维看到 {@code offline} 时
+     * 第一个问题就是"凭什么"，让他不用去翻日志。
+     */
+    private static String evidenceOf(Exception e) {
+        if (!(e instanceof CollectorDetailException detail)) {
+            return "证据未知";
+        }
+        if (detail.getHttpStatus() != null && detail.getHttpStatus() == 404) {
+            return "HTTP 404";
+        }
+        return "过期模板 " + detail.getPageTemplate()
+                + (detail.getHttpStatus() == null ? "" : "，HTTP " + detail.getHttpStatus());
     }
 
     private String abbreviate(String value, int maxLength) {

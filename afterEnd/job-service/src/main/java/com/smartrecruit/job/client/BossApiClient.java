@@ -255,9 +255,17 @@ public class BossApiClient {
             throw new IllegalStateException(describeCollectorError(e), e);
         }
         if (response == null || !Boolean.TRUE.equals(response.getOk()) || response.getData() == null) {
-            String reason = response == null || response.getError() == null
-                    ? "空响应" : response.getError().describe();
-            throw new IllegalStateException("详情未取到：" + reason);
+            if (response == null || response.getError() == null) {
+                throw new CollectorDetailException("详情未取到：空响应", null, null, null);
+            }
+            // T123：把 error.code 与 diagnostics.http_status 一起带上去。
+            // 异常消息的拼法与 T113/T120 完全一致（"详情未取到：" + describe()），
+            // 所以既有的 isJobGone / isRiskControl 文案判定一个字都不用改。
+            throw new CollectorDetailException(
+                    "详情未取到：" + response.getError().describe(),
+                    response.getError().getCode(),
+                    response.getError().httpStatus(),
+                    response.getError().template());
         }
         return response.getData();
     }

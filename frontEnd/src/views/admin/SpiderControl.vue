@@ -314,7 +314,7 @@ const offlineReasonText = computed(() => {
 // 页面只会显示"失败"。现在提交立刻拿到 taskId，用轮询看进度。
 const backfillForm = ref({ source: 'boss', limit: 5, onlyMissing: true })
 const backfillSubmitting = ref(false)
-/** 当前任务：{taskId,total,status,done,updated,skipped,notFound,failed,items[],elapsedMs,note,searchCalls,detailCalls} */
+/** 当前任务：{taskId,total,status,done,updated,skipped,notFound,failed,markedOffline,items[],elapsedMs,note,searchCalls,detailCalls} */
 const backfillTask = ref(null)
 /** 轮询句柄。2 秒一次：批次的每一条都要等 15~25 秒，2 秒的粒度足够细。 */
 let backfillTimer = null
@@ -340,7 +340,8 @@ const backfillSummary = computed(() => {
   const task = backfillTask.value
   if (!task) return ''
   return `已完成 ${task.done ?? 0}/${task.total ?? 0} · 成功 ${task.updated ?? 0}`
-    + ` · 未找到 ${task.notFound ?? 0} · 失败 ${task.failed ?? 0}`
+    + ` · 未找到 ${task.notFound ?? 0} · 已下架 ${task.markedOffline ?? 0}`
+    + ` · 失败 ${task.failed ?? 0}`
 })
 
 /** 逐条明细的四态文案与颜色（与后端 Detail.result 一一对应）。 */
@@ -349,6 +350,10 @@ const BACKFILL_TAG = {
   skipped: { text: '已跳过', type: 'info' },
   // 用 info 不用 danger：未找到通常是岗位下架，不是系统出错。
   notFound: { text: '未找到', type: 'info' },
+  // T123：已判定过期并落库下架（status=0 + offline_reason=job_expired）。
+  // 与「未找到」必须分开显示：那个是"没取到、原因未知"，这个是"确定了、并且已经改库"。
+  // 用 info 不用 danger —— 它同样不是故障。
+  offline: { text: '已下架', type: 'info' },
   failed: { text: '失败', type: 'danger' }
 }
 const backfillTagOf = (item) => BACKFILL_TAG[item?.result] || { text: item?.result || '-', type: 'info' }
@@ -402,7 +407,8 @@ const pollBackfill = async () => {
     if (res.data.status !== 'running') {
       stopBackfillPolling()
       if (res.data.status === 'done') {
-        ElMessage.success(`回填完成：成功 ${res.data.updated ?? 0} 条，未找到 ${res.data.notFound ?? 0} 条`)
+        ElMessage.success(`回填完成：成功 ${res.data.updated ?? 0} 条，未找到 ${res.data.notFound ?? 0} 条`
+          + `，已下架 ${res.data.markedOffline ?? 0} 条`)
       } else {
         ElMessage.warning(`回填中止：${res.data.note || '详见任务明细'}`)
       }

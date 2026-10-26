@@ -391,6 +391,70 @@ public interface JobMapper extends BaseMapper<Job> {
                      @Param("reason") String reason);
 
     /**
+     * T123：把"采集端确认已过期"的一批岗位落成下架（{@code offline_reason='job_expired'}）。
+     *
+     * <p>与 {@link #offlineBatch} 的两点差别，都不是随手加的：
+     * <ol>
+     *   <li><b>要 {@code miss_count + 1}</b>：这一列的口径就是"详情没命中的次数"
+     *       （见 {@code Job#missCount} 的注释）。过期页正是这个口径最典型的来源，
+     *       不累加的话，"被采过但打不开"的岗位与"从未采过"的岗位在库里没有区别，
+     *       以后想按 miss_count 排优先级补采就没了依据；</li>
+     *   <li><b>只对 {@code status=1} 生效</b>：与 {@code offlineBatch} 一致 ——
+     *       重复调用天然幂等，已经下架的行一个字节都不动（否则 {@code offline_at}
+     *       会被每次重跑刷新，"什么时候下架的"就永远说不清了）。</li>
+     * </ol>
+     *
+     * <p><b>调用方必须整批一次性提交</b>（T123 工单第 1.3 条）：这一批的标记要么全写、
+     * 要么全不写。中途发现"对照探测也 404"就整批不调用本方法 —— 因为已经写进去的
+     * 是撤销不了的（没有"改回上架"的业务语义，改回去等于把死号放回列表）。
+     *
+     * @param ids       待标记的岗位 id（调用方保证非空 —— 空列表拼出 {@code IN ()} 是语法错误）
+     * @param offlineAt 下架时刻（由调用方给同一个值，保证同批的 offline_at 完全一致）
+     * @param reason    下架原因，T123 用 {@code job_expired}
+     * @return 实际受影响行数（可能小于 ids.size()：其中有行已被别处下架）
+     */
+    @Update({
+            "<script>",
+            "UPDATE job SET status = 0, offline_reason = #{reason}, offline_at = #{offlineAt},",
+            "       miss_count = IFNULL(miss_count, 0) + 1, updated_at = #{offlineAt}",
+            " WHERE status = 1 AND id IN",
+            "<foreach collection='ids' item='id' open='(' separator=',' close=')'>#{id}</foreach>",
+            "</script>"
+    })
+    int offlineExpiredBatch(@Param("ids") List<Long> ids,
+                            @Param("offlineAt") LocalDateTime offlineAt,
+                            @Param("reason") String reason);
+
+    /**
+     * T123：挑一条"已知活着"的岗位，作为对照探测的目标。
+     *
+     * <p>为什么需要它：判"这批 NOT_FOUND 是真过期"还是"我们被封了"，唯一的区分办法是
+     * <b>拿一条确定还活着的岗位去探一次</b> —— 它也被判 NOT_FOUND 就说明问题在我们这边。
+     * 这条对照必须从<b>库里</b>挑，不能从本批里挑：本批可能一条活的都没有（过期扎堆时正是如此）。
+     *
+     * <p>挑选口径：{@code status=1}（在招）+ {@code jd_text} 已达"有 JD"阈值
+     * （说明它<b>最近被成功采到过</b>，不是僵尸行）+ 有 {@code source_job_id}（能直取）。
+     * 排序按 {@code updated_at DESC} —— 取"刚被写过的那条"，它活着的概率最高。
+     *
+     * <p>返回 null 表示挑不出来（该平台还没有任何成功采到过 JD 的岗位）。
+     * <b>调用方必须把 null 当"无法对照"→ 不标记</b>，而不是"那就默认它活着"。
+     *
+     * @param source 平台键（{@code liepin}）
+     * @param minLen "有 JD"的字符数下界，与 {@code JobIngestServiceImpl.JD_MIN_LENGTH} 同值
+     */
+    @Select("SELECT id, source, title, city, "
+            + "       company_name AS companyName, "
+            + "       source_url   AS sourceUrl, "
+            + "       source_job_id AS sourceJobId, "
+            + "       CHAR_LENGTH(IFNULL(jd_text, '')) AS jdLen "
+            + "  FROM job "
+            + " WHERE source = #{source} AND status = 1 "
+            + "   AND CHAR_LENGTH(IFNULL(jd_text, '')) >= #{minLen} "
+            + "   AND source_job_id IS NOT NULL AND source_job_id <> '' "
+            + " ORDER BY updated_at DESC, id DESC LIMIT 1")
+    JdBackfillTarget selectProbeJob(@Param("source") String source, @Param("minLen") int minLen);
+
+    /**
      * 已下架岗位数（数据质量卡片）。
      *
      * <p>口径：{@code status=0 AND offline_reason IS NOT NULL} —— 只数"真的下架过"的，

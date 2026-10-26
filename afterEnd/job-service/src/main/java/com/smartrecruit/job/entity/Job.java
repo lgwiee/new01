@@ -154,7 +154,14 @@ public class Job {
     private LocalDateTime offlineAt;
 
     /**
-     * 下架原因。取值只有 {@code detail_404} / {@code not_in_list_7d} / {@code manual}。
+     * 下架原因。取值：{@code detail_404} / {@code not_in_list_7d} / {@code manual} /
+     * {@code user_report} / <b>{@code job_expired}</b>（T123：补 JD 时详情页 404，
+     * 经"连续 2 条 + 对照探测"两道闸确认后下架）。
+     *
+     * <p>为什么 T123 不沿用 {@code detail_404}：那个值来自 T102 的"每日扫描 + 用户标注"，
+     * 判定依据是"我们打不开"；{@code job_expired} 的依据是"采集端拿到了 404 页面 +
+     * 对照探测证明我们没被封"。两者若混成一个值，将来想说清
+     * "到底有多少条是采集侧确认过期的"就再也分不出来了。
      *
      * <p><b>不允许静默置 0</b>：任何由系统下架的行都必须写原因，否则运营看到一条
      * "已下架但不知道为什么"的岗位，只能去翻日志。历史例外是 T78 的用户投稿待审

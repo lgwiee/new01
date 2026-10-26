@@ -41,8 +41,8 @@ public class JdBackfillTaskStatus {
     /**
      * 已处理完的条数（分子）。
      *
-     * <p>恒有 {@code done == updated + skipped + notFound + failed} —— 与
-     * {@link JdBackfillResponse} 的四态口径完全一致，两个接口的数字对得上。
+     * <p>恒有 {@code done == updated + skipped + notFound + failed + markedOffline} ——
+     * 与 {@link JdBackfillResponse} 的五态口径完全一致，两个接口的数字对得上。
      */
     private Integer done;
 
@@ -54,6 +54,15 @@ public class JdBackfillTaskStatus {
     private Integer notFound;
 
     private Integer failed;
+
+    /**
+     * 已判为"平台已过期"并<b>落库下架</b>的条数（T123）。
+     *
+     * <p>与 {@link #notFound} 分开：那个是"没取到、原因未知"，这个是"确定了且已经改库"。
+     * 前端把这一项显示成「已下架」并单独计数，别合进"未找到"里 ——
+     * 管理员据此判断"这批是不是在撞死号"。
+     */
+    private Integer markedOffline;
 
     /** 逐条明细，按处理完成顺序追加；跑的过程中会越来越长。 */
     private List<JdBackfillResponse.Detail> items = new ArrayList<>();

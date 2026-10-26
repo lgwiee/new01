@@ -96,7 +96,8 @@ public class JdBackfillTaskRegistry {
      *
      * <p>字段全是 {@code volatile} + 一把 {@code this} 锁：写者只有一个线程，
      * 读者有多个 HTTP 线程，锁的争用可以忽略（每 2 秒几次），换来的是
-     * 读到的四个计数<b>永远自洽</b>（不会出现 done=3 而 updated+skipped+notFound+failed=2）。
+     * 读到的五个计数<b>永远自洽</b>（不会出现 done=3 而
+     * updated+skipped+notFound+failed+markedOffline=2）。
      */
     public static final class TaskState {
 
@@ -111,6 +112,8 @@ public class JdBackfillTaskRegistry {
         private int skipped;
         private int notFound;
         private int failed;
+        /** T123：判为过期并已落库下架的条数。 */
+        private int markedOffline;
         private int searchCalls;
         private int detailCalls;
         private String detailMode = "none";
@@ -163,6 +166,11 @@ public class JdBackfillTaskRegistry {
                 skipped++;
             } else if (JdBackfillResponse.Detail.RESULT_NOT_FOUND.equals(result)) {
                 notFound++;
+            } else if (JdBackfillResponse.Detail.RESULT_OFFLINE.equals(result)) {
+                // T123：必须单独一支。落进下面的 else 会被算成 failed ——
+                // 而那会让"失败"这个本该报警的数字被一批死号拉高，管理员就去查采集端日志了，
+                // 日志里却什么都没有（岗位下架不是故障）。
+                markedOffline++;
             } else {
                 failed++;
             }
@@ -214,6 +222,7 @@ public class JdBackfillTaskRegistry {
             dto.setSkipped(skipped);
             dto.setNotFound(notFound);
             dto.setFailed(failed);
+            dto.setMarkedOffline(markedOffline);
             dto.setItems(new ArrayList<>(items));
             dto.setDetailMode(detailMode);
             dto.setSearchCalls(searchCalls);

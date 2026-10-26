@@ -9,9 +9,13 @@ import java.util.List;
 /**
  * 存量 JD 批量回填结果（T112/B，T113 扩展计数口径）。
  *
- * <p><b>恒等式</b>：{@code requested == updated + skipped + notFound + failed}
- * —— 四个出口互斥，一条岗位只会落进其中一个。这条恒等式是给复验用的：
+ * <p><b>恒等式</b>：{@code requested == updated + skipped + notFound + failed + offline}
+ * —— 五个出口互斥，一条岗位只会落进其中一个。这条恒等式是给复验用的：
  * 对不上就说明有分支漏算了。
+ *
+ * <p>（T123 起多了 {@code offline}：判成"平台已过期"并真的落库下架的那一批。
+ * 它与 {@code notFound} 的区别不是文案，而是<b>有没有动库</b> ——
+ * 所以不能合并成一个数字，否则"未找到 3 条"里到底有几条被下架了永远说不清。）
  *
  * <h3>T113 为什么把 {@code notFound} 从 {@code failed} 里拆出来</h3>
  * 原来的 {@code failed} 混装了三件性质完全不同的事：
@@ -48,6 +52,23 @@ public class JdBackfillResponse {
 
     /** 真正的失败条数（采集端报错、风控、详情没取到正文）。 */
     private Integer failed;
+
+    /**
+     * 本次<b>真的落了库</b>的下架条数（T123）。
+     *
+     * <p>口径很硬：只有"采集端给 NOT_FOUND + {@code http_status=404}"、
+     * 且通过了"连续 2 条"与"每 5 条对照探测"两道闸的岗位才算 ——
+     * 这些行在库里是 {@code status=0, offline_reason='job_expired'}。
+     *
+     * <p>为什么必须与 {@link #getNotFound()} 分开：
+     * <ul>
+     *   <li>{@code notFound} 是"这一次没取到，原因未知"（重搜未命中 / 证据不足的 NOT_FOUND）；</li>
+     *   <li>{@code offline} 是"这一次确定了它已经没了，并且已经写进库"。</li>
+     * </ul>
+     * 合成一个数字的话，管理员没法判断"这批是不是撞上了一堆死号"，
+     * 也就没法判断下一批还该不该继续补。
+     */
+    private Integer markedOffline;
 
     /**
      * 本次的详情获取方式（T113 可观测字段）。
@@ -108,6 +129,16 @@ public class JdBackfillResponse {
         public static final String RESULT_NOT_FOUND = "notFound";
         /** 采集端报错、风控、正文不合格。 */
         public static final String RESULT_FAILED = "failed";
+
+        /**
+         * 已判为"平台已过期"并<b>落库下架</b>（T123）。
+         *
+         * <p>与 {@link #RESULT_NOT_FOUND} 的差别只有一条，但很关键：
+         * 这个结果意味着<b>库里那一行已经是 {@code status=0} 了</b>。
+         * 前端/报告里应显示成「已下架（过期）」，并且不能再提示"下次再试"——
+         * 重试一百次也不会变回在招。
+         */
+        public static final String RESULT_OFFLINE = "offline";
 
         /** job.id */
         private Long id;
@@ -171,6 +202,16 @@ public class JdBackfillResponse {
 
         public static Detail failed(Long id, String error) {
             return of(id, false, RESULT_FAILED, 0, error);
+        }
+
+        /**
+         * T123：本条已被标记下架（{@code status=0 + offline_reason='job_expired'}）。
+         *
+         * <p>{@code ok=false} 是刻意的：它没有补到 JD。别因为"成功处理了"就置 true ——
+         * {@code ok} 的历史语义是"这条岗位的 JD 有没有变长"，老前端拿它算成功率。
+         */
+        public static Detail offline(Long id, String reason) {
+            return of(id, false, RESULT_OFFLINE, 0, reason);
         }
 
         static Detail of(Long id, boolean ok, String result, Integer jdLen, String error) {
