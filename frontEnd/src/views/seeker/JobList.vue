@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { getJobList, getFilterOptions, getJobDetail, getJobCredibility } from '@/api/job'
@@ -326,6 +326,104 @@ const activeFilterCount = computed(() => {
     .length
 })
 
+// ==================== T121/C：筛选栏整体折叠 ====================
+// 8 组筛选全展开时首屏约 2/3 被吃掉，而且**没有折叠入口**。这里只负责"显示 / 不显示"，
+// 一个字都不碰筛选逻辑：请求参数、清空、城市二级联动一律复用上面既有的函数。
+const FILTER_OPEN_KEY = 'joblist:filters.expanded'
+/** 窄屏断点。≤768px 不继承上次的展开态（手机上把 8 组全摊开就是灾难）。 */
+const NARROW_MQ = '(max-width: 768px)'
+
+const filtersExpanded = ref(false)
+const isNarrow = ref(false)
+
+function readStoredExpand() {
+  try {
+    return localStorage.getItem(FILTER_OPEN_KEY) === '1'
+  } catch {
+    // 隐私模式 / 存储被禁时 localStorage 会直接抛异常。
+    // "记住上次状态"是个锦上添花的功能，不能因为它把整个筛选栏搞崩。
+    return false
+  }
+}
+
+function writeStoredExpand(open) {
+  try {
+    localStorage.setItem(FILTER_OPEN_KEY, open ? '1' : '0')
+  } catch {
+    // 同上：写不进去就算了，本次会话内的展开/收起照样可用。
+  }
+}
+
+function toggleFilters() {
+  filtersExpanded.value = !filtersExpanded.value
+  // 窄屏下的展开是"临时看一眼"，不回写存储 ——
+  // 否则手机上看一次，回到桌面端就变成常驻展开，等于悄悄改掉用户设过的偏好。
+  if (!isNarrow.value) {
+    writeStoredExpand(filtersExpanded.value)
+  }
+}
+
+/** 当前实际渲染出来的筛选组数（选项为空的不算，与模板里的 v-if 严格对齐）。 */
+const filterGroupTotal = computed(() => {
+  const o = filterOptions.value || {}
+  return ['industry', 'city', 'experience', 'education',
+    'companyScale', 'employerType', 'credibilityLevel', 'source']
+    .filter((k) => Array.isArray(o[k]) && o[k].length > 0)
+    .length
+})
+
+/** chip 里的分组前缀。取短词 —— 收起态这一行要塞下多个条件，长名字会把行撑爆。 */
+const FILTER_CHIP_LABELS = {
+  industry: '行业',
+  city: '城市',
+  district: '地区',
+  experience: '经验',
+  education: '学历',
+  companyScale: '规模',
+  employerType: '身份',
+  credibilityLevel: '可信度',
+  source: '来源'
+}
+
+/**
+ * 收起态要展示的已选条件。
+ *
+ * <p>显示名必须和展开时标签栏里那一模一样：来源是「BOSS / 智联」而不是库里的
+ * {@code boss / zhilian}，地区要去掉城市前缀。否则收起后 chip 上写着 "zhilian"，
+ * 用户会以为自己选错了东西。
+ */
+const activeFilterChips = computed(() =>
+  Object.entries(activeFilters.value)
+    .filter(([, value]) => Boolean(value))
+    .map(([key, value]) => ({
+      key,
+      value,
+      groupLabel: FILTER_CHIP_LABELS[key] || key,
+      label: key === 'source'
+        ? (sourceLabel(value) || value)
+        : key === 'district'
+          ? districtLabel(activeFilters.value.city, value)
+          : value
+    }))
+)
+
+/**
+ * 点 chip 上的 × 取消这一条。
+ *
+ * <p>刻意**不直接写 activeFilters**：城市/地区的取消必须走 pickCity / pickDistrict，
+ * 否则会留下"city 清了、district 还在"的无主前缀条件（原因见 pickCity 注释）。
+ * 其余维度走 setFilter —— 它对同一个值再作用一次就是取消。
+ */
+function removeFilterChip(chip) {
+  if (chip.key === 'city') {
+    pickCity(chip.value)
+  } else if (chip.key === 'district') {
+    pickDistrict(chip.value)
+  } else {
+    setFilter(chip.key, chip.value)
+  }
+}
+
 function setFilter(key, value) {
   activeFilters.value[key] = activeFilters.value[key] === value ? '' : value
   currentPage.value = 1
@@ -621,6 +719,15 @@ function companyColor(name) {
   return colors[Math.abs(hash) % colors.length]
 }
 
+/** T121/C：跨过 768px 断点时重判一次 —— 进入窄屏就收起。 */
+let narrowMq = null
+const onNarrowChange = (e) => {
+  isNarrow.value = e.matches
+  // 进窄屏强制收起，但**不写存储**：桌面端记住的偏好要原样留着，
+  // 用户下次在电脑上打开还是他上次的样子。
+  if (e.matches) filtersExpanded.value = false
+}
+
 onMounted(() => {
   if (route.query.q) searchKeyword.value = route.query.q
   fetchFilterOptions()
@@ -628,6 +735,16 @@ onMounted(() => {
   // T91 任务3：开局就带条件（首页带 ?q= 跳过来等）才需要单独求总数；
   // 无筛选时 fetchJobs 已经顺手把 total 写进 globalJobTotal 了。
   if (hasAnyFilter()) fetchGlobalTotal()
+
+  // T121/C：默认收起。只有"桌面端 + 上次是展开的"才恢复展开态。
+  narrowMq = window.matchMedia(NARROW_MQ)
+  isNarrow.value = narrowMq.matches
+  filtersExpanded.value = narrowMq.matches ? false : readStoredExpand()
+  narrowMq.addEventListener('change', onNarrowChange)
+})
+
+onBeforeUnmount(() => {
+  if (narrowMq) narrowMq.removeEventListener('change', onNarrowChange)
 })
 </script>
 
@@ -669,181 +786,210 @@ onMounted(() => {
 
           <!-- Filter Tags -->
           <div class="filter-tags">
-            <span class="filter-label">筛选：</span>
-
-            <!-- 行业 / 公司规模 两组加了 v-if：库里存量 159 行这两列还是 NULL
-                 （新采集覆盖前接口返回空数组），不判 length 会多出两条空标签栏 -->
-            <div v-if="filterOptions.industry?.length" class="filter-group">
-              <span class="filter-group__title">行业</span>
-              <button
-                v-for="ind in visibleOptions('industry')"
-                :key="ind"
-                class="filter-tag"
-                :class="{ 'filter-tag--active': activeFilters.industry === ind }"
-                @click="setFilter('industry', ind)"
-              >{{ ind }}</button>
-              <!-- T68/§C：行业 77 个标签，收起态只铺前 12 个（选中的那个始终可见）。
-                   展开开关刻意不用 .filter-tag 的 class —— 验收判据量的是
-                   "每个 .filter-group 的末个 .filter-tag 右边界"，把开关混进去
-                   会让那条判据指向一个根本不是标签的元素。 -->
-              <button
-                v-if="filterOptions.industry.length > COLLAPSE_LIMIT"
-                class="filter-toggle"
-                @click="toggleGroup('industry')"
-              >{{ expandedGroups.industry ? '收起 ▴' : `更多 ${collapsedCount('industry')} ▾` }}</button>
-              <input
-                v-model="filterInput.industry"
-                class="filter-input"
-                placeholder="自定义..."
-                @keyup.enter="applyCustomFilter('industry')"
-              />
-            </div>
-
-            <!-- T72 §3：城市改**两级**。
-                 一级 = 纯城市（后端 CityCatalog 白名单切出来，40 个，按岗位数倒序）；
-                 选中某个城市后，在它下面展开该城市的二级区/镇（默认不展开）。 -->
-            <div v-if="filterOptions.city?.length" class="filter-group">
-              <span class="filter-group__title">城市</span>
-              <button
-                v-for="loc in visibleOptions('city')"
-                :key="loc"
-                class="filter-tag"
-                :class="{ 'filter-tag--active': activeFilters.city === loc }"
-                @click="pickCity(loc)"
-              >{{ loc }}</button>
-              <!-- T68/§C：城市一组收起态只铺前 12 个（选中的那个始终可见）。 -->
-              <button
-                v-if="filterOptions.city.length > COLLAPSE_LIMIT"
-                class="filter-toggle"
-                @click="toggleGroup('city')"
-              >{{ expandedGroups.city ? '收起 ▴' : `更多 ${collapsedCount('city')} ▾` }}</button>
-              <input
-                v-model="filterInput.city"
-                class="filter-input"
-                placeholder="自定义..."
-                @keyup.enter="applyCustomFilter('city')"
-              />
-
-              <!-- T72 §3：二级下级地区。只有选中了城市才出现（见 pickCity）。
-                   标签显示名去掉了城市前缀（东莞南城街道 → 南城街道），
-                   但点下去回传的是**原值**，后端据此做前缀匹配。 -->
-              <div
-                v-if="activeFilters.city && districtOptions(activeFilters.city).length"
-                class="filter-subgroup"
-              >
-                <span class="filter-subgroup__title">
-                  {{ activeFilters.city }} · 下级地区
-                </span>
+            <!-- T121/C：折叠摘要行。
+                 收起时只留这一行：已选条件（每个都可单独 ×）+「共 N 个筛选」+「展开筛选」。
+                 有已选条件时**必须**把它显示出来 —— 收起了却看不见自己选了什么，
+                 用户只能靠猜列表为什么变短了。 -->
+            <div class="filter-summary">
+              <template v-if="!filtersExpanded">
+                <span class="filter-label">筛选：</span>
                 <button
-                  v-for="d in districtOptions(activeFilters.city)"
-                  :key="d"
-                  class="filter-tag filter-tag--sub"
-                  :class="{ 'filter-tag--active': activeFilters.district === d }"
-                  @click="pickDistrict(d)"
-                >{{ districtLabel(activeFilters.city, d) }}</button>
+                  v-for="chip in activeFilterChips"
+                  :key="chip.key"
+                  class="filter-chip"
+                  :title="'取消：' + chip.groupLabel + ' ' + chip.label"
+                  @click="removeFilterChip(chip)"
+                ><span class="filter-chip__k">{{ chip.groupLabel }}</span>{{ chip.label }}<span class="filter-chip__x">×</span></button>
+                <button
+                  v-if="activeFilterChips.length"
+                  class="clear-btn clear-btn--inline"
+                  @click="clearAll"
+                >清空</button>
+                <span v-else class="filter-summary__hint">未选择条件</span>
+              </template>
+              <span class="filter-summary__count">共 {{ filterGroupTotal }} 个筛选</span>
+              <button
+                class="filter-summary__toggle"
+                :aria-expanded="filtersExpanded ? 'true' : 'false'"
+                @click="toggleFilters"
+              >{{ filtersExpanded ? '收起筛选 ▴' : '展开筛选 ▾' }}</button>
+            </div>
+            <div v-show="filtersExpanded" class="filter-body">
+              <!-- 行业 / 公司规模 两组加了 v-if：库里存量 159 行这两列还是 NULL
+                   （新采集覆盖前接口返回空数组），不判 length 会多出两条空标签栏 -->
+              <div v-if="filterOptions.industry?.length" class="filter-group">
+                <span class="filter-group__title">行业</span>
+                <button
+                  v-for="ind in visibleOptions('industry')"
+                  :key="ind"
+                  class="filter-tag"
+                  :class="{ 'filter-tag--active': activeFilters.industry === ind }"
+                  @click="setFilter('industry', ind)"
+                >{{ ind }}</button>
+                <!-- T68/§C：行业 77 个标签，收起态只铺前 12 个（选中的那个始终可见）。
+                     展开开关刻意不用 .filter-tag 的 class —— 验收判据量的是
+                     "每个 .filter-group 的末个 .filter-tag 右边界"，把开关混进去
+                     会让那条判据指向一个根本不是标签的元素。 -->
+                <button
+                  v-if="filterOptions.industry.length > COLLAPSE_LIMIT"
+                  class="filter-toggle"
+                  @click="toggleGroup('industry')"
+                >{{ expandedGroups.industry ? '收起 ▴' : `更多 ${collapsedCount('industry')} ▾` }}</button>
+                <input
+                  v-model="filterInput.industry"
+                  class="filter-input"
+                  placeholder="自定义..."
+                  @keyup.enter="applyCustomFilter('industry')"
+                />
               </div>
-            </div>
 
-            <div class="filter-group">
-              <span class="filter-group__title">经验</span>
+              <!-- T72 §3：城市改**两级**。
+                   一级 = 纯城市（后端 CityCatalog 白名单切出来，40 个，按岗位数倒序）；
+                   选中某个城市后，在它下面展开该城市的二级区/镇（默认不展开）。 -->
+              <div v-if="filterOptions.city?.length" class="filter-group">
+                <span class="filter-group__title">城市</span>
+                <button
+                  v-for="loc in visibleOptions('city')"
+                  :key="loc"
+                  class="filter-tag"
+                  :class="{ 'filter-tag--active': activeFilters.city === loc }"
+                  @click="pickCity(loc)"
+                >{{ loc }}</button>
+                <!-- T68/§C：城市一组收起态只铺前 12 个（选中的那个始终可见）。 -->
+                <button
+                  v-if="filterOptions.city.length > COLLAPSE_LIMIT"
+                  class="filter-toggle"
+                  @click="toggleGroup('city')"
+                >{{ expandedGroups.city ? '收起 ▴' : `更多 ${collapsedCount('city')} ▾` }}</button>
+                <input
+                  v-model="filterInput.city"
+                  class="filter-input"
+                  placeholder="自定义..."
+                  @keyup.enter="applyCustomFilter('city')"
+                />
+
+                <!-- T72 §3：二级下级地区。只有选中了城市才出现（见 pickCity）。
+                     标签显示名去掉了城市前缀（东莞南城街道 → 南城街道），
+                     但点下去回传的是**原值**，后端据此做前缀匹配。 -->
+                <div
+                  v-if="activeFilters.city && districtOptions(activeFilters.city).length"
+                  class="filter-subgroup"
+                >
+                  <span class="filter-subgroup__title">
+                    {{ activeFilters.city }} · 下级地区
+                  </span>
+                  <button
+                    v-for="d in districtOptions(activeFilters.city)"
+                    :key="d"
+                    class="filter-tag filter-tag--sub"
+                    :class="{ 'filter-tag--active': activeFilters.district === d }"
+                    @click="pickDistrict(d)"
+                  >{{ districtLabel(activeFilters.city, d) }}</button>
+                </div>
+              </div>
+
+              <div class="filter-group">
+                <span class="filter-group__title">经验</span>
+                <button
+                  v-for="exp in filterOptions.experience"
+                  :key="exp"
+                  class="filter-tag"
+                  :class="{ 'filter-tag--active': activeFilters.experience === exp }"
+                  @click="setFilter('experience', exp)"
+                >{{ exp }}</button>
+                <input
+                  v-model="filterInput.experience"
+                  class="filter-input"
+                  placeholder="自定义..."
+                  @keyup.enter="applyCustomFilter('experience')"
+                />
+              </div>
+
+              <div class="filter-group">
+                <span class="filter-group__title">学历</span>
+                <button
+                  v-for="edu in filterOptions.education"
+                  :key="edu"
+                  class="filter-tag"
+                  :class="{ 'filter-tag--active': activeFilters.education === edu }"
+                  @click="setFilter('education', edu)"
+                >{{ edu }}</button>
+                <input
+                  v-model="filterInput.education"
+                  class="filter-input"
+                  placeholder="自定义..."
+                  @keyup.enter="applyCustomFilter('education')"
+                />
+              </div>
+
+              <div v-if="filterOptions.companyScale?.length" class="filter-group">
+                <span class="filter-group__title">公司规模</span>
+                <button
+                  v-for="scale in filterOptions.companyScale"
+                  :key="scale"
+                  class="filter-tag"
+                  :class="{ 'filter-tag--active': activeFilters.companyScale === scale }"
+                  @click="setFilter('companyScale', scale)"
+                >{{ scale }}</button>
+                <input
+                  v-model="filterInput.companyScale"
+                  class="filter-input"
+                  placeholder="自定义..."
+                  @keyup.enter="applyCustomFilter('companyScale')"
+                />
+              </div>
+
+              <!-- T19：招聘方身份 / 可信度 两组追加在既有 5 组之后。
+                   顺序不动（行业→城市→经验→学历→公司规模是用户认可过的顺序），
+                   新增的两组只能排在后面。 -->
+              <div v-if="filterOptions.employerType?.length" class="filter-group">
+                <span class="filter-group__title">招聘方身份</span>
+                <button
+                  v-for="type in filterOptions.employerType"
+                  :key="type"
+                  class="filter-tag"
+                  :class="{ 'filter-tag--active': activeFilters.employerType === type }"
+                  @click="setFilter('employerType', type)"
+                >{{ type }}</button>
+              </div>
+
+              <div v-if="filterOptions.credibilityLevel?.length" class="filter-group">
+                <span class="filter-group__title">可信度</span>
+                <button
+                  v-for="lv in filterOptions.credibilityLevel"
+                  :key="lv"
+                  class="filter-tag"
+                  :class="{ 'filter-tag--active': activeFilters.credibilityLevel === lv }"
+                  @click="setFilter('credibilityLevel', lv)"
+                >{{ lv }}</button>
+                <!-- T104：L1–L5 是什么意思。标签本身只有四个字母，用户没有解释入口。 -->
+                <CredibilityLegend variant="link" />
+              </div>
+
+              <!-- T23/P3：来源。T17 时因只有 boss 一个值被去掉，智联接入后重新有意义。
+                   注意：在真实采到智联数据之前，这个数组仍只有 ["boss"] 一项。 -->
+              <div v-if="filterOptions.source?.length" class="filter-group">
+                <span class="filter-group__title">来源</span>
+                <button
+                  v-for="src in filterOptions.source"
+                  :key="src"
+                  class="filter-tag"
+                  :class="{ 'filter-tag--active': activeFilters.source === src }"
+                  @click="setFilter('source', src)"
+                >{{ sourceLabel(src) || src }}</button>
+              </div>
+
               <button
-                v-for="exp in filterOptions.experience"
-                :key="exp"
-                class="filter-tag"
-                :class="{ 'filter-tag--active': activeFilters.experience === exp }"
-                @click="setFilter('experience', exp)"
-              >{{ exp }}</button>
-              <input
-                v-model="filterInput.experience"
-                class="filter-input"
-                placeholder="自定义..."
-                @keyup.enter="applyCustomFilter('experience')"
-              />
+                v-if="activeFilterCount > 0"
+                class="clear-btn"
+                @click="clearAll"
+              >清除筛选</button>
             </div>
-
-            <div class="filter-group">
-              <span class="filter-group__title">学历</span>
-              <button
-                v-for="edu in filterOptions.education"
-                :key="edu"
-                class="filter-tag"
-                :class="{ 'filter-tag--active': activeFilters.education === edu }"
-                @click="setFilter('education', edu)"
-              >{{ edu }}</button>
-              <input
-                v-model="filterInput.education"
-                class="filter-input"
-                placeholder="自定义..."
-                @keyup.enter="applyCustomFilter('education')"
-              />
-            </div>
-
-            <div v-if="filterOptions.companyScale?.length" class="filter-group">
-              <span class="filter-group__title">公司规模</span>
-              <button
-                v-for="scale in filterOptions.companyScale"
-                :key="scale"
-                class="filter-tag"
-                :class="{ 'filter-tag--active': activeFilters.companyScale === scale }"
-                @click="setFilter('companyScale', scale)"
-              >{{ scale }}</button>
-              <input
-                v-model="filterInput.companyScale"
-                class="filter-input"
-                placeholder="自定义..."
-                @keyup.enter="applyCustomFilter('companyScale')"
-              />
-            </div>
-
-            <!-- T19：招聘方身份 / 可信度 两组追加在既有 5 组之后。
-                 顺序不动（行业→城市→经验→学历→公司规模是用户认可过的顺序），
-                 新增的两组只能排在后面。 -->
-            <div v-if="filterOptions.employerType?.length" class="filter-group">
-              <span class="filter-group__title">招聘方身份</span>
-              <button
-                v-for="type in filterOptions.employerType"
-                :key="type"
-                class="filter-tag"
-                :class="{ 'filter-tag--active': activeFilters.employerType === type }"
-                @click="setFilter('employerType', type)"
-              >{{ type }}</button>
-            </div>
-
-            <div v-if="filterOptions.credibilityLevel?.length" class="filter-group">
-              <span class="filter-group__title">可信度</span>
-              <button
-                v-for="lv in filterOptions.credibilityLevel"
-                :key="lv"
-                class="filter-tag"
-                :class="{ 'filter-tag--active': activeFilters.credibilityLevel === lv }"
-                @click="setFilter('credibilityLevel', lv)"
-              >{{ lv }}</button>
-              <!-- T104：L1–L5 是什么意思。标签本身只有四个字母，用户没有解释入口。 -->
-              <CredibilityLegend variant="link" />
-            </div>
-
-            <!-- T23/P3：来源。T17 时因只有 boss 一个值被去掉，智联接入后重新有意义。
-                 注意：在真实采到智联数据之前，这个数组仍只有 ["boss"] 一项。 -->
-            <div v-if="filterOptions.source?.length" class="filter-group">
-              <span class="filter-group__title">来源</span>
-              <button
-                v-for="src in filterOptions.source"
-                :key="src"
-                class="filter-tag"
-                :class="{ 'filter-tag--active': activeFilters.source === src }"
-                @click="setFilter('source', src)"
-              >{{ sourceLabel(src) || src }}</button>
-            </div>
-
-            <button
-              v-if="activeFilterCount > 0"
-              class="clear-btn"
-              @click="clearAll"
-            >清除筛选</button>
           </div>
         </div>
 
-        <div v-if="activeFilterCount > 0" class="result-meta">
+        <!-- 收起态不显示：摘要行已有「共 N 个筛选」，两个数并排会让人分不清 -->
+        <div v-if="activeFilterCount > 0 && filtersExpanded" class="result-meta">
           <span class="filter-badge">{{ activeFilterCount }} 个筛选</span>
         </div>
       </div>
@@ -1469,11 +1615,110 @@ onMounted(() => {
   border-color: #f97316;
 }
 
+/* T121/C：外层改成纵向两段 —— 摘要行 + 可折叠的主体。
+   横向换行布局原样搬进 .filter-body，8 组标签的排布不受影响。 */
 .filter-tags {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+/* 展开后的标签主体：这才是从前的 .filter-tags 行为。 */
+.filter-body {
   display: flex;
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
+}
+
+/* 折叠摘要行：收起时唯一可见的一行。 */
+.filter-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.filter-summary__hint {
+  font-size: 13px;
+  color: #a8a29e;
+}
+
+.filter-summary__count {
+  font-size: 12px;
+  color: #a8a29e;
+  white-space: nowrap;
+}
+
+/* 「展开筛选 ▾ / 收起筛选 ▴」。
+   刻意不复用 .filter-tag：它是动作，不是筛选项，虚线边框 + 灰字区分开
+   （与 T68 的「更多 N ▾」同一套视觉语言）。 */
+.filter-summary__toggle {
+  padding: 5px 12px;
+  border-radius: 9999px;
+  border: 1px dashed #d6d3d1;
+  background: transparent;
+  font-size: 13px;
+  color: #78716c;
+  cursor: pointer;
+  transition: all 0.18s ease;
+  font-family: inherit;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.filter-summary__toggle:hover {
+  border-color: #f97316;
+  color: #f97316;
+  background: #fff7ed;
+}
+
+/* 收起态的已选条件 chip。配色只用库里已有的暖橙三件套
+   （#f97316 主色 / #ea580c 深一档 / #fff7ed 浅底），不引入新颜色。 */
+.filter-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: 9999px;
+  border: 1px solid #f97316;
+  background: #fff7ed;
+  color: #ea580c;
+  font-size: 12px;
+  font-family: inherit;
+  line-height: 1.2;
+  cursor: pointer;
+  transition: all 0.18s ease;
+}
+
+/* hover 就整块翻成实心橙 —— 点下去是"取消这条"，用一个明显的色变先把意图说清楚。 */
+.filter-chip:hover {
+  background: #f97316;
+  border-color: #f97316;
+  color: #ffffff;
+}
+
+.filter-chip__k {
+  color: #a8a29e;
+  margin-right: 4px;
+}
+
+.filter-chip__x {
+  margin-left: 5px;
+  font-size: 13px;
+  line-height: 1;
+  color: #a8a29e;
+}
+
+.filter-chip:hover .filter-chip__k,
+.filter-chip:hover .filter-chip__x {
+  color: #ffffff;
+}
+
+/* 摘要行里的「清空」比展开态那个小一号，免得和 chip 抢视觉重心。 */
+.clear-btn--inline {
+  padding: 4px 10px;
+  font-size: 12px;
+  line-height: 1.2;
 }
 
 .filter-label {

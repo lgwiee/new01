@@ -243,13 +243,21 @@ const toggleTheme = () => {
               <line x1="200" y1="107" x2="200" y2="91" class="ai-spark" />
               <line x1="200" y1="163" x2="200" y2="179" class="ai-spark" />
               <!-- Label -->
-              <text x="200" y="139" text-anchor="middle" dominant-baseline="middle" class="ai-text">AI</text>
+              <text x="200" y="135" text-anchor="middle" dominant-baseline="central" class="ai-text">AI</text>
             </g>
 
-            <!-- Connection lines: resume to AI -->
-            <path d="M 160 135 Q 180 135 172 135" class="conn-line" />
-            <line x1="160" y1="120" x2="175" y2="108" class="conn-line" />
-            <line x1="160" y1="150" x2="175" y2="162" class="conn-line" />
+            <!-- Connection lines: resume to AI
+                 T121/A：三条线的终点统一收到「距圆心 30px」的位置（ring r=28，外沿再让 2px）。
+                 改前实测（getBBox + 坐标算）三个终点的圆心距是 28 / 36.8 / 36.8：
+                 中间那条 28 正好压 ring 的描边（r=28），上下两条停在环外 8.8px 却朝右上岔开、
+                 并不指向节点；线长 12 / 19.2 / 19.2 三种，看着就是"一长一短还骑在环上"。
+                 现在三条都收在 30，端点的小圆点 r=2 正好落在外沿上（30-2=28），收口不硬切。 -->
+            <line x1="160" y1="120" x2="171.9" y2="124.5" class="conn-line" />
+            <line x1="160" y1="135" x2="170" y2="135" class="conn-line" />
+            <line x1="160" y1="150" x2="171.9" y2="145.5" class="conn-line" />
+            <circle cx="171.9" cy="124.5" r="2" class="conn-dot" />
+            <circle cx="170" cy="135" r="2" class="conn-dot" />
+            <circle cx="171.9" cy="145.5" r="2" class="conn-dot" />
 
             <!-- Job cards emerging from AI -->
             <g class="job-card job-card--1">
@@ -259,7 +267,7 @@ const toggleTheme = () => {
               <rect x="256" y="67" width="40" height="4" rx="2" class="card-line-short" />
               <rect x="256" y="77" width="50" height="4" rx="2" class="card-line-short" />
               <rect x="350" y="50" width="14" height="14" rx="3" class="job-match-badge" />
-              <text x="357" y="60.5" text-anchor="middle" dominant-baseline="middle" class="match-text">92%</text>
+              <text x="357" y="57" text-anchor="middle" dominant-baseline="central" class="match-text">92%</text>
             </g>
 
             <g class="job-card job-card--2">
@@ -269,7 +277,7 @@ const toggleTheme = () => {
               <rect x="256" y="132" width="70" height="4" rx="2" class="card-line-short" />
               <rect x="256" y="142" width="40" height="4" rx="2" class="card-line-short" />
               <rect x="350" y="111" width="14" height="14" rx="3" class="job-match-badge job-match-badge--mid" />
-              <text x="357" y="121.5" text-anchor="middle" dominant-baseline="middle" class="match-text">78%</text>
+              <text x="357" y="118" text-anchor="middle" dominant-baseline="central" class="match-text">78%</text>
             </g>
 
             <g class="job-card job-card--3">
@@ -279,7 +287,7 @@ const toggleTheme = () => {
               <rect x="256" y="197" width="45" height="4" rx="2" class="card-line-short" />
               <rect x="256" y="207" width="60" height="4" rx="2" class="card-line-short" />
               <rect x="350" y="176" width="14" height="14" rx="3" class="job-match-badge job-match-badge--low" />
-              <text x="357" y="186.5" text-anchor="middle" dominant-baseline="middle" class="match-text">64%</text>
+              <text x="357" y="183" text-anchor="middle" dominant-baseline="central" class="match-text">64%</text>
             </g>
 
             <!-- Connection lines: AI to job cards -->
@@ -388,8 +396,11 @@ const toggleTheme = () => {
                 <rect x="60" y="266" width="200" height="80" rx="10" class="step-border" />
                 <circle cx="100" cy="302" r="18" class="match-ring" />
                 <circle cx="100" cy="302" r="18" class="match-ring-bg" />
-                <text x="100" y="299" text-anchor="middle" class="match-pct">92</text>
-                <text x="100" y="310" text-anchor="middle" class="match-pct-sm">%</text>
+                <!-- T121/B：92 与 % 原来都是字母基线（y=299 / 310），"92" 的墨迹整体落在圆心上方，
+                     看着像数字往上飘。改成 central 基线并按"两行整体居中"配平：
+                     92（11px）中心在 298、% （6px）中心在 309，合起来的墨迹中心正好落在圆心 302。 -->
+                <text x="100" y="298" text-anchor="middle" dominant-baseline="central" class="match-pct">92</text>
+                <text x="100" y="309" text-anchor="middle" dominant-baseline="central" class="match-pct-sm">%</text>
                 <rect x="130" y="290" width="90" height="5" rx="2.5" class="step-line" />
                 <rect x="130" y="302" width="60" height="4" rx="2" class="step-line-sm" />
                 <rect x="130" y="314" width="76" height="5" rx="2.5" class="step-line" />
@@ -780,6 +791,15 @@ const toggleTheme = () => {
   opacity: 0.5;
 }
 
+/* T121/A：引导线端点的小圆点。
+   和线同色同透明度，只是把"线头"从一刀切的断口变成圆头；
+   半径 2 是刻意的 —— 端点圆心距 ring 中心 30，30-2=28 正好贴住 ring 外沿，
+   既不伸进描边里，也不会在环外留一圈空隙。 */
+.conn-dot {
+  fill: var(--brand);
+  opacity: 0.5;
+}
+
 /* Flow animation dots */
 .flow-dot {
   fill: var(--brand);
@@ -797,7 +817,7 @@ const toggleTheme = () => {
 @keyframes flowPath1 {
   0%   { transform: translate(140px, 118px); opacity: 0; }
   15%  { opacity: 1; }
-  50%  { transform: translate(172px, 130px); opacity: 1; }
+  50%  { transform: translate(170px, 129px); opacity: 1; }
   85%  { opacity: 1; }
   100% { transform: translate(244px, 58px); opacity: 0; }
 }
@@ -805,7 +825,7 @@ const toggleTheme = () => {
 @keyframes flowPath2 {
   0%   { transform: translate(168px, 120px); opacity: 0; }
   15%  { opacity: 1; }
-  50%  { transform: translate(178px, 132px); opacity: 1; }
+  50%  { transform: translate(169px, 131px); opacity: 1; }
   85%  { opacity: 1; }
   100% { transform: translate(244px, 132px); opacity: 0; }
 }
@@ -813,7 +833,7 @@ const toggleTheme = () => {
 @keyframes flowPath3 {
   0%   { transform: translate(168px, 152px); opacity: 0; }
   15%  { opacity: 1; }
-  50%  { transform: translate(178px, 150px); opacity: 1; }
+  50%  { transform: translate(174px, 153px); opacity: 1; }
   85%  { opacity: 1; }
   100% { transform: translate(244px, 197px); opacity: 0; }
 }
