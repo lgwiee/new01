@@ -111,6 +111,11 @@
                     AND (experience_required IS NULL OR experience_required = ''
                          OR experience_required LIKE '%不限%')
                 </when>
+                <!-- T138：第 5 档「在校/应届」。与「经验不限」分开：前者是"还没毕业/刚毕业"，
+                     后者是"不限年限"，语义不同不能合并（27 行 vs 441 行）。 -->
+                <when test='experience == "在校/应届"'>
+                    AND experience_required LIKE '%应届%'
+                </when>
                 <when test='experience == "1-3年"'>
                     AND ((CAST(NULLIF(REGEXP_SUBSTR(experience_required, '[0-9]+'), '') AS UNSIGNED) + IFNULL(NULLIF(CAST(NULLIF(REGEXP_SUBSTR(experience_required, '[0-9]+', 1, 2), '') AS UNSIGNED), 0), CAST(NULLIF(REGEXP_SUBSTR(experience_required, '[0-9]+'), '') AS UNSIGNED))) / 2) &lt; 4
                 </when>
