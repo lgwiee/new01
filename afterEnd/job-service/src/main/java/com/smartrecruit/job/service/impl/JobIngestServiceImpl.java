@@ -27,6 +27,7 @@ import com.smartrecruit.job.mapper.SkillTagMapper;
 import com.smartrecruit.job.mapper.SpiderLogMapper;
 import com.smartrecruit.job.service.JobIngestService;
 import com.smartrecruit.job.util.CityCatalog;
+import com.smartrecruit.job.util.RefreshKeywordExtractor;
 import com.smartrecruit.job.util.SourceJobIdExtractor;
 import jakarta.annotation.PreDestroy;
 import lombok.RequiredArgsConstructor;
@@ -1144,7 +1145,7 @@ public class JobIngestServiceImpl implements JobIngestService {
         List<String> queries = new ArrayList<>();
 
         // ---- 搜索 1：出现次数最多的那个标题 ----
-        String titleQuery = dominantTitle(remaining);
+        String titleQuery = dominantCleanedTitle(remaining);
         if (titleQuery != null) {
             queries.add(titleQuery);
             List<BossJobItem> page = locate(titleQuery, key, state);
@@ -1582,9 +1583,50 @@ public class JobIngestServiceImpl implements JobIngestService {
         return dominant(targets, JdBackfillTarget::getTitle);
     }
 
+    /**
+     * T139：把"出现最多的标题"清洗成**能搜的词**，而不是把整条标题当查询词。
+     *
+     * <p>实测踩到的坑（2026-10-27）：BOSS 待补 JD 的标题长这样 ——
+     * {@code 10-15k全栈开发工程师Java + Vue /电商方向}、
+     * {@code Java/C/C++/Python/前端/测试（0经验可投）}。
+     * 原实现直接把整串丢给搜索，命中率自然极低（一次搜索只有 15 条结果，
+     * 长尾查询几乎不可能把目标岗位排进来），表现为 {@code notFound=N / detailCalls=0}。
+     *
+     * <p>清洗复用 {@code RefreshKeywordExtractor}：它本来就是为"从标题抽查询词"写的
+     * （已知岗位名清单 → 最长 token，且过滤 急招/应届/外包 这类噪声）。
+     * 抽不出来时**退回原标题**，不因为清洗失败就把这条批次做废。
+     */
+    private static String titleQueryOf(JdBackfillTarget target) {
+        return cleanQuery(target.getTitle());
+    }
+
+    /** 单条标题清洗；空/抽不出时返回原值（可能为 null，交给上层判空）。 */
+    private static String cleanQuery(String title) {
+        if (title == null || title.isBlank()) {
+            return title;
+        }
+        try {
+            String keyword = RefreshKeywordExtractor.extract(title).getValue();
+            return (keyword == null || keyword.isBlank()) ? title : keyword;
+        } catch (RuntimeException e) {
+            // 抽取器承诺"任何输入都不抛异常"，这里再兜一层：清洗只是优化，不该让整批失败
+            return title;
+        }
+    }
+
     /** 出现次数最多的公司名；全部为空时返回 null（那就只用标题搜一次）。 */
     private static String dominantCompanyName(List<JdBackfillTarget> targets) {
         return dominant(targets, JdBackfillTarget::getCompanyName);
+    }
+
+    /**
+     * T139：先按条清洗标题，再取出现次数最多的那个清洗词。
+     *
+     * <p>顺序很关键：**先清洗再取众数**。反过来（先取众数再清洗）会把
+     * "同类岗位但标题写法不同"的情况判成不同关键词，清洗的意义就没了。
+     */
+    private static String dominantCleanedTitle(List<JdBackfillTarget> targets) {
+        return dominant(targets, t -> cleanQuery(t.getTitle()));
     }
 
     private static String dominant(List<JdBackfillTarget> targets,
