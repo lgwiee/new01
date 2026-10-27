@@ -246,37 +246,46 @@ const toggleTheme = () => {
               <text x="200" y="135" text-anchor="middle" dominant-baseline="central" class="ai-text">AI</text>
             </g>
 
-            <!-- T132：数据流路径（一条虚线 + 一颗球，球沿这条虚线走）
-                 改前的毛病：三条短线只是各 12px 的"碎屑"，而小球用的是 CSS keyframes
-                 里手写的 translate(140,118) → (244,58)，整条轨迹和虚线毫无关系 ——
-                 看上去就是"球在图上乱飞"。而且 keyframes 带 animation-delay 却没写
-                 fill-mode，延迟那 0.5s/1s 里元素没有 transform，球会缩在 SVG 左上角 (0,0)。
+            <!-- T132：数据流（虚线即路径，小球沿路径走）
+                 对齐原则照手绘图：**线必须在圆边上收口**，不是从圆里穿过去。
+                 - 左侧 1 条：简历卡右缘 (160,135) → 圆左端点 (172,135)，水平直进；
+                 - 右侧 3 条：从圆周边上出发（上 214.8,111.3 / 右 228,135 / 下 214.8,158.7）
+                   → 各自岗位卡左缘 (240,66 / 131 / 196)。
+                 圆半径 28、圆心 (200,135)：
+                   顶部出发点 = 200+28·cos(-58°)=214.8, 135+28·sin(-58°)=111.3
+                   底部出发点 = 200+28·cos(58°)=214.8, 135+28·sin(58°)=158.7
+                 路径画在 <g class="ai-node"> 之前：起点贴在环上，不压在图标上。 -->
+            <path id="flow-path-in" d="M 160 135 L 172 135" class="flow-path" />
+            <path id="flow-path-1" d="M 214.8 111.3 C 224 96 230 78 240 66" class="flow-path" />
+            <path id="flow-path-2" d="M 228 135 C 232 133.6 236 132.2 240 131" class="flow-path" />
+            <path id="flow-path-3" d="M 214.8 158.7 C 224 174 230 184 240 196" class="flow-path" />
 
-                 现在改成：三条真正的通道路径（简历卡右缘 160 → 对应岗位卡左缘 240），
-                 小球用 SVG 原生 <animateMotion> + <mpath> 沿同一条 path 走，
-                 轨迹与虚线必然重合，不存在"两边各写一套坐标"的漂移。
-                 路径画在 <g class="ai-node"> 之前 → 中间那段从 AI 圆盘"下面"穿过，
-                 被不透明的 ai-core 遮住，看起来像数据从节点里流过，而不是压在图标上。 -->
-            <path id="flow-path-1" d="M 160 120 C 182 120 188 66 240 66" class="flow-path" />
-            <path id="flow-path-2" d="M 160 135 C 184 135 192 131 240 131" class="flow-path" />
-            <path id="flow-path-3" d="M 160 150 C 182 150 188 196 240 196" class="flow-path" />
+            <!-- 收口点：线落在环上的位置打一个小圆点（手绘图里那几个点就是这个意思） -->
+            <circle cx="172" cy="135" r="2" class="flow-anchor" />
+            <circle cx="214.8" cy="111.3" r="2" class="flow-anchor" />
+            <circle cx="228" cy="135" r="2" class="flow-anchor" />
+            <circle cx="214.8" cy="158.7" r="2" class="flow-anchor" />
 
             <circle r="3.2" class="flow-dot">
-              <animateMotion dur="3s" repeatCount="indefinite" begin="0s">
+              <animateMotion dur="2.8s" repeatCount="indefinite" begin="0s">
+                <mpath href="#flow-path-in" />
+              </animateMotion>
+            </circle>
+            <circle r="3.2" class="flow-dot">
+              <animateMotion dur="3s" repeatCount="indefinite" begin="0.35s">
                 <mpath href="#flow-path-1" />
               </animateMotion>
             </circle>
-            <circle r="3.2" class="flow-dot flow-dot--delay-2">
-              <animateMotion dur="3.4s" repeatCount="indefinite" begin="0.55s">
+            <circle r="3.2" class="flow-dot">
+              <animateMotion dur="2.6s" repeatCount="indefinite" begin="0.9s">
                 <mpath href="#flow-path-2" />
               </animateMotion>
             </circle>
-            <circle r="3.2" class="flow-dot flow-dot--delay-3">
-              <animateMotion dur="3.8s" repeatCount="indefinite" begin="1.1s">
+            <circle r="3.2" class="flow-dot">
+              <animateMotion dur="3.2s" repeatCount="indefinite" begin="1.45s">
                 <mpath href="#flow-path-3" />
               </animateMotion>
             </circle>
-
             <!-- Job cards emerging from AI -->
             <g class="job-card job-card--1">
               <rect x="240" y="40" width="130" height="52" rx="6" class="card-bg" />
@@ -810,6 +819,13 @@ const toggleTheme = () => {
 .flow-dot {
   fill: var(--brand);
   opacity: 0.9;
+}
+
+/* T132：线落在环上的收口点（手绘图里那几个小圆点）。
+   比小球小、比虚线亮，作用是"让线的端点有个交代"，不是装饰主角。 */
+.flow-anchor {
+  fill: var(--brand);
+  opacity: 0.75;
 }
 
 /* SVG text inherits theme color */
