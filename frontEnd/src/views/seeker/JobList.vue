@@ -87,6 +87,10 @@ const filterOptions = ref({
 })
 
 // 获取筛选选项
+// T143 §5 排查结论：这里**不需要**请求序号 —— 它只有 onMounted 一个调用点，
+// 页面生命周期内不会再发第二次，不存在"旧响应盖新结果"的前提。
+// （它内部的 withTimeout 是"不等了"，不是"取消了"，迟到的数据仍会赋值；
+//   对配角来说那是加分：晚一点多几个标签，不会造成状态错乱。）
 async function fetchFilterOptions() {
   try {
     // T91 任务3：3s 不回来就先放弃等它（页面主体是列表，不能让选项卡住整页）
@@ -261,7 +265,44 @@ function hasAnyFilter() {
   return Object.values(activeFilters.value).some(Boolean) || !!searchKeyword.value.trim()
 }
 
+// ==================== T143：连点筛选的竞态（旧响应盖掉新结果）====================
+// 现象（T141 实测 → 本单复现）：连点 3 次筛选，第 2 击把筛选取消，于是发出一个
+// **无筛选的全量请求**（1592 条，最慢）。它最后到达，直接把第 3 击的结果盖掉 ——
+// 界面标签写着「在校/应届」，分页却是 160 页（全量），用户看到的就是"筛选点了没用"。
+//
+// 根因：`await getJobList()` 之后**无条件写回** jobs/total/loading/loadError，
+// 没有任何"我是不是最后一次请求"的判定。请求的**到达顺序与发出顺序不一致**，
+// 谁最后到达谁说了算 —— 这是典型的 last-write-wins 竞态。
+//
+// 两道措施同时上，缺一都不够稳：
+//   ① 请求序号 reqSeq —— 逻辑上的最终裁决。await 回来后若发现自己不是最新序号，直接丢弃。
+//      它覆盖 "abort 来不及生效" 的所有边界（响应已到、abort 信号才发出）。
+//   ② AbortController —— 物理上取消在途请求，省掉一次没用的响应，也让"取消"语义更真实。
+//      abort **只是优化，不能只靠它**：请求已经飞出去、响应已经在路上时，abort 未必拦得住。
+let reqSeq = 0
+let listAbort = null
+
+/**
+ * 这次异常是不是"我们自己取消的"。
+ *
+ * <p>⚠️ axios 取消请求时抛的是 `CanceledError`（`name='CanceledError'`、`code='ERR_CANCELED'`），
+ * **不是** DOM 的 `AbortError` —— 工单里建议的 `err.name === 'AbortError'` 在 axios 1.x 下判不到，
+ * 照抄会把"用户主动连点"当成"加载失败"弹错误态。三种判据都写上，两种来源都覆盖。
+ */
+function isCanceled(e, controller) {
+  return e?.name === 'CanceledError' ||
+    e?.code === 'ERR_CANCELED' ||
+    e?.name === 'AbortError' ||
+    controller?.signal?.aborted === true
+}
+
 async function fetchJobs() {
+  const seq = ++reqSeq
+  // 先取消上一次还在飞的列表请求（同一时刻只允许一个列表请求存活）
+  if (listAbort) listAbort.abort()
+  const controller = new AbortController()
+  listAbort = controller
+
   loading.value = true
   // T91 任务2：失败态必须和"真的没有岗位"分开。原来 catch 里 jobs.value = [] 之后，
   // 401/500/超时/后端没起 全都渲染成"没有找到匹配的职位"——库里有 892 条也照样显示空，
@@ -284,7 +325,9 @@ async function fetchJobs() {
       employerType: activeFilters.value.employerType || undefined,
       credibilityLevel: activeFilters.value.credibilityLevel || undefined,
       source: activeFilters.value.source || undefined
-    })
+    }, controller.signal)
+    // T143：更晚的请求已经发出了 —— 这份结果已经过期，一个字段都不许写。
+    if (seq !== reqSeq) return
     jobs.value = res.data.records || []
     // T117：total 是**聚合后的卡片数**，分页组件必须用它（否则末页会出现空白页）。
     total.value = res.data.total || 0
@@ -294,12 +337,18 @@ async function fetchJobs() {
     // 换页/换筛选后收起所有展开区：上一页展开的那张卡已经不在这一页了
     expandedIds.value = new Set()
   } catch (e) {
+    // T143：被我们自己 abort 掉的那一次不算失败 —— 不写错误态、不弹提示、不动列表。
+    if (isCanceled(e, controller)) return
+    // T143：旧请求的失败同样不许覆盖新请求的状态（否则"新请求成功、界面却显示旧的报错"）。
+    if (seq !== reqSeq) return
     console.error('获取职位列表失败', e)
     jobs.value = []
     total.value = 0
     loadError.value = pickListError(e)
   } finally {
-    loading.value = false
+    // T143：只有最新那次请求有权关掉骨架屏。
+    // 否则旧请求先结束时会把 loading 置 false —— 新请求还在跑，骨架屏却先消失了。
+    if (seq === reqSeq) loading.value = false
   }
 }
 
@@ -583,19 +632,34 @@ const emptyPrefill = computed(() => {
   return emptyKeyword.value || ''
 })
 
+// ==================== T143：详情弹窗的同一类竞态 ====================
+// 点开 A 卡片 → 还没回来就点开 B（或者连点两张卡片），B 先回、A 后回 ⇒ 弹窗里显示的是 A，
+// 而用户明明最后点的是 B。与列表完全同源的 last-write-wins 问题，只是症状轻一些。
+// 处理方式照抄列表：序号裁决 + 取消在途请求。
+let detailSeq = 0
+let detailAbort = null
+
 async function openDetail(id) {
+  const seq = ++detailSeq
+  if (detailAbort) detailAbort.abort()
+  const controller = new AbortController()
+  detailAbort = controller
+
   showDetail.value = true
   detailLoading.value = true
   selectedJob.value = null
   document.body.style.overflow = 'hidden'
   try {
-    const res = await getJobDetail(id)
+    const res = await getJobDetail(id, controller.signal)
+    if (seq !== detailSeq) return
     selectedJob.value = res.data
   } catch (e) {
+    if (isCanceled(e, controller)) return
+    if (seq !== detailSeq) return
     console.error('获取职位详情失败', e)
     showDetail.value = false
   } finally {
-    detailLoading.value = false
+    if (seq === detailSeq) detailLoading.value = false
   }
 }
 
@@ -750,6 +814,10 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   if (narrowMq) narrowMq.removeEventListener('change', onNarrowChange)
+  // T143：离页时把在途请求一起取消 —— 组件都卸载了，迟到的响应再写 ref 只是白做功。
+  // 这里不涉及"谁对不对"的判定，纯粹是收尾，所以直接 abort 即可，不用走序号。
+  if (listAbort) listAbort.abort()
+  if (detailAbort) detailAbort.abort()
 })
 </script>
 

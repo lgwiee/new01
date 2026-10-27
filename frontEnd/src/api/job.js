@@ -1,7 +1,20 @@
 import request from './request'
 
-export const getJobList = (params) => request.get('/job/list', { params })
-export const getJobDetail = (id) => request.get(`/job/detail/${id}`)
+/**
+ * 岗位列表。T143 起支持 `signal`（AbortSignal）。
+ *
+ * <p><b>为什么需要它</b>：连点筛选时会有多个请求同时在飞，旧请求的响应可能比新请求更晚到达，
+ * 把新结果盖掉（实测：标签写着「在校/应届」，分页却显示全量 160 页）。
+ * 调用方拿到更晚的请求后 abort 掉前一个，既省一次响应，也不再依赖"到达顺序"。
+ *
+ * <p>除多了一个可选的 `signal` 之外什么都没变：不传它时行为与改造前完全一致，
+ * 其它调用方（fetchGlobalTotal 等）一行都不用改。
+ *
+ * @param {object} params 查询参数
+ * @param {AbortSignal} [signal] 可选；axios ≥0.22 原生支持
+ */
+export const getJobList = (params, signal) => request.get('/job/list', { params, signal })
+export const getJobDetail = (id, signal) => request.get(`/job/detail/${id}`, { signal })
 export const getFilterOptions = () => request.get('/job/filter-options')
 
 /**
