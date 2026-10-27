@@ -246,18 +246,36 @@ const toggleTheme = () => {
               <text x="200" y="135" text-anchor="middle" dominant-baseline="central" class="ai-text">AI</text>
             </g>
 
-            <!-- Connection lines: resume to AI
-                 T121/A：三条线的终点统一收到「距圆心 30px」的位置（ring r=28，外沿再让 2px）。
-                 改前实测（getBBox + 坐标算）三个终点的圆心距是 28 / 36.8 / 36.8：
-                 中间那条 28 正好压 ring 的描边（r=28），上下两条停在环外 8.8px 却朝右上岔开、
-                 并不指向节点；线长 12 / 19.2 / 19.2 三种，看着就是"一长一短还骑在环上"。
-                 现在三条都收在 30，端点的小圆点 r=2 正好落在外沿上（30-2=28），收口不硬切。 -->
-            <line x1="160" y1="120" x2="171.9" y2="124.5" class="conn-line" />
-            <line x1="160" y1="135" x2="170" y2="135" class="conn-line" />
-            <line x1="160" y1="150" x2="171.9" y2="145.5" class="conn-line" />
-            <circle cx="171.9" cy="124.5" r="2" class="conn-dot" />
-            <circle cx="170" cy="135" r="2" class="conn-dot" />
-            <circle cx="171.9" cy="145.5" r="2" class="conn-dot" />
+            <!-- T132：数据流路径（一条虚线 + 一颗球，球沿这条虚线走）
+                 改前的毛病：三条短线只是各 12px 的"碎屑"，而小球用的是 CSS keyframes
+                 里手写的 translate(140,118) → (244,58)，整条轨迹和虚线毫无关系 ——
+                 看上去就是"球在图上乱飞"。而且 keyframes 带 animation-delay 却没写
+                 fill-mode，延迟那 0.5s/1s 里元素没有 transform，球会缩在 SVG 左上角 (0,0)。
+
+                 现在改成：三条真正的通道路径（简历卡右缘 160 → 对应岗位卡左缘 240），
+                 小球用 SVG 原生 <animateMotion> + <mpath> 沿同一条 path 走，
+                 轨迹与虚线必然重合，不存在"两边各写一套坐标"的漂移。
+                 路径画在 <g class="ai-node"> 之前 → 中间那段从 AI 圆盘"下面"穿过，
+                 被不透明的 ai-core 遮住，看起来像数据从节点里流过，而不是压在图标上。 -->
+            <path id="flow-path-1" d="M 160 120 C 182 120 188 66 240 66" class="flow-path" />
+            <path id="flow-path-2" d="M 160 135 C 184 135 192 131 240 131" class="flow-path" />
+            <path id="flow-path-3" d="M 160 150 C 182 150 188 196 240 196" class="flow-path" />
+
+            <circle r="3.2" class="flow-dot">
+              <animateMotion dur="3s" repeatCount="indefinite" begin="0s">
+                <mpath href="#flow-path-1" />
+              </animateMotion>
+            </circle>
+            <circle r="3.2" class="flow-dot flow-dot--delay-2">
+              <animateMotion dur="3.4s" repeatCount="indefinite" begin="0.55s">
+                <mpath href="#flow-path-2" />
+              </animateMotion>
+            </circle>
+            <circle r="3.2" class="flow-dot flow-dot--delay-3">
+              <animateMotion dur="3.8s" repeatCount="indefinite" begin="1.1s">
+                <mpath href="#flow-path-3" />
+              </animateMotion>
+            </circle>
 
             <!-- Job cards emerging from AI -->
             <g class="job-card job-card--1">
@@ -290,15 +308,7 @@ const toggleTheme = () => {
               <text x="357" y="183" text-anchor="middle" dominant-baseline="central" class="match-text">64%</text>
             </g>
 
-            <!-- Connection lines: AI to job cards -->
-            <line x1="228" y1="56" x2="240" y2="66" class="conn-line" />
-            <line x1="228" y1="135" x2="240" y2="131" class="conn-line" />
-            <line x1="228" y1="157" x2="240" y2="196" class="conn-line" />
 
-            <!-- Animated data flow dots along lines -->
-            <circle r="3" class="flow-dot flow-dot--1" />
-            <circle r="3" class="flow-dot flow-dot--2" />
-            <circle r="3" class="flow-dot flow-dot--3" />
           </svg>
         </div>
       </div>
@@ -783,59 +793,23 @@ const toggleTheme = () => {
   font-family: system-ui, sans-serif;
 }
 
-/* Connection lines */
-.conn-line {
+/* T132：数据流通道（虚线本体）。
+   dash 4 4 与原设计一致；opacity 略低于小球，让"球在前面亮、线在后面淡"。 */
+.flow-path {
+  fill: none;
   stroke: var(--brand);
-  stroke-width: 1.5;
+  stroke-width: 1.4;
   stroke-dasharray: 4 4;
-  opacity: 0.5;
+  stroke-linecap: round;
+  opacity: 0.45;
 }
 
-/* T121/A：引导线端点的小圆点。
-   和线同色同透明度，只是把"线头"从一刀切的断口变成圆头；
-   半径 2 是刻意的 —— 端点圆心距 ring 中心 30，30-2=28 正好贴住 ring 外沿，
-   既不伸进描边里，也不会在环外留一圈空隙。 */
-.conn-dot {
-  fill: var(--brand);
-  opacity: 0.5;
-}
-
-/* Flow animation dots */
+/* T132：沿 <animateMotion> 走的小球。
+   不再用 CSS keyframes（那条路必然和 path 的 d 各写一套坐标，迟早漂移），
+   位置完全由 mpath 指向的 path 决定。 */
 .flow-dot {
   fill: var(--brand);
-}
-.flow-dot--1 {
-  animation: flowPath1 3s ease-in-out infinite;
-}
-.flow-dot--2 {
-  animation: flowPath2 3s ease-in-out infinite 0.5s;
-}
-.flow-dot--3 {
-  animation: flowPath3 3s ease-in-out infinite 1s;
-}
-
-@keyframes flowPath1 {
-  0%   { transform: translate(140px, 118px); opacity: 0; }
-  15%  { opacity: 1; }
-  50%  { transform: translate(170px, 129px); opacity: 1; }
-  85%  { opacity: 1; }
-  100% { transform: translate(244px, 58px); opacity: 0; }
-}
-
-@keyframes flowPath2 {
-  0%   { transform: translate(168px, 120px); opacity: 0; }
-  15%  { opacity: 1; }
-  50%  { transform: translate(169px, 131px); opacity: 1; }
-  85%  { opacity: 1; }
-  100% { transform: translate(244px, 132px); opacity: 0; }
-}
-
-@keyframes flowPath3 {
-  0%   { transform: translate(168px, 152px); opacity: 0; }
-  15%  { opacity: 1; }
-  50%  { transform: translate(174px, 153px); opacity: 1; }
-  85%  { opacity: 1; }
-  100% { transform: translate(244px, 197px); opacity: 0; }
+  opacity: 0.9;
 }
 
 /* SVG text inherits theme color */
