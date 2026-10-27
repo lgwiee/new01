@@ -98,7 +98,11 @@ public class JobCacheService {
     /** 岗位数据变了：筛选项、统计、数据质量卡片一起失效。 */
     public void evictOnJobChange() {
         try {
-            redis.delete(K_FILTER_OPTIONS);
+            // T142：**不再**删 K_FILTER_OPTIONS。
+            // 原来每轮采集（60~90s 一次）都删它，用户每进一次列表页就要重算全部筛选项
+            // （实测冷 240~348ms / 热 6~13ms，等于每次都吃冷启动）。
+            // 筛选项是"字典类"数据：新采几个岗位几乎不会改变 行业/城市/经验 的取值集合，
+            // 30 分钟 TTL 足够兜住真实变化。
             redis.delete(K_CREDIBILITY_STATS);
             // T96：新采进来一批岗位，卡片上的"1306 条 / JD 覆盖 34.6%"立刻就不对了，
             // 60 秒 TTL 之外必须主动删 —— 否则管理员刚采完数据看到的还是旧数，

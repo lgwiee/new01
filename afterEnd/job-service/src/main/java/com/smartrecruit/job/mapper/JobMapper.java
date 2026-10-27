@@ -618,7 +618,12 @@ public interface JobMapper extends BaseMapper<Job> {
             "<if test='onlyMissing'>",
             "   AND (jd_text IS NULL OR CHAR_LENGTH(jd_text) &lt; #{minLen})",
             "</if>",
-            " ORDER BY id LIMIT #{limit}",
+            // T140：按"最近还见过"倒序取，而不是按 id 正序。
+            // 原来 ORDER BY id 永远从最老的 10-20 那批开始 —— 那些岗位在平台上早没了，
+            // 实测 boss limit=2 两次都是 id=30/31 的僵尸岗位 → notFound=2/2，
+            // 看起来像"补 JD 功能坏了"，其实是在反复撞死号。
+            // last_seen_at 为空时排最后（NULL 在 DESC 里天然靠后），id DESC 保证同批稳定。
+            " ORDER BY last_seen_at DESC, id DESC LIMIT #{limit}",
             "</script>"
     })
     List<JdBackfillTarget> selectJdBackfillBySource(@Param("source") String source,
