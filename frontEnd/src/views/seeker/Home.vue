@@ -246,46 +246,10 @@ const toggleTheme = () => {
               <text x="200" y="135" text-anchor="middle" dominant-baseline="central" class="ai-text">AI</text>
             </g>
 
-            <!-- T132：数据流（虚线即路径，小球沿路径走）
-                 对齐原则照手绘图：**线必须在圆边上收口**，不是从圆里穿过去。
-                 - 左侧 1 条：简历卡右缘 (160,135) → 圆左端点 (172,135)，水平直进；
-                 - 右侧 3 条：从圆周边上出发（上 214.8,111.3 / 右 228,135 / 下 214.8,158.7）
-                   → 各自岗位卡左缘 (240,66 / 131 / 196)。
-                 圆半径 28、圆心 (200,135)：
-                   顶部出发点 = 200+28·cos(-58°)=214.8, 135+28·sin(-58°)=111.3
-                   底部出发点 = 200+28·cos(58°)=214.8, 135+28·sin(58°)=158.7
-                 路径画在 <g class="ai-node"> 之前：起点贴在环上，不压在图标上。 -->
-            <path id="flow-path-in" d="M 160 135 L 172 135" class="flow-path" />
-            <path id="flow-path-1" d="M 214.8 111.3 C 224 96 230 78 240 66" class="flow-path" />
-            <path id="flow-path-2" d="M 228 135 C 232 133.6 236 132.2 240 131" class="flow-path" />
-            <path id="flow-path-3" d="M 214.8 158.7 C 224 174 230 184 240 196" class="flow-path" />
-
-            <!-- 收口点：线落在环上的位置打一个小圆点（手绘图里那几个点就是这个意思） -->
-            <circle cx="172" cy="135" r="2" class="flow-anchor" />
-            <circle cx="214.8" cy="111.3" r="2" class="flow-anchor" />
-            <circle cx="228" cy="135" r="2" class="flow-anchor" />
-            <circle cx="214.8" cy="158.7" r="2" class="flow-anchor" />
-
-            <circle r="3.2" class="flow-dot">
-              <animateMotion dur="2.8s" repeatCount="indefinite" begin="0s">
-                <mpath href="#flow-path-in" />
-              </animateMotion>
-            </circle>
-            <circle r="3.2" class="flow-dot">
-              <animateMotion dur="3s" repeatCount="indefinite" begin="0.35s">
-                <mpath href="#flow-path-1" />
-              </animateMotion>
-            </circle>
-            <circle r="3.2" class="flow-dot">
-              <animateMotion dur="2.6s" repeatCount="indefinite" begin="0.9s">
-                <mpath href="#flow-path-2" />
-              </animateMotion>
-            </circle>
-            <circle r="3.2" class="flow-dot">
-              <animateMotion dur="3.2s" repeatCount="indefinite" begin="1.45s">
-                <mpath href="#flow-path-3" />
-              </animateMotion>
-            </circle>
+            <!-- Connection lines: resume to AI -->
+            <path d="M 160 135 Q 180 135 172 135" class="conn-line" />
+            <line x1="160" y1="120" x2="175" y2="108" class="conn-line" />
+            <line x1="160" y1="150" x2="175" y2="162" class="conn-line" />
             <!-- Job cards emerging from AI -->
             <g class="job-card job-card--1">
               <rect x="240" y="40" width="130" height="52" rx="6" class="card-bg" />
@@ -318,6 +282,15 @@ const toggleTheme = () => {
             </g>
 
 
+            <!-- Connection lines: AI to job cards -->
+            <line x1="228" y1="56" x2="240" y2="66" class="conn-line" />
+            <line x1="228" y1="135" x2="240" y2="131" class="conn-line" />
+            <line x1="228" y1="157" x2="240" y2="196" class="conn-line" />
+
+            <!-- Animated data flow dots along lines -->
+            <circle r="3" class="flow-dot flow-dot--1" />
+            <circle r="3" class="flow-dot flow-dot--2" />
+            <circle r="3" class="flow-dot flow-dot--3" />
           </svg>
         </div>
       </div>
@@ -802,30 +775,56 @@ const toggleTheme = () => {
   font-family: system-ui, sans-serif;
 }
 
-/* T132：数据流通道（虚线本体）。
-   dash 4 4 与原设计一致；opacity 略低于小球，让"球在前面亮、线在后面淡"。 */
-.flow-path {
-  fill: none;
+/* Connection lines */
+.conn-line {
   stroke: var(--brand);
-  stroke-width: 1.4;
+  stroke-width: 1.5;
   stroke-dasharray: 4 4;
-  stroke-linecap: round;
-  opacity: 0.45;
+  opacity: 0.5;
 }
 
-/* T132：沿 <animateMotion> 走的小球。
-   不再用 CSS keyframes（那条路必然和 path 的 d 各写一套坐标，迟早漂移），
-   位置完全由 mpath 指向的 path 决定。 */
+/* Flow animation dots
+   T132：保留原始 keyframes 轨迹与 3s 节奏（用户要的是最初那版观感），
+   只补 animation-fill-mode: both —— 原来 flow-dot--2/3 带 0.5s/1s 延迟却没写 fill，
+   延迟期间元素没有 transform，球会缩在 SVG 左上角 (0,0)。 */
 .flow-dot {
   fill: var(--brand);
-  opacity: 0.9;
+}
+.flow-dot--1 {
+  animation: flowPath1 3s ease-in-out infinite;
+  animation-fill-mode: both;
+}
+.flow-dot--2 {
+  animation: flowPath2 3s ease-in-out infinite 0.5s;
+  animation-fill-mode: both;
+}
+.flow-dot--3 {
+  animation: flowPath3 3s ease-in-out infinite 1s;
+  animation-fill-mode: both;
 }
 
-/* T132：线落在环上的收口点（手绘图里那几个小圆点）。
-   比小球小、比虚线亮，作用是"让线的端点有个交代"，不是装饰主角。 */
-.flow-anchor {
-  fill: var(--brand);
-  opacity: 0.75;
+@keyframes flowPath1 {
+  0%   { transform: translate(140px, 118px); opacity: 0; }
+  15%  { opacity: 1; }
+  50%  { transform: translate(172px, 130px); opacity: 1; }
+  85%  { opacity: 1; }
+  100% { transform: translate(244px, 58px); opacity: 0; }
+}
+
+@keyframes flowPath2 {
+  0%   { transform: translate(168px, 120px); opacity: 0; }
+  15%  { opacity: 1; }
+  50%  { transform: translate(178px, 132px); opacity: 1; }
+  85%  { opacity: 1; }
+  100% { transform: translate(244px, 132px); opacity: 0; }
+}
+
+@keyframes flowPath3 {
+  0%   { transform: translate(168px, 152px); opacity: 0; }
+  15%  { opacity: 1; }
+  50%  { transform: translate(178px, 150px); opacity: 1; }
+  85%  { opacity: 1; }
+  100% { transform: translate(244px, 197px); opacity: 0; }
 }
 
 /* SVG text inherits theme color */
