@@ -2,6 +2,64 @@
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.smartrecruit.job.mapper.JobMapper">
 
+    <!-- ==================== T134：经验 / 薪资的两个取数表达式 ====================
+
+         各定义一次，供下面 jobMatchConditions 里的分档条件 <include>（同一份规则被
+         5 个薪资档位共用，重复的只有"比大小"，算式本身不复制）。
+
+         <h3>为什么用表达式，而不是给 job 表加生成列（工单里的 B 方案）</h3>
+         B 的最大好处是"规则只有一处"—— 这一点用 <sql> 片段已经拿到，剩下的都是代价：
+           · 要一次 ALTER TABLE + 一个永远要先跑的迁移脚本。顺序搞反（先重启服务、
+             后跑脚本）就是每条查询 Unknown column —— T116 加 source_job_id 时明确
+             记过这个坑，这里没必要再造一个；
+           · 回退成本：A 只回退一个 XML；B 要 DROP COLUMN，代码与表结构的版本得配对；
+           · 性能：候选集是 status=1 的 1581 行、全表扫描，索引能省的 IO 可以忽略
+             （实测对比见 T134 交付报告）。
+         代价是每次查询现算两次 REGEXP_SUBSTR（1581 行 × 1 次，毫秒级）。
+         ⇒ 换档位只改这里的边界数字，两个方向都不需要动表。
+
+         <h3>★ 正则里必须写 [.] 而不是 \\. </h3>
+         MySQL 字符串字面量里 `'\\.'` 的反斜杠会被吞掉（非法转义序列 → 只剩 `.`），
+         而 `.` 在正则里是"任意字符"：
+           REGEXP_SUBSTR('1-1.5万', '[0-9]+(.[0-9]+)?')  →  '1-1'（把连字符吃进去了）
+           REGEXP_SUBSTR('1-1.5万', '[0-9]+([.][0-9]+)?') →  '1'  （正确）
+         这里 CAST 成 DECIMAL 之后两者恰好都是 1（前半截相同），所以**不会报错、
+         也不会查错**，只是碰巧对 —— 但那属于"错的东西看起来对"，不能留。
+         T116 的脚本注释里记过同一个坑。 -->
+    <sql id="experienceMinYears">
+        CAST(NULLIF(REGEXP_SUBSTR(experience_required, '[0-9]+'), '') AS UNSIGNED)
+    </sql>
+
+    <!-- 薪资下限，单位统一换算成 K（千元/月），只取区间**下限**：
+           15-30K·14薪     → 15    （含 K，原值）
+           1-1.5万         → 10    （含 万，×10；取 1 不是 1.5）
+           8000-12000元    → 8     （纯 元，按元/月 ÷1000）
+           7000-10000元/月 → 7     （元/月，同上）
+           150-200元/天    → NULL  （日薪与月薪不同量纲，不归任何档）
+           25元/时         → NULL  （时薪同上）
+           面议 / 空 / 无数字 → NULL
+
+         判定顺序不可调换：
+           1) 先排 /天 /时 —— 它们也含"元"，晚一步就会被 ÷1000 当成 0.2K；
+           2) 万 在 元 之前 —— '1.2万元' 这种写法若先命中 元，会算成 0.0012K；
+           3) K 在 元 之前 —— 保险，'15K' 不含 元，顺序上无冲突，但并列时以单位更
+              明确的一方优先，读代码时不用反推。
+         大小写：job 表是 utf8mb4_0900_ai_ci，LIKE '%K%' 天然也命中 'k'
+         （库里有 20-40k·14薪 这种小写写法），不需要再写一遍 '%k%'。 -->
+    <sql id="salaryMinK">
+        (CASE
+            WHEN salary_range IS NULL OR salary_range = '' THEN NULL
+            WHEN salary_range LIKE '%/天%' OR salary_range LIKE '%/时%' THEN NULL
+            WHEN salary_range LIKE '%万%'
+                THEN CAST(NULLIF(REGEXP_SUBSTR(salary_range, '[0-9]+([.][0-9]+)?'), '') AS DECIMAL(10,2)) * 10
+            WHEN salary_range LIKE '%K%'
+                THEN CAST(NULLIF(REGEXP_SUBSTR(salary_range, '[0-9]+([.][0-9]+)?'), '') AS DECIMAL(10,2))
+            WHEN salary_range LIKE '%元%'
+                THEN CAST(NULLIF(REGEXP_SUBSTR(salary_range, '[0-9]+([.][0-9]+)?'), '') AS DECIMAL(10,2)) / 1000
+            ELSE NULL
+        END)
+    </sql>
+
     <!-- T19 抽出来的公共筛选条件。
          原先这段 WHERE 直接写在 searchJobs 里；新增 selectAllMatching 后如果复制一份，
          两份 SQL 迟早会漂移（改了一处忘了另一处），表现为"普通列表能查到、
@@ -41,8 +99,85 @@
         <if test="district != null and district != ''">
             AND city LIKE CONCAT(#{district}, '%')
         </if>
+        <!-- T134：经验改成 3 档（1-3年 / 4-8年 / 8年以上）。
+             库里是文本（1-3年 / 5年以上 / 3-10年 / 在校/应届 / 经验不限 / 空），
+             所以按「区间中点」分档（下限+上限取平均，开放区间用下限）。
+             没有数字的行（经验不限 / 在校/应届 / 空）三档一律不命中 —— 这是刻意的，"不限"塞进任何一档都会让该档数字虚高。
+             非三档的其它值（老调用方或自定义输入）仍走原来的精确匹配，接口不破坏。 -->
         <if test="experience != null and experience != ''">
-            AND experience_required = #{experience}
+            <choose>
+                <when test='experience == "1-3年"'>
+                    AND ((CAST(NULLIF(REGEXP_SUBSTR(experience_required, '[0-9]+'), '') AS UNSIGNED) + IFNULL(NULLIF(CAST(NULLIF(REGEXP_SUBSTR(experience_required, '[0-9]+', 1, 2), '') AS UNSIGNED), 0), CAST(NULLIF(REGEXP_SUBSTR(experience_required, '[0-9]+'), '') AS UNSIGNED))) / 2) &lt; 4
+                </when>
+                <when test='experience == "4-8年"'>
+                    AND ((CAST(NULLIF(REGEXP_SUBSTR(experience_required, '[0-9]+'), '') AS UNSIGNED) + IFNULL(NULLIF(CAST(NULLIF(REGEXP_SUBSTR(experience_required, '[0-9]+', 1, 2), '') AS UNSIGNED), 0), CAST(NULLIF(REGEXP_SUBSTR(experience_required, '[0-9]+'), '') AS UNSIGNED))) / 2) >= 4
+                    AND ((CAST(NULLIF(REGEXP_SUBSTR(experience_required, '[0-9]+'), '') AS UNSIGNED) + IFNULL(NULLIF(CAST(NULLIF(REGEXP_SUBSTR(experience_required, '[0-9]+', 1, 2), '') AS UNSIGNED), 0), CAST(NULLIF(REGEXP_SUBSTR(experience_required, '[0-9]+'), '') AS UNSIGNED))) / 2) &lt; 8
+                </when>
+                <when test='experience == "8年以上"'>
+                    AND ((CAST(NULLIF(REGEXP_SUBSTR(experience_required, '[0-9]+'), '') AS UNSIGNED) + IFNULL(NULLIF(CAST(NULLIF(REGEXP_SUBSTR(experience_required, '[0-9]+', 1, 2), '') AS UNSIGNED), 0), CAST(NULLIF(REGEXP_SUBSTR(experience_required, '[0-9]+'), '') AS UNSIGNED))) / 2) >= 8
+                </when>
+                <otherwise>
+                    AND experience_required = #{experience}
+                </otherwise>
+            </choose>
+        </if>
+        <!-- T134：薪资 5 档，按「下限」归桶，单位统一换算到 K（千元/月）：
+             15-30K·14薪 → 15；1-1.5万 → 10（万×10）；面议 / 空 / 元/天 → 不命中任何档。
+             CASE 表达式重复了 5 次是有意的：只在 WHERE 里用，不引生成列、不改表结构，
+             规则单点写在下面这一处（改档位只改这里）。 -->
+        <if test="salary != null and salary != ''">
+            <choose>
+                <when test='salary == "5K以下"'>
+                    AND (CASE WHEN salary_range LIKE '%万%'
+                              THEN CAST(NULLIF(REGEXP_SUBSTR(salary_range, '[0-9]+(\.[0-9]+)?'), '') AS DECIMAL(10,2)) * 10
+                              WHEN salary_range LIKE '%K%' OR salary_range LIKE '%k%'
+                              THEN CAST(NULLIF(REGEXP_SUBSTR(salary_range, '[0-9]+(\.[0-9]+)?'), '') AS DECIMAL(10,2))
+                              ELSE NULL END) &lt; 5
+                </when>
+                <when test='salary == "5-10K"'>
+                    AND (CASE WHEN salary_range LIKE '%万%'
+                              THEN CAST(NULLIF(REGEXP_SUBSTR(salary_range, '[0-9]+(\.[0-9]+)?'), '') AS DECIMAL(10,2)) * 10
+                              WHEN salary_range LIKE '%K%' OR salary_range LIKE '%k%'
+                              THEN CAST(NULLIF(REGEXP_SUBSTR(salary_range, '[0-9]+(\.[0-9]+)?'), '') AS DECIMAL(10,2))
+                              ELSE NULL END) >= 5
+                    AND (CASE WHEN salary_range LIKE '%万%'
+                              THEN CAST(NULLIF(REGEXP_SUBSTR(salary_range, '[0-9]+(\.[0-9]+)?'), '') AS DECIMAL(10,2)) * 10
+                              WHEN salary_range LIKE '%K%' OR salary_range LIKE '%k%'
+                              THEN CAST(NULLIF(REGEXP_SUBSTR(salary_range, '[0-9]+(\.[0-9]+)?'), '') AS DECIMAL(10,2))
+                              ELSE NULL END) &lt; 10
+                </when>
+                <when test='salary == "10-15K"'>
+                    AND (CASE WHEN salary_range LIKE '%万%'
+                              THEN CAST(NULLIF(REGEXP_SUBSTR(salary_range, '[0-9]+(\.[0-9]+)?'), '') AS DECIMAL(10,2)) * 10
+                              WHEN salary_range LIKE '%K%' OR salary_range LIKE '%k%'
+                              THEN CAST(NULLIF(REGEXP_SUBSTR(salary_range, '[0-9]+(\.[0-9]+)?'), '') AS DECIMAL(10,2))
+                              ELSE NULL END) >= 10
+                    AND (CASE WHEN salary_range LIKE '%万%'
+                              THEN CAST(NULLIF(REGEXP_SUBSTR(salary_range, '[0-9]+(\.[0-9]+)?'), '') AS DECIMAL(10,2)) * 10
+                              WHEN salary_range LIKE '%K%' OR salary_range LIKE '%k%'
+                              THEN CAST(NULLIF(REGEXP_SUBSTR(salary_range, '[0-9]+(\.[0-9]+)?'), '') AS DECIMAL(10,2))
+                              ELSE NULL END) &lt; 15
+                </when>
+                <when test='salary == "15-25K"'>
+                    AND (CASE WHEN salary_range LIKE '%万%'
+                              THEN CAST(NULLIF(REGEXP_SUBSTR(salary_range, '[0-9]+(\.[0-9]+)?'), '') AS DECIMAL(10,2)) * 10
+                              WHEN salary_range LIKE '%K%' OR salary_range LIKE '%k%'
+                              THEN CAST(NULLIF(REGEXP_SUBSTR(salary_range, '[0-9]+(\.[0-9]+)?'), '') AS DECIMAL(10,2))
+                              ELSE NULL END) >= 15
+                    AND (CASE WHEN salary_range LIKE '%万%'
+                              THEN CAST(NULLIF(REGEXP_SUBSTR(salary_range, '[0-9]+(\.[0-9]+)?'), '') AS DECIMAL(10,2)) * 10
+                              WHEN salary_range LIKE '%K%' OR salary_range LIKE '%k%'
+                              THEN CAST(NULLIF(REGEXP_SUBSTR(salary_range, '[0-9]+(\.[0-9]+)?'), '') AS DECIMAL(10,2))
+                              ELSE NULL END) &lt; 25
+                </when>
+                <when test='salary == "25K以上"'>
+                    AND (CASE WHEN salary_range LIKE '%万%'
+                              THEN CAST(NULLIF(REGEXP_SUBSTR(salary_range, '[0-9]+(\.[0-9]+)?'), '') AS DECIMAL(10,2)) * 10
+                              WHEN salary_range LIKE '%K%' OR salary_range LIKE '%k%'
+                              THEN CAST(NULLIF(REGEXP_SUBSTR(salary_range, '[0-9]+(\.[0-9]+)?'), '') AS DECIMAL(10,2))
+                              ELSE NULL END) >= 25
+                </when>
+            </choose>
         </if>
         <if test="education != null and education != ''">
             AND education_required = #{education}

@@ -29,6 +29,8 @@ public class JobQueryRequest {
     private String district;
 
     private String experience;
+    /** T134：薪资档位（5K以下 / 5-10K / 10-15K / 15-25K / 25K以上），SQL 侧按区间匹配。 */
+    private String salary;
     private String education;
 
     /**

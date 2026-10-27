@@ -145,13 +145,13 @@ public class JobServiceImpl implements JobService {
             // 计算型筛选：必须拿完整列才能 decorate + 过滤
             candidates = jobMapper.selectAllMatching(
                     request.getKeyword(), request.getCity(), districtParam,
-                    request.getExperience(), request.getEducation(), request.getIndustry(),
+                    request.getExperience(), request.getSalary(), request.getEducation(), request.getIndustry(),
                     request.getCompanyScale(), request.getSource());
         } else {
             // 常用路径：只取聚合需要的 7 列
             candidates = jobMapper.selectAggRows(
                     request.getKeyword(), request.getCity(), districtParam,
-                    request.getExperience(), request.getEducation(), request.getIndustry(),
+                    request.getExperience(), request.getSalary(), request.getEducation(), request.getIndustry(),
                     request.getCompanyScale(), request.getSource());
         }
         long tFetch = System.currentTimeMillis() - tFetch0;
@@ -290,6 +290,7 @@ public class JobServiceImpl implements JobService {
                     request.getCity(),
                     districtParam,
                     request.getExperience(),
+                    request.getSalary(),
                     request.getEducation(),
                     request.getIndustry(),
                     request.getCompanyScale(),
@@ -307,6 +308,7 @@ public class JobServiceImpl implements JobService {
                     request.getCity(),
                     districtParam,
                     request.getExperience(),
+                    request.getSalary(),
                     request.getEducation(),
                     request.getIndustry(),
                     request.getCompanyScale(),
@@ -339,6 +341,7 @@ public class JobServiceImpl implements JobService {
                 request.getCity(),
                 districtParam,
                 request.getExperience(),
+                request.getSalary(),
                 request.getEducation(),
                 request.getIndustry(),
                 request.getCompanyScale(),
@@ -663,7 +666,14 @@ public class JobServiceImpl implements JobService {
         // 「郑州管城回族区→郑州管」「驻马店驿城区→驻马」「黔东南丹寨县→黔东」）。
         fillCityOptions(options);
 
-        options.setExperience(distinctColumnValues("experience_required"));
+        // T134：经验改成固定 3 档（不再从 DB distinct 生成 —— 原来铺出 28 个标签，
+        // 3-5年 与 3年以上 语义还重叠）。分档规则在 JobMapper.xml 的 jobMatchConditions 里，
+        // 与这里的标签必须逐字一致。
+        options.setExperience(List.of("1-3年", "4-8年", "8年以上"));
+        // T134：新增薪资 5 档。旧注释说"刻意不返回 salary_range"—— 那是因为原值有 35 种
+        // （10-11K / 1-1.5万 / 15-30K·14薪），摆出来是噪声；现在按下限归成 5 档就不是噪声了。
+        // 同样是固定枚举，SQL 侧的换算规则见同一处 XML。
+        options.setSalary(List.of("5K以下", "5-10K", "10-15K", "15-25K", "25K以上"));
         options.setEducation(distinctColumnValues("education_required"));
         // industry 与 companyScale 这两项目前**必然返回空数组**：
         // job 表这两列是后加的，存量 159 行都是加列之前采的，值为 NULL。
@@ -1413,7 +1423,7 @@ public class JobServiceImpl implements JobService {
         // 逐条 parse/classify/evaluate —— 892 条实测 5354ms，比 T92 之前的 1142ms 还慢。
         // 统计真正要的只有"等级分布"和"信号命中数"，两列就够，description / raw_text 都不需要。
         List<Map<String, Object>> rows = jobMapper.selectCredibilityStatsRows(
-                null, null, null, null, null, null, null, null);
+                null, null, null, null, null, null, null, null, null);
 
         // 没算过的岗位（level 或 signals 任一为 NULL）不能靠猜：直接按 L5 + 无信号处理
         // 会把"没回填"伪装成"这条岗位真的可疑"。所以这种时候整体退回实时计算分支 ——
@@ -1663,7 +1673,7 @@ public class JobServiceImpl implements JobService {
         String normalized = normalizeReason(reason);
         int max = limit <= 0 ? RefreshConstants.DEFAULT_BATCH : Math.min(limit, RefreshConstants.MAX_BATCH);
 
-        List<Job> all = jobMapper.selectAllMatching(null, null, null, null, null, null, null, null);
+        List<Job> all = jobMapper.selectAllMatching(null, null, null, null, null, null, null, null, null);
         LocalDateTime now = LocalDateTime.now();
 
         List<Map<String, Object>> result = new ArrayList<>();
@@ -1815,7 +1825,7 @@ public class JobServiceImpl implements JobService {
 
     @Override
     public FreshnessStatsResponse freshnessStats() {
-        List<Job> all = jobMapper.selectAllMatching(null, null, null, null, null, null, null, null);
+        List<Job> all = jobMapper.selectAllMatching(null, null, null, null, null, null, null, null, null);
         LocalDateTime now = LocalDateTime.now();
 
         FreshnessStatsResponse response = new FreshnessStatsResponse();
@@ -1888,7 +1898,7 @@ public class JobServiceImpl implements JobService {
 
     /** 取回全部在招岗位并补上计算字段（统计接口的公共前置步骤）。 */
     private List<Job> activeJobsWithComputedFields() {
-        List<Job> all = jobMapper.selectAllMatching(null, null, null, null, null, null, null, null);
+        List<Job> all = jobMapper.selectAllMatching(null, null, null, null, null, null, null, null, null);
         decorate(all, buildContext());
         return all;
     }
@@ -1911,7 +1921,7 @@ public class JobServiceImpl implements JobService {
      * <p>回填完成后（pending=0）这条不会被触发。
      */
     private List<StatRow> legacyStatRows() {
-        List<Job> all = jobMapper.selectAllMatchingForStats(null, null, null, null, null, null, null, null);
+        List<Job> all = jobMapper.selectAllMatchingForStats(null, null, null, null, null, null, null, null, null);
         decorate(all, buildContext());
         List<StatRow> rows = new ArrayList<>(all.size());
         for (Job job : all) {

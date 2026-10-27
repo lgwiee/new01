@@ -240,8 +240,7 @@ const toggleTheme = () => {
               <!-- AI sparkle lines -->
               <line x1="228" y1="135" x2="244" y2="135" class="ai-spark" />
               <line x1="156" y1="135" x2="172" y2="135" class="ai-spark" />
-              <line x1="200" y1="107" x2="200" y2="91" class="ai-spark" />
-              <line x1="200" y1="163" x2="200" y2="179" class="ai-spark" />
+
               <!-- Label -->
               <text x="200" y="135" text-anchor="middle" dominant-baseline="central" class="ai-text">AI</text>
             </g>

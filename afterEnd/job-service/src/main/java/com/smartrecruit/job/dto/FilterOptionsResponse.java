@@ -69,6 +69,8 @@ public class FilterOptionsResponse {
 
     /** 经验要求（experience_required） */
     private List<String> experience;
+    /** T134：薪资 5 档（5K以下 / 5-10K / 10-15K / 15-25K / 25K以上）。 */
+    private List<String> salary;
 
     /** 学历要求（education_required） */
     private List<String> education;

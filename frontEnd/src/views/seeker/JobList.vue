@@ -66,7 +66,7 @@ const activeFilters = ref({
 })
 const searchKeyword = ref('')
 const filterInput = ref({
-  industry: '', city: '', experience: '', education: '', companyScale: '',
+  industry: '', city: '', experience: '', salary: '', education: '', companyScale: '',
   employerType: '', credibilityLevel: '', source: ''
 })
 
@@ -78,6 +78,7 @@ const filterOptions = ref({
   // 一次拿全，点开城市时本地取用，不再打请求。
   districtsByCity: {},
   experience: [],
+  salary: [],
   education: [],
   companyScale: [],
   employerType: [],
@@ -91,7 +92,7 @@ async function fetchFilterOptions() {
     // T91 任务3：3s 不回来就先放弃等它（页面主体是列表，不能让选项卡住整页）
     const res = await withTimeout(getFilterOptions(), 3000, '筛选选项')
     filterOptions.value = res.data || {
-      industry: [], city: [], districtsByCity: {}, experience: [], education: [],
+      industry: [], city: [], districtsByCity: {}, experience: [], salary: [], education: [],
       companyScale: [], employerType: [], credibilityLevel: [], source: []
     }
   } catch (e) {
@@ -215,6 +216,7 @@ const CUSTOM_FILTER_LABELS = {
   industry: '行业',
   city: '城市',
   experience: '经验',
+  salary: '薪资',
   education: '学历',
   companyScale: '公司规模'
 }
@@ -275,6 +277,8 @@ async function fetchJobs() {
       // T72 §3：二级地区，原值（东莞南城街道）。后端对它做前缀匹配，不与 city 拼接。
       district: activeFilters.value.district || undefined,
       experience: activeFilters.value.experience || undefined,
+      // T134：薪资按档位传后端（5K以下 / 5-10K / 10-15K / 15-25K / 25K以上），区间换算在 SQL 侧
+      salary: activeFilters.value.salary || undefined,
       education: activeFilters.value.education || undefined,
       companyScale: activeFilters.value.companyScale || undefined,
       employerType: activeFilters.value.employerType || undefined,
@@ -378,6 +382,7 @@ const FILTER_CHIP_LABELS = {
   city: '城市',
   district: '地区',
   experience: '经验',
+  salary: '薪资',
   education: '学历',
   companyScale: '规模',
   employerType: '身份',
@@ -903,6 +908,18 @@ onBeforeUnmount(() => {
                   placeholder="自定义..."
                   @keyup.enter="applyCustomFilter('experience')"
                 />
+              </div>
+
+              <!-- T134：薪资筛选（经验之后、学历之前，符合"岗位条件"的阅读顺序） -->
+              <div class="filter-group">
+                <span class="filter-group__title">薪资</span>
+                <button
+                  v-for="sal in filterOptions.salary"
+                  :key="sal"
+                  class="filter-tag"
+                  :class="{ 'filter-tag--active': activeFilters.salary === sal }"
+                  @click="setFilter('salary', sal)"
+                >{{ sal }}</button>
               </div>
 
               <div class="filter-group">
