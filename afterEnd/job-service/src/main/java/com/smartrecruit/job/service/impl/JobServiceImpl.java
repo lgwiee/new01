@@ -669,7 +669,9 @@ public class JobServiceImpl implements JobService {
         // T134：经验改成固定 3 档（不再从 DB distinct 生成 —— 原来铺出 28 个标签，
         // 3-5年 与 3年以上 语义还重叠）。分档规则在 JobMapper.xml 的 jobMatchConditions 里，
         // 与这里的标签必须逐字一致。
-        options.setExperience(List.of("1-3年", "4-8年", "8年以上"));
+        // T136：把「经验不限」加回来（用户提的：不限那 430 条原来无处可筛）。
+        // 语义 = 没有硬性年限要求（字面「经验不限」/ 空 / NULL）；「在校/应届」不并入。
+        options.setExperience(List.of("经验不限", "1-3年", "4-8年", "8年以上"));
         // T134：新增薪资 5 档。旧注释说"刻意不返回 salary_range"—— 那是因为原值有 35 种
         // （10-11K / 1-1.5万 / 15-30K·14薪），摆出来是噪声；现在按下限归成 5 档就不是噪声了。
         // 同样是固定枚举，SQL 侧的换算规则见同一处 XML。

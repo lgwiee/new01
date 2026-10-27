@@ -4,8 +4,9 @@
 
     <!-- ==================== T134：经验 / 薪资的两个取数表达式 ====================
 
-         各定义一次，供下面 jobMatchConditions 里的分档条件 <include>（同一份规则被
-         5 个薪资档位共用，重复的只有"比大小"，算式本身不复制）。
+         薪率的取数表达式定义一次，供下面 jobMatchConditions 里的 5 个档位 <include>
+         （重复的只有"比大小"，算式本身不复制）。经验那边是"区间中点"，要两个数字，
+         表达式在档位里直接写，不抽片段。
 
          <h3>为什么用表达式，而不是给 job 表加生成列（工单里的 B 方案）</h3>
          B 的最大好处是"规则只有一处"—— 这一点用 <sql> 片段已经拿到，剩下的都是代价：
@@ -26,9 +27,6 @@
          这里 CAST 成 DECIMAL 之后两者恰好都是 1（前半截相同），所以**不会报错、
          也不会查错**，只是碰巧对 —— 但那属于"错的东西看起来对"，不能留。
          T116 的脚本注释里记过同一个坑。 -->
-    <sql id="experienceMinYears">
-        CAST(NULLIF(REGEXP_SUBSTR(experience_required, '[0-9]+'), '') AS UNSIGNED)
-    </sql>
 
     <!-- 薪资下限，单位统一换算成 K（千元/月），只取区间**下限**：
            15-30K·14薪     → 15    （含 K，原值）
@@ -106,6 +104,13 @@
              非三档的其它值（老调用方或自定义输入）仍走原来的精确匹配，接口不破坏。 -->
         <if test="experience != null and experience != ''">
             <choose>
+                <!-- T136：用户要求"经验不限也能筛"。语义 = 没有硬性年限要求：
+                     库里有三种写法构成这一类 —— 字面「经验不限」、空值、以及 NULL。
+                     「在校/应届」不并入（那是另一个语义，27 行），保持不可筛但在报告里写明。 -->
+                <when test='experience == "经验不限"'>
+                    AND (experience_required IS NULL OR experience_required = ''
+                         OR experience_required LIKE '%不限%')
+                </when>
                 <when test='experience == "1-3年"'>
                     AND ((CAST(NULLIF(REGEXP_SUBSTR(experience_required, '[0-9]+'), '') AS UNSIGNED) + IFNULL(NULLIF(CAST(NULLIF(REGEXP_SUBSTR(experience_required, '[0-9]+', 1, 2), '') AS UNSIGNED), 0), CAST(NULLIF(REGEXP_SUBSTR(experience_required, '[0-9]+'), '') AS UNSIGNED))) / 2) &lt; 4
                 </when>
@@ -128,54 +133,22 @@
         <if test="salary != null and salary != ''">
             <choose>
                 <when test='salary == "5K以下"'>
-                    AND (CASE WHEN salary_range LIKE '%万%'
-                              THEN CAST(NULLIF(REGEXP_SUBSTR(salary_range, '[0-9]+(\.[0-9]+)?'), '') AS DECIMAL(10,2)) * 10
-                              WHEN salary_range LIKE '%K%' OR salary_range LIKE '%k%'
-                              THEN CAST(NULLIF(REGEXP_SUBSTR(salary_range, '[0-9]+(\.[0-9]+)?'), '') AS DECIMAL(10,2))
-                              ELSE NULL END) &lt; 5
+                    AND <include refid="salaryMinK"/> &lt; 5
                 </when>
                 <when test='salary == "5-10K"'>
-                    AND (CASE WHEN salary_range LIKE '%万%'
-                              THEN CAST(NULLIF(REGEXP_SUBSTR(salary_range, '[0-9]+(\.[0-9]+)?'), '') AS DECIMAL(10,2)) * 10
-                              WHEN salary_range LIKE '%K%' OR salary_range LIKE '%k%'
-                              THEN CAST(NULLIF(REGEXP_SUBSTR(salary_range, '[0-9]+(\.[0-9]+)?'), '') AS DECIMAL(10,2))
-                              ELSE NULL END) >= 5
-                    AND (CASE WHEN salary_range LIKE '%万%'
-                              THEN CAST(NULLIF(REGEXP_SUBSTR(salary_range, '[0-9]+(\.[0-9]+)?'), '') AS DECIMAL(10,2)) * 10
-                              WHEN salary_range LIKE '%K%' OR salary_range LIKE '%k%'
-                              THEN CAST(NULLIF(REGEXP_SUBSTR(salary_range, '[0-9]+(\.[0-9]+)?'), '') AS DECIMAL(10,2))
-                              ELSE NULL END) &lt; 10
+                    AND <include refid="salaryMinK"/> >= 5
+                    AND <include refid="salaryMinK"/> &lt; 10
                 </when>
                 <when test='salary == "10-15K"'>
-                    AND (CASE WHEN salary_range LIKE '%万%'
-                              THEN CAST(NULLIF(REGEXP_SUBSTR(salary_range, '[0-9]+(\.[0-9]+)?'), '') AS DECIMAL(10,2)) * 10
-                              WHEN salary_range LIKE '%K%' OR salary_range LIKE '%k%'
-                              THEN CAST(NULLIF(REGEXP_SUBSTR(salary_range, '[0-9]+(\.[0-9]+)?'), '') AS DECIMAL(10,2))
-                              ELSE NULL END) >= 10
-                    AND (CASE WHEN salary_range LIKE '%万%'
-                              THEN CAST(NULLIF(REGEXP_SUBSTR(salary_range, '[0-9]+(\.[0-9]+)?'), '') AS DECIMAL(10,2)) * 10
-                              WHEN salary_range LIKE '%K%' OR salary_range LIKE '%k%'
-                              THEN CAST(NULLIF(REGEXP_SUBSTR(salary_range, '[0-9]+(\.[0-9]+)?'), '') AS DECIMAL(10,2))
-                              ELSE NULL END) &lt; 15
+                    AND <include refid="salaryMinK"/> >= 10
+                    AND <include refid="salaryMinK"/> &lt; 15
                 </when>
                 <when test='salary == "15-25K"'>
-                    AND (CASE WHEN salary_range LIKE '%万%'
-                              THEN CAST(NULLIF(REGEXP_SUBSTR(salary_range, '[0-9]+(\.[0-9]+)?'), '') AS DECIMAL(10,2)) * 10
-                              WHEN salary_range LIKE '%K%' OR salary_range LIKE '%k%'
-                              THEN CAST(NULLIF(REGEXP_SUBSTR(salary_range, '[0-9]+(\.[0-9]+)?'), '') AS DECIMAL(10,2))
-                              ELSE NULL END) >= 15
-                    AND (CASE WHEN salary_range LIKE '%万%'
-                              THEN CAST(NULLIF(REGEXP_SUBSTR(salary_range, '[0-9]+(\.[0-9]+)?'), '') AS DECIMAL(10,2)) * 10
-                              WHEN salary_range LIKE '%K%' OR salary_range LIKE '%k%'
-                              THEN CAST(NULLIF(REGEXP_SUBSTR(salary_range, '[0-9]+(\.[0-9]+)?'), '') AS DECIMAL(10,2))
-                              ELSE NULL END) &lt; 25
+                    AND <include refid="salaryMinK"/> >= 15
+                    AND <include refid="salaryMinK"/> &lt; 25
                 </when>
                 <when test='salary == "25K以上"'>
-                    AND (CASE WHEN salary_range LIKE '%万%'
-                              THEN CAST(NULLIF(REGEXP_SUBSTR(salary_range, '[0-9]+(\.[0-9]+)?'), '') AS DECIMAL(10,2)) * 10
-                              WHEN salary_range LIKE '%K%' OR salary_range LIKE '%k%'
-                              THEN CAST(NULLIF(REGEXP_SUBSTR(salary_range, '[0-9]+(\.[0-9]+)?'), '') AS DECIMAL(10,2))
-                              ELSE NULL END) >= 25
+                    AND <include refid="salaryMinK"/> >= 25
                 </when>
             </choose>
         </if>
