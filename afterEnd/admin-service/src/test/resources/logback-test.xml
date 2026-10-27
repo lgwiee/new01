@@ -1,0 +1,47 @@
+<!--
+  T130：让 `mvn -o -pl :admin-service test` 的输出里不再出现 `taskId=<数字>`。
+
+  为什么单开这个文件：
+    工单 B 的第 3 条硬指标是"日志里不再出现 taskId="。那条日志来自
+    CrawlTaskServiceImpl（@Slf4j，logger 名就是类的全限定名），打印的是
+    `带 JD 分批：taskId=901, page=..., batch 1/3, ...` 这类 INFO。
+
+    901 是测试夹具里 stubTask() 手工 setId 出来的**假任务 id**（见 CrawlTaskBatchingTest#stubTask），
+    不是真实采集任务 —— 但看日志的人（包括写工单时的我）会以为"它在盯一条真任务跑"。
+    所以这里把这个 logger 单独压到 WARN。
+
+  为什么必须自己声明 appender（踩过的坑，2026-10-27）：
+    第一版只写了一个 `<logger>`，没有 `<appender>`。logback 的行为是：
+    **找不到配置文件时**才用 BasicConfigurator 自动补一个 ConsoleAppender；
+    一旦读到了自定义配置，就按配置走 —— 配置里没写 appender，那就是一个都没有。
+    结果整份测试日志（包括 `模拟 job-service 500` 的 ERROR 堆栈）全部消失，
+    而测试本身照旧全绿 —— 光看退出码和 JUnit 报告根本发现不了，
+    是"对比改前/改后日志行数"时才抓出来的。
+    所以这个文件必须自带 CONSOLE appender，不能只留一个 logger 覆盖。
+
+  为什么还要保留 WARN/ERROR：
+    enrichAndIngest 的 `补 JD 阶段异常，本批继续入库`（WARN）和入库失败的
+    `分批入库失败，丢弃本批 N 条并继续下一批`（ERROR）都是失败分支的唯一证据。
+    现在 CrawlTaskBatchingTest#failedBatchDoesNotAbortRemainingBatches 那条
+    `java.lang.RuntimeException: 模拟 job-service 500` 的堆栈照样会打出来。
+
+  生效范围：仅 surefire 的测试 classpath（src/test/resources 优先于 main），
+  生产那份走 application.yaml 的 logging 配置，不受影响。
+-->
+<configuration>
+
+    <appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
+        <encoder>
+            <!-- logger 名不打缩写：保持和生产默认格式一致，排错时好做 diff -->
+            <pattern>%d{HH:mm:ss.SSS} [%thread] %-5level %logger -- %msg%n</pattern>
+        </encoder>
+    </appender>
+
+    <!-- 只压这一棵树：它那些 status/progress 日志在单测里全是噪音 -->
+    <logger name="com.smartrecruit.admin.service.impl.CrawlTaskServiceImpl" level="WARN"/>
+
+    <root level="INFO">
+        <appender-ref ref="CONSOLE"/>
+    </root>
+
+</configuration>

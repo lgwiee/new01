@@ -45,8 +45,39 @@ import static org.mockito.Mockito.when;
  *
  * <p>真实的端到端复验（真实 BOSS 数据）由使用者在重编译重启后自己跑，
  * 不属于本类职责。
+ *
+ * <h3>T130：夹具为什么从 15 条 / 每批 5 缩到 6 条 / 每批 2</h3>
+ * 2026-10-26 实测：本类耗时 30.14s，占 {@code mvn -o -pl :admin-service test}
+ * 全场的 30.14/37。耗时的<b>全部</b>来源既不是发真实请求（从来没发过），
+ * 也不是 sleep 的时长，而是<b>次数</b>：
+ * {@code CrawlTaskServiceImpl#enrichAndIngest} 对批内第 2 条及以后的每条详情，
+ * 都要先 {@code sleepRandom(detailDelayMin, detailDelayMax)} 再发请求。
+ * <ul>
+ *   <li>详情间隔下限写死 0.5s（{@code CrawlTaskServiceImpl#sleepRandom}），且配置项是 int
+ *       （传 0 会落到默认 15），所以<b>单条间隔最小只能压到 1s</b>，再往下就要改生产代码 —— 不做。</li>
+ *   <li>15 条 / 每批 5 → 每批 4 次间隔 × 3 批 = 12 次 sleep ≈ 12s，两个用例就是 24s。</li>
+ * </ul>
+ * 所以唯一的零代价杠杆是<b>减少条目数</b>。缩到 6 条 / 每批 2 之后仍是 3 批，
+ * 每批 1 次间隔 × 3 批 = 3 次 sleep ≈ 3s。
+ *
+ * <p><b>缩小之后的保障没有变弱</b>，因为两条口径本来就分在两个类里：
+ * <ul>
+ *   <li>本类验<b>编排</b>：列表调几次、withDetail 是不是 false、失败批之后有没有继续、风控要不要整体停。
+ *       这些性质与"每批 5 条"无关 —— 换成 3 批 × 2 条照样验得出来。</li>
+ *   <li>{@link CrawlBatchPartitionTest#fifteenSplitsIntoThreeBatchesOfFive()} 验<b>切分公式</b>，
+ *       并且就用生产默认的每批 5 条断言 15 → [5,5,5]。每批 5 这个默认值在那边钉着。</li>
+ * </ul>
  */
 class CrawlTaskBatchingTest {
+
+    /**
+     * 条目数 / 每批几条 / 由此得到的批数。改成任何值都能跑，只要满足
+     * {@code ITEM_COUNT / BATCH_SIZE == BATCH_COUNT} —— 少于 3 批会让
+     * {@link #failedBatchDoesNotAbortRemainingBatches()} 失去意义（它需要一个"中间批"来炸）。
+     */
+    private static final int ITEM_COUNT = 6;
+    private static final int BATCH_SIZE = 2;
+    private static final int BATCH_COUNT = 3;
 
     private CrawlTaskMapper mapper;
     private CollectorClient collector;
@@ -69,9 +100,11 @@ class CrawlTaskBatchingTest {
         collector = mock(CollectorClient.class);
         feign = mock(JobFeignClient.class);
 
-        // 详情间隔压到 1s：sleepRandom 的下限是 0.5s，压不到 0。
-        // 用例验证的是"批次结构"，不是"间隔秒数"——间隔由 CrawlTimingPropertiesTest 覆盖。
-        CrawlTimingProperties timing = new CrawlTimingProperties(180, 1, 1, 5);
+        // 详情间隔压到 1s：sleepRandom 里兜了个 0.5s 的下限，且本配置项的字段是 int
+        //（传 0 会被 positiveOr 拉回默认值 15），所以 1s 已经是零改动能拿到的最小值。
+        // 自定义每批 2 条只是为了让"3 批"这件事在 6 条数据上成立，
+        // 生产默认每批 5 条由 CrawlBatchPartitionTest 钉死，不在这里重复保障。
+        CrawlTimingProperties timing = new CrawlTimingProperties(180, 1, 1, BATCH_SIZE);
         service = new CrawlTaskServiceImpl(mapper, collector, feign, new ObjectMapper(), timing);
     }
 
@@ -81,64 +114,66 @@ class CrawlTaskBatchingTest {
     }
 
     @Test
-    @DisplayName("count=15 带 JD：列表只要一次且不带详情，详情按 5/5/5 打 15 次，入库 3 批")
-    void fifteenWithDetailIsSplitIntoThreeBatches() {
+    @DisplayName("带 JD：列表只要一次且不带详情，详情按 2/2/2 打 6 次，入库 3 批")
+    void itemsWithDetailAreSplitIntoThreeBatches() {
         stubTask();
-        when(collector.searchPage(anyString(), any(), eq(1), eq("zhipin"), eq(15), eq(false)))
-                .thenReturn(new CollectorClient.PageResult(items(15), null));
+        when(collector.searchPage(anyString(), any(), eq(1), eq("zhipin"), eq(ITEM_COUNT), eq(false)))
+                .thenReturn(new CollectorClient.PageResult(items(ITEM_COUNT), null));
         when(collector.fetchDetail(anyString())).thenReturn(CollectorClient.DetailResult.ok("JD 正文"));
-        when(feign.ingest(any(), any())).thenReturn(ingestOk(5));
+        when(feign.ingest(any(), any())).thenReturn(ingestOk(BATCH_SIZE));
 
-        service.start(request(15, true), "Bearer test-token");
+        service.start(request(ITEM_COUNT, true), "Bearer test-token");
 
         // 3 批 → 3 次入库
-        verify(feign, timeout(30_000).times(3)).ingest(any(), any());
+        verify(feign, timeout(30_000).times(BATCH_COUNT)).ingest(any(), any());
         // 关键断言 1：列表只拿一次，而且 withDetail 必须是 false
-        //（改造前是 true，一次请求要等 15 条详情全补完 → 必然超时，那就是 id=73）
+        //（改造前是 true，一次请求要等整页详情全补完 → 必然超时，那就是 id=73）
         verify(collector, times(1)).searchPage(anyString(), any(), anyInt(), anyString(), anyInt(), eq(false));
-        // 关键断言 2：详情次数 = 15，与改造前一样（不多打一次，不增加风控风险）
-        verify(collector, times(15)).fetchDetail(anyString());
+        // 关键断言 2：详情次数 = 条目数，与改造前一样（不多打一次，不增加风控风险）
+        verify(collector, times(ITEM_COUNT)).fetchDetail(anyString());
     }
 
     @Test
     @DisplayName("单批入库失败：failed += 该批条数，后面的批照跑（不再是一崩全崩）")
     void failedBatchDoesNotAbortRemainingBatches() {
         stubTask();
-        when(collector.searchPage(anyString(), any(), eq(1), eq("zhipin"), eq(15), eq(false)))
-                .thenReturn(new CollectorClient.PageResult(items(15), null));
+        when(collector.searchPage(anyString(), any(), eq(1), eq("zhipin"), eq(ITEM_COUNT), eq(false)))
+                .thenReturn(new CollectorClient.PageResult(items(ITEM_COUNT), null));
         when(collector.fetchDetail(anyString())).thenReturn(CollectorClient.DetailResult.ok("JD 正文"));
         when(feign.ingest(any(), any()))
-                .thenReturn(ingestOk(5))
+                .thenReturn(ingestOk(BATCH_SIZE))
                 .thenThrow(new RuntimeException("模拟 job-service 500"))
-                .thenReturn(ingestOk(5));
+                .thenReturn(ingestOk(BATCH_SIZE));
 
-        service.start(request(15, true), "Bearer test-token");
+        service.start(request(ITEM_COUNT, true), "Bearer test-token");
 
         // 第二批炸了，第三批仍然要跑：入库共被调用 3 次
-        verify(feign, timeout(30_000).times(3)).ingest(any(), any());
-        // 第三批的 5 条详情也确实补了（说明第 2 批的异常没有把执行线程带走）
-        verify(collector, times(15)).fetchDetail(anyString());
+        verify(feign, timeout(30_000).times(BATCH_COUNT)).ingest(any(), any());
+        // 第三批的详情也确实补了（说明第 2 批的异常没有把执行线程带走）
+        verify(collector, times(ITEM_COUNT)).fetchDetail(anyString());
     }
 
     @Test
     @DisplayName("详情返回风控（409）：立即停掉整个任务，不再打后续详情")
     void riskControlAbortsWholeTask() {
         stubTask();
-        when(collector.searchPage(anyString(), any(), eq(1), eq("zhipin"), eq(15), eq(false)))
-                .thenReturn(new CollectorClient.PageResult(items(15), null));
+        when(collector.searchPage(anyString(), any(), eq(1), eq("zhipin"), eq(ITEM_COUNT), eq(false)))
+                .thenReturn(new CollectorClient.PageResult(items(ITEM_COUNT), null));
         when(collector.fetchDetail(anyString()))
                 .thenReturn(CollectorClient.DetailResult.ok("JD 正文"))
                 .thenReturn(CollectorClient.DetailResult.abort("ACCOUNT_RISK",
                         "采集被平台风控拦截（风控码 36/32），已停止后续详情请求"));
-        when(feign.ingest(any(), any())).thenReturn(ingestOk(5));
+        when(feign.ingest(any(), any())).thenReturn(ingestOk(BATCH_SIZE));
 
-        service.start(request(15, true), "Bearer test-token");
+        service.start(request(ITEM_COUNT, true), "Bearer test-token");
 
         // 第 1 条成功、第 2 条撞风控 → 只打了 2 次详情就该停
+        //（每批只有 2 条，所以这里同时证明了"后面的批也没接着跑"）
         verify(collector, timeout(20_000).times(2)).fetchDetail(anyString());
         // 已经拿到的列表仍然要入库（T108 的"先入库再停"，不能白扔）
         verify(feign, timeout(20_000).times(1)).ingest(any(), any());
-        // 再等一会儿确认它真的没继续打第 3 条
+        // 再等一会儿确认它真的没继续打第 3 条。等的时间必须 > 单次详情间隔（现在 1s），
+        // 否则"没打第 3 条"可能只是它还在 sleep —— 这条等待不能为了省时间再往下压。
         verify(collector, after(1_500).times(2)).fetchDetail(anyString());
     }
 
@@ -151,7 +186,7 @@ class CrawlTaskBatchingTest {
         task.setCity("广州");
         task.setPlatform("zhipin");
         task.setPages(1);
-        task.setTargetCount(15);
+        task.setTargetCount(ITEM_COUNT);
         task.setStatus(CrawlTask.STATUS_RUNNING);
         task.setWithDetail(1);
 
@@ -177,7 +212,7 @@ class CrawlTaskBatchingTest {
         return request;
     }
 
-    /** 一页 15 条，每条都带 security_id（真实 BOSS 列表也是这个结构）。 */
+    /** 一页 ITEM_COUNT 条，每条都带 security_id（真实 BOSS 列表也是这个结构）。 */
     private List<Map<String, Object>> items(int size) {
         List<Map<String, Object>> items = new ArrayList<>(size);
         for (int i = 1; i <= size; i++) {
