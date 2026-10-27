@@ -41,6 +41,49 @@ const limits = computed(() => overview.value?.limits || { maxAppSizeMb: 20, maxR
 /** sha256 只显示前 12 位（和 version.json 里的写法对齐），完整值点复制拿。 */
 const shortSha = (value) => (value ? String(value).slice(0, 12) : '-')
 
+/**
+ * T130：一次「上传 200」有两种结局，页面必须分开讲清楚。
+ *
+ * <p>T129 之后服务端会做同内容短路：dist 里那个包<b>一个字节都不动</b>（连 mtime 都不变），
+ * 返回体里 written=false / unchanged=true。这时候再弹「已入库」是撒谎 ——
+ * 用户会以为新版已经躺在那儿可以发了。「上传请求成功」和「真的写了文件」是两件事。
+ *
+ * <p>判据刻意不在这里复算：unchanged 的成立条件是「存在 + 大小相同 + sha256 相同」，
+ * 那是服务端的事（见 ReleaseService 上传落盘那段）。前端一旦也写一套
+ * （比如拿 replaced 或 warnings 反推），两边口径迟早对不上，而这是真要发出去的包。
+ *
+ * <p>兜底：老后端没有这两个字段时一律按「已写入」显示 —— 宁可回到旧文案，
+ * 也不能把一次真的写入说成"没写"。
+ *
+ * @param result /api/admin/release/upload 返回的 data（可能为 null）
+ * @returns {{ type: string, title: string, description: string } | null}
+ */
+function resultProps (result) {
+  if (!result) return null
+  // 后端 message 始终是那句人话结论（「已写入 xxx」/「内容一致，已跳过写入」），照抄显示，
+  // 不在这里另写一套措辞 —— 文案改一处够改了，别逼自己在两个工程里同步改。
+  const tail = result.message ? ` · ${result.message}` : ''
+  if (result.unchanged === true) {
+    return {
+      type: 'info',
+      title: `${result.fileName} 内容一致，未写入`,
+      description: `dist 里已有相同内容的包（sha256 相同），本次没有改动任何文件`
+        + ` · version ${result.version} · sha256 ${result.sha256Prefix}…${tail}`
+    }
+  }
+  return {
+    type: 'success',
+    title: `${result.fileName} 已写入`,
+    description: `version ${result.version} · ${result.sizeText} · sha256 ${result.sha256Prefix}…${tail}`
+  }
+}
+
+/** 两个上传区各算一份结果：避免在模板里把同一个函数对着一个对象调三次。 */
+const uploadResults = computed(() => ({
+  app: resultProps(uploads.app.result),
+  runtime: resultProps(uploads.runtime.result)
+}))
+
 const manifestRows = computed(() => {
   const m = manifest.value
   if (!m) return []
@@ -142,9 +185,17 @@ async function doUpload (kind) {
       }
     })
     if (res && res.code === 200) {
+      // 先收进度条再谈结果：written 还是 unchanged，上传这一步都是真的走完了，
+      // 停在 99% 会让人以为请求还在飞。
       state.percent = 100
       state.result = res.data
-      ElMessage.success(`${res.data?.fileName || state.file.name} 已入库`)
+      // 右上角那句提示也跟着分态 —— 否则正文是蓝条「未写入」，角标还写着「已入库」
+      const outcome = resultProps(res.data)
+      if (outcome.type === 'info') {
+        ElMessage.info(outcome.title)
+      } else {
+        ElMessage.success(outcome.title)
+      }
       await load()
     } else {
       state.error = res?.message || '上传失败（服务端未给出原因）'
@@ -299,15 +350,18 @@ onMounted(load)
             class="release-manager__progress"
           />
 
-          <!-- 校验结果：成功绿 / 失败红（原因原样来自服务端） -->
+          <!-- 上传结果三态：真写入(绿) / 内容一致未写入(蓝) / 被拒(红)。
+               蓝条是 T130 加的：T129 起「上传成功」不再等于「写进了 dist」，
+               把这两种结局都染成绿的，用户没法从页面上判断自己那份包到底有没有落地。
+               这里的 type / 标题 / 正文全部来自后端的 written、unchanged、message，页面不自作主张。 -->
           <el-alert
-            v-if="uploads[zone.kind].result"
+            v-if="uploadResults[zone.kind]"
             class="release-manager__result"
-            type="success"
+            :type="uploadResults[zone.kind].type"
             :closable="false"
             show-icon
-            :title="`${uploads[zone.kind].result.fileName} 已入库`"
-            :description="`version ${uploads[zone.kind].result.version} · ${uploads[zone.kind].result.sizeText} · sha256 ${uploads[zone.kind].result.sha256Prefix}…`"
+            :title="uploadResults[zone.kind].title"
+            :description="uploadResults[zone.kind].description"
           />
           <el-alert
             v-for="(warn, idx) in (uploads[zone.kind].result?.warnings || [])"
