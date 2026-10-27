@@ -281,10 +281,16 @@ const toggleTheme = () => {
             </g>
 
 
-            <!-- Connection lines: AI to job cards -->
-            <line x1="228" y1="56" x2="240" y2="66" class="conn-line" />
-            <line x1="228" y1="135" x2="240" y2="131" class="conn-line" />
-            <line x1="228" y1="157" x2="240" y2="196" class="conn-line" />
+            <!-- Connection lines: AI to job cards
+                 T137：按手绘稿改成**曲线连线**（不是箭头）。三条线都从圆周上出发
+                 （圆心 200,135 / r=28）：
+                   上：214.8,111.3（-58°）→ 卡片1 左缘 (240,66)
+                   中：228,135（0°）      → 卡片2 左缘 (240,131)
+                   下：214.8,158.7（+58°）→ 卡片3 左缘 (240,196)
+                 左侧三条保持原样（160,120 / 160,135 / 160,150 进圆）—— 手绘稿左边也是三条。 -->
+            <path d="M 214.8 111.3 C 226 96 232 78 240 66" class="conn-line" />
+            <path d="M 228 135 L 240 131" class="conn-line" />
+            <path d="M 214.8 158.7 C 226 174 232 184 240 196" class="conn-line" />
 
             <!-- Animated data flow dots along lines -->
             <circle r="3" class="flow-dot flow-dot--1" />
@@ -776,6 +782,7 @@ const toggleTheme = () => {
 
 /* Connection lines */
 .conn-line {
+  fill: none;              /* T137：右侧改成 <path> 曲线后必须显式 none，否则会被填充成实心块 */
   stroke: var(--brand);
   stroke-width: 1.5;
   stroke-dasharray: 4 4;
