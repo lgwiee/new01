@@ -724,6 +724,20 @@ public class ReleaseService {
         Map<String, Object> limits = new LinkedHashMap<>();
         limits.put("maxAppSizeMb", settings.getMaxAppSizeMb());
         limits.put("maxRuntimeSizeMb", settings.getMaxRuntimeSizeMb());
+        // T145-B：把"包名长什么样"也下发给页面，让前端能在**发请求之前**就拦住拖错框的包。
+        //
+        // 为什么从这里下发，而不是前端另写一份正则：包名规范是**服务端**的事
+        // （APP_PACKAGE / RUNTIME_PACKAGE 决定了 upload 是接受还是 400）。前端再抄一遍
+        // 就是两处口径，改一处忘一处 → 页面放行、服务端拒绝（或反过来），
+        // 而这是真要发出去的安装包。pattern() 取的就是上面那两个常量的原文，
+        // 所以「正则只有一份」不是靠自觉，是靠这里没有第二份。
+        //
+        // 页面拿到之前（overview 还没加载完/接口挂了）会退回前端同名兜底常量，
+        // 那份兜底只在"没拿到服务端口径"时用，拿到就立刻以服务端为准。
+        Map<String, Object> patterns = new LinkedHashMap<>();
+        patterns.put("app", APP_PACKAGE.pattern());
+        patterns.put("runtime", RUNTIME_PACKAGE.pattern());
+        limits.put("patterns", patterns);
         return limits;
     }
 

@@ -1,0 +1,37 @@
+# ============================================================================
+#  T145-A：MyBatis 日志开关的**唯一存放点**（本文件被 git 跟踪，跟着代码走）
+# ============================================================================
+#
+# 为什么单开这个文件（而不是继续写在 application.yaml 里）：
+#   `afterEnd/.gitignore` 第 36 行是 `**/application.yaml` —— 那些文件里有本机
+#   MySQL 密码、tyc CLI 的 Windows 绝对路径，不能进仓库。代价是：**真正生效的
+#   配置不在仓库里**。换一台机器 / 重新部署时，只要有人漏抄了 log-impl 这一行，
+#   T142 治好的卡顿立刻原样复现，而且没人会想到"卡顿的根因是一行日志配置"。
+#
+#   T141 实测：log-impl=StdOutImpl 时，一次「无筛选 + dedupe=true」列表请求会把
+#   1600 行结果**逐行**打进 stdout（单请求 200KB 日志），服务端耗时 403ms 里
+#   约 350ms（87%）花在这条日志 I/O 上；换成 NoLoggingImpl 后同一条请求 ~55ms。
+#
+# 怎么生效：
+#   application.yaml / application.example.yaml 里都有一行
+#     spring.config.import: optional:classpath:mybatis-no-log.yaml
+#   这是 Spring Boot 2.4+ 的 config data 机制：被 import 的文件按"紧跟声明它的
+#   文档之后"参与覆盖，因此**本文件的 mybatis-plus.configuration.log-impl 会覆盖
+#   application.yaml 里的同名键**（含老机器上遗留的 StdOutImpl 写法）。
+#   即：只要代码是新的，本机 application.yaml 长什么样都不会把逐行日志打开。
+#
+# optional: 前缀的含义：文件缺失时启动不失败（本项目铁律是"缺配置也不能起不来"）。
+#   但缺失时也就等于没有这层保险 —— 所以这个文件必须留在 classpath 里。
+#
+# 为什么不直接把 log-impl 写进 application.example.yaml 就够了：
+#   example 只是"新机器复制用它"，已经存在的机器**没人会去重新复制**。
+#   真正能强制生效的是随代码发布的 classpath 文件。
+#
+# 如果哪天真要排查 SQL：把下面的 NoLoggingImpl 换成
+#   org.apache.ibatis.logging.slf4j.Slf4jImpl
+# 并在 application.yaml 里把 logging.level.<mapper 包> 设成 DEBUG
+# （DEBUG 才会逐行；INFO 只打语句本身，不影响性能）。
+# ============================================================================
+mybatis-plus:
+  configuration:
+    log-impl: org.apache.ibatis.logging.nologging.NoLoggingImpl

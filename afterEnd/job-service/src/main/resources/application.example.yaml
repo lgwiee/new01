@@ -4,7 +4,14 @@ server:
 spring:
   application:
     name: job-service
-  
+
+  # T145-A：⚠️ 这一行必须保留 —— 它把 MyBatis 日志开关指向**随代码发布**的
+  # classpath:mybatis-no-log.yaml（该文件在仓库里）。不 import 的话，
+  # 本机 application.yaml 一旦漏了 log-impl，1600 行结果会逐行打日志，
+  # 列表接口从 ~55ms 退化到 ~400ms（T141 实测），而且很难想到是日志的问题。
+  config:
+    import: optional:classpath:mybatis-no-log.yaml
+
   cloud:
     nacos:
       discovery:

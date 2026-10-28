@@ -8,15 +8,20 @@
  *   ② 写一句这次改了什么 → 点「重建清单」
  *   ③ 看历史表格确认新包在上面
  *
- * 页面**不**替用户判断包对不对：校验规则全在服务端（zip 能不能打开、包内
- * app-info 有没有 version/minRuntime、版本有没有降级、大小有没有超），
- * 这里只负责把服务端那句原因原样显示成红条。理由：前端一旦也写一套规则，
- * 两边口径迟早不一致，而包是真要发出去的，宁可信服务端。
+ * 页面**只负责把服务端那句原因原样显示成红条**（zip 能不能打开、包内 app-info
+ * 有没有 version/minRuntime、版本有没有降级 —— 这些仍然只有服务端说了算）。
+ *
+ * <p>T145 起在**发请求之前**多加一道便宜的本地校验：文件名不符合规范 / 体积超限 /
+ * 拖错了框，就地红字拦住，不再把 243MB 传完才等一个 400。
+ * 它不构成"第二套规则"：正则由服务端 `/api/admin/release` 的 `limits.patterns`
+ * 下发（就是 `ReleaseService` 里那两个 Pattern 的原文），前端只负责执行，
+ * 见 `@/constants/release`。
  */
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { UploadFilled, Refresh, DocumentCopy, Box, Tickets } from '@element-plus/icons-vue'
 import { getReleaseOverview, uploadReleasePackage, rebuildReleaseManifest } from '@/api/admin'
+import { checkPackageFile } from '@/constants/release'
 
 const loading = ref(false)
 const overview = ref(null)
@@ -30,7 +35,9 @@ const rebuilding = ref(false)
 const rebuildError = ref('')
 const rebuildResult = ref(null)
 
-const emptyUploadState = () => ({ file: null, uploading: false, percent: 0, result: null, error: '' })
+const emptyUploadState = () => ({
+  file: null, uploading: false, percent: 0, result: null, error: '', errorTitle: ''
+})
 const uploads = reactive({ app: emptyUploadState(), runtime: emptyUploadState() })
 
 const manifest = computed(() => overview.value?.manifest || null)
@@ -149,19 +156,36 @@ async function copyText (text, label) {
   }
 }
 
-/** 选中文件就上传：拖进去/点选之后不用再点第二个按钮，这是"丢个文件就更新"的字面要求。 */
+/**
+ * 选中文件 → **先本地校验，通过了才上传**。
+ *
+ * <p>T145：上一版只有"是不是 .zip"这一道，于是把 243.7MB 的 Runtime 包拖进 App 框时，
+ * 页面老老实实把整包传完，才由服务端回 400（大小超限）/版本校验失败。
+ * 用户看到的是"传到 99% 然后红了" —— 慢，而且提示是服务端视角的。
+ *
+ * <p>现在 drop / 点选的一瞬间就判定：名字不合规、体积超限、拖错框 → 直接在那框里
+ * 显示红字，`doUpload` 根本不会被调用（网络面板里没有 upload 请求）。
+ * 判定用的正则来自服务端下发的 `limits.patterns`，见 `@/constants/release`。
+ */
 function onPick (kind, uploadFile) {
   const raw = uploadFile?.raw
   if (!raw) return
-  if (!/\.zip$/i.test(raw.name)) {
-    ElMessage.warning('只接收 .zip 包（App 包 / Runtime 包都是 zip）')
-    return
-  }
   const state = uploads[kind]
+  // 新一轮选择先清干净：否则"上一轮成功"的绿条会和"这一轮被拒"的红条同时挂在页面上
   state.file = raw
   state.result = null
   state.error = ''
+  state.errorTitle = ''
   state.percent = 0
+
+  const verdict = checkPackageFile(kind, raw, limits.value)
+  if (!verdict.ok) {
+    // ★ 这里**不调用 doUpload**：被拦下的文件一个字节都不发出去
+    state.error = verdict.message
+    state.errorTitle = '文件没通过前置校验（没有上传）'
+    ElMessage.error(verdict.message)
+    return
+  }
   doUpload(kind)
 }
 
@@ -198,10 +222,15 @@ async function doUpload (kind) {
       }
       await load()
     } else {
+      // T145：被拒时把进度条收掉（percent 归 0），别让它停在 99% 让人以为"还在传"
+      state.percent = 0
+      state.errorTitle = '上传被拒绝'
       state.error = res?.message || '上传失败（服务端未给出原因）'
     }
   } catch (e) {
     // 校验失败是**真 HTTP 400**（不是本项目惯用的 200+code），原因在响应体里
+    state.percent = 0
+    state.errorTitle = '上传被拒绝'
     state.error = e?.response?.data?.message || e?.message || '上传失败'
   } finally {
     state.uploading = false
@@ -340,8 +369,8 @@ onMounted(load)
             <span class="release-manager__fileSize">{{ formatSize(uploads[zone.kind].file.size) }}</span>
           </div>
           <!-- 进度条三种态：上传中(蓝) / 成功(绿) / 被拒(红)。
-               「被拒也是红条」很重要 —— 校验失败时进度条会停在 99%，
-               不标红的话看起来像"卡住不动了"，而不是"服务端明确拒绝"。 -->
+               T145：被拒时 percent 直接归 0（进度条整条收起），不再停在 99% 装作"还在传"。
+               红色说明由下面那条 el-alert 负责，比一条卡住的进度条更清楚。 -->
           <el-progress
             v-if="uploads[zone.kind].uploading || uploads[zone.kind].percent > 0"
             :percentage="uploads[zone.kind].percent"
@@ -378,7 +407,7 @@ onMounted(load)
             type="error"
             :closable="false"
             show-icon
-            title="上传被拒绝"
+            :title="uploads[zone.kind].errorTitle || '上传被拒绝'"
             :description="uploads[zone.kind].error"
           />
         </div>
