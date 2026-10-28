@@ -2,12 +2,15 @@ package com.smartrecruit.job.cache;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.smartrecruit.job.dto.JobQueryRequest;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 
 import java.time.Duration;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -49,6 +52,9 @@ public class JobCacheService {
      * 版本一变旧 key 自然读不到（不需要跨服务通知，也不需要遍历删 key）。
      */
     public static final String K_POOL_VERSION = "job:pool:version";
+
+    /** T146 任务2：列表聚合结果缓存前缀。完整 key = 前缀 + 全部影响结果的入参 + poolVersion 的 JSON。 */
+    public static final String K_LIST_PREFIX = "job:list:";
 
     public static final Duration TTL_FILTER_OPTIONS = Duration.ofMinutes(30);
     public static final Duration TTL_CREDIBILITY_STATS = Duration.ofMinutes(5);
@@ -146,5 +152,54 @@ public class JobCacheService {
         } catch (Exception e) {
             return null;
         }
+    }
+
+    /**
+     * T146 任务2：列表缓存键。
+     *
+     * <p>必须包含<b>全部</b>影响结果的输入（page/size/keyword/city/district/experience/
+     * salary/education/industry/companyScale/employerType/credibilityLevel/source/dedupe/sortBy）
+     * + {@code poolVersion}。任何一项不同都必须得到不同的 key —— 否则不同查询会串。
+     *
+     * <p>用 JSON 序列化这个参数元组：天然处理特殊字符（keyword 里可能含 &/空格），
+     * 且"不同元组 → 不同串"由 Jackson 保证，不依赖人工拼分隔符。
+     * {@code poolVersion} 变化即换键，旧键靠 TTL 自然过期，无需遍历删除。
+     *
+     * @param req          列表请求（各字段可能为 null）
+     * @param poolVersion  当前岗位池版本号（来自 {@link #K_POOL_VERSION}）
+     * @return 形如 {@code job:list:{"p":1,"s":20,...,"pv":"42"}} 的 Redis key
+     */
+    public String listCacheKey(JobQueryRequest req, String poolVersion) {
+        try {
+            LinkedHashMap<String, Object> tuple = new LinkedHashMap<>();
+            // page/size 先按 JobServiceImpl 的口径归一（不传 = 1 / 10，且下限 1），
+            // 否则「不传 page」与「传 page=1」会得到两个 key —— 结果一模一样却是两次回源，
+            // 白白少一半命中率。归一后语义相同的请求必然共键。
+            tuple.put("p", req.getPage() == null ? 1 : Math.max(1, req.getPage()));
+            tuple.put("s", req.getSize() == null ? 10 : Math.max(1, req.getSize()));
+            tuple.put("k", blank(req.getKeyword()));
+            tuple.put("c", blank(req.getCity()));
+            tuple.put("d", blank(req.getDistrict()));
+            tuple.put("e", blank(req.getExperience()));
+            tuple.put("sa", blank(req.getSalary()));
+            tuple.put("ed", blank(req.getEducation()));
+            tuple.put("i", blank(req.getIndustry()));
+            tuple.put("cs", blank(req.getCompanyScale()));
+            tuple.put("et", blank(req.getEmployerType()));
+            tuple.put("cl", blank(req.getCredibilityLevel()));
+            tuple.put("so", blank(req.getSource()));
+            tuple.put("de", req.getDedupe() == null ? "T" : req.getDedupe());
+            tuple.put("sb", blank(req.getSortBy()));
+            tuple.put("pv", poolVersion);
+            return K_LIST_PREFIX + objectMapper.writeValueAsString(tuple);
+        } catch (Exception e) {
+            // 序列化失败理论上不会发生；兜底层退化为"只用 poolVersion"，最坏是缓存命中率下降，不影响正确性。
+            log.warn("列表缓存键构建失败，退化为按版本号缓存：{}", e.getMessage());
+            return K_LIST_PREFIX + "fallback:" + poolVersion;
+        }
+    }
+
+    private static String blank(String v) {
+        return (v == null || v.isBlank()) ? "" : v;
     }
 }

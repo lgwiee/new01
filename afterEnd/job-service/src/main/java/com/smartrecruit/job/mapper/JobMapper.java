@@ -26,7 +26,9 @@ public interface JobMapper extends BaseMapper<Job> {
                           @Param("education") String education,
                           @Param("industry") String industry,
                           @Param("companyScale") String companyScale,
-                          @Param("source") String source);
+                          @Param("source") String source,
+                          @Param("credibilityLevel") String credibilityLevel,
+                          @Param("filterByCredibilityLevel") boolean filterByCredibilityLevel);
 
     /**
      * T95 任务2：与 {@link #searchJobs} 同条件（复用同一个 {@code <sql>} 片段）的 COUNT(*)，
@@ -42,7 +44,9 @@ public interface JobMapper extends BaseMapper<Job> {
                          @Param("education") String education,
                          @Param("industry") String industry,
                          @Param("companyScale") String companyScale,
-                         @Param("source") String source);
+                         @Param("source") String source,
+                         @Param("credibilityLevel") String credibilityLevel,
+                         @Param("filterByCredibilityLevel") boolean filterByCredibilityLevel);
 
     // ==================== T117：展示层聚合 ====================
 
@@ -68,7 +72,9 @@ public interface JobMapper extends BaseMapper<Job> {
                             @Param("education") String education,
                             @Param("industry") String industry,
                             @Param("companyScale") String companyScale,
-                            @Param("source") String source);
+                            @Param("source") String source,
+                            @Param("credibilityLevel") String credibilityLevel,
+                            @Param("filterByCredibilityLevel") boolean filterByCredibilityLevel);
 
     /**
      * T117：按 id 批量取列表列（聚合分页后只取当前页那 20 条）。
@@ -145,7 +151,9 @@ public interface JobMapper extends BaseMapper<Job> {
                                 @Param("education") String education,
                                 @Param("industry") String industry,
                                 @Param("companyScale") String companyScale,
-                                @Param("source") String source);
+                                @Param("source") String source,
+                                @Param("credibilityLevel") String credibilityLevel,
+                                @Param("filterByCredibilityLevel") boolean filterByCredibilityLevel);
 
     /**
      * T92：只写可信度三列。

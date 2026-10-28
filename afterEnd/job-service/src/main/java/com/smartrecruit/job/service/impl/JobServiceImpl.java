@@ -49,9 +49,11 @@ import com.smartrecruit.job.util.RefreshConstants;
 import com.smartrecruit.job.util.RefreshKeywordExtractor;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -64,6 +66,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicLong;
 
 @Slf4j
 @Service
@@ -91,6 +94,20 @@ public class JobServiceImpl implements JobService {
     /** T92：筛选项与统计的缓存（Redis 不可用时自动退化成不缓存）。 */
     private final JobCacheService jobCache;
 
+    // ==================== T146：列表优化开关与缓存 ====================
+
+    /** 任务1 开关：credibilityLevel 是否下推到 SQL。默认开；设为 false 退回内存过滤（行为逐字一致）。 */
+    @Value("${job.list.credibility-pushdown.enabled:true}")
+    private boolean credibilityPushdownEnabled;
+
+    /** 任务2：列表聚合结果缓存 TTL（秒）。30–60s 区间，默认 45s。 */
+    @Value("${job.list.cache.ttl-seconds:45}")
+    private int listCacheTtlSeconds;
+
+    /** T146 任务2：列表缓存命中/未命中计数（INFO 日志按累计命中率输出，便于验收）。 */
+    private final AtomicLong listCacheHits = new AtomicLong();
+    private final AtomicLong listCacheMisses = new AtomicLong();
+
     @Override
     public JobListPageVO searchJobs(JobQueryRequest request) {
         int pageNo = Math.max(1, request.getPage() != null ? request.getPage() : 1);
@@ -101,14 +118,39 @@ public class JobServiceImpl implements JobService {
         // 出问题时前端改一个参数即可，不用重新编译部署。
         boolean dedupe = !Boolean.FALSE.equals(request.getDedupe());
 
+        // T146 任务2：列表聚合结果短 TTL 缓存。
+        // key 含全部影响结果的输入（page/size/keyword/city/district/experience/salary/
+        // education/industry/companyScale/employerType/credibilityLevel/source/dedupe/sortBy）
+        // + poolVersion；poolVersion 一变（入库/上下线/投稿都会 bump）即换键，旧键自然失效。
+        // Redis 不可用（poolVersion 取不到）时 key=null → 不缓存，退化为实时计算。
+        String poolVersion = safePoolVersion();
+        String cacheKey = (poolVersion != null) ? jobCache.listCacheKey(request, poolVersion) : null;
+        if (cacheKey != null) {
+            JobListPageVO cached = jobCache.get(cacheKey, JobListPageVO.class);
+            if (cached != null) {
+                long hits = listCacheHits.incrementAndGet();
+                log.info("[LIST-CACHE] HIT key={} hits={} misses={} hitRate={}%",
+                        cacheKey, hits, listCacheMisses.get(), listCacheHitRate());
+                return cached;
+            }
+            listCacheMisses.incrementAndGet();
+        }
+
+        JobListPageVO result;
         if (!dedupe) {
             IPage<JobListItemVO> legacy = searchJobsLegacy(request, pageNo, size);
             // 不聚合时两个总数字面相同：total 是卡片数、rawTotal 是行数，
             // 此刻"一张卡 = 一行"，两个值就是同一个数。前端据此可以判断没有发生合并。
-            return JobListPageVO.of(legacy.getRecords(), legacy.getTotal(), legacy.getTotal(),
+            result = JobListPageVO.of(legacy.getRecords(), legacy.getTotal(), legacy.getTotal(),
                     legacy.getCurrent(), legacy.getSize(), false);
+        } else {
+            result = searchJobsDeduped(request, pageNo, size);
         }
-        return searchJobsDeduped(request, pageNo, size);
+
+        if (cacheKey != null) {
+            jobCache.set(cacheKey, result, Duration.ofSeconds(listCacheTtlSeconds));
+        }
+        return result;
     }
 
     // ==================== T117：展示层聚合（dedupe=true） ====================
@@ -135,24 +177,33 @@ public class JobServiceImpl implements JobService {
 
         String employerTypeParam = blankToNull(request.getEmployerType());
         String credibilityParam = blankToNull(request.getCredibilityLevel());
-        boolean needComputedFilter = employerTypeParam != null || credibilityParam != null;
+        // T146 任务1：只带 credibilityLevel、且开关开启、且没带 employerType 时，
+        // 把等级下推到 SQL（走 idx_job_cred_level 索引），不再全量取回在内存里过滤。
+        boolean pushdownCredibility = resolveCredibilityPushdown(request);
+        // 内存计算型筛选：带 employerType，或带 credibilityLevel 但下推被关/不可用。
+        boolean needComputedFilter = employerTypeParam != null
+                || (credibilityParam != null && !pushdownCredibility);
         String districtParam = CityCatalog.districtPrefix(request.getDistrict());
+
+        // 下推时传给 SQL 的等级；非下推时传 null（对应 filterByCredibilityLevel=false）。
+        String credLevelForSql = pushdownCredibility ? credibilityParam : null;
 
         // ---- 1. 取候选行 ----
         long tFetch0 = System.currentTimeMillis();
         List<Job> candidates;
         if (needComputedFilter) {
-            // 计算型筛选：必须拿完整列才能 decorate + 过滤
+            // 计算型筛选：必须拿完整列才能 decorate + 过滤（不下推 credibility）
             candidates = jobMapper.selectAllMatching(
                     request.getKeyword(), request.getCity(), districtParam,
                     request.getExperience(), request.getSalary(), request.getEducation(), request.getIndustry(),
-                    request.getCompanyScale(), request.getSource());
+                    request.getCompanyScale(), request.getSource(), null, false);
         } else {
-            // 常用路径：只取聚合需要的 7 列
+            // 常用路径：只取聚合需要的 7 列；下推开启时带上 credibility_level 过滤，
+            // 关闭时 credLevelForSql=null、filterByCredibilityLevel=false，与改前逐字一致。
             candidates = jobMapper.selectAggRows(
                     request.getKeyword(), request.getCity(), districtParam,
                     request.getExperience(), request.getSalary(), request.getEducation(), request.getIndustry(),
-                    request.getCompanyScale(), request.getSource());
+                    request.getCompanyScale(), request.getSource(), credLevelForSql, pushdownCredibility);
         }
         long tFetch = System.currentTimeMillis() - tFetch0;
 
@@ -267,7 +318,12 @@ public class JobServiceImpl implements JobService {
     private IPage<JobListItemVO> searchJobsLegacy(JobQueryRequest request, int pageNo, int size) {
         String employerTypeParam = blankToNull(request.getEmployerType());
         String credibilityParam = blankToNull(request.getCredibilityLevel());
-        boolean needComputedFilter = employerTypeParam != null || credibilityParam != null;
+        // T146 任务1：只带 credibilityLevel 且开关开启、且没带 employerType 时，下推到 SQL。
+        boolean pushdownCredibility = resolveCredibilityPushdown(request);
+        boolean needComputedFilter = employerTypeParam != null
+                || (credibilityParam != null && !pushdownCredibility);
+        // 下推时传给 SQL 的等级；非下推时 null（filterByCredibilityLevel=false）。
+        String credLevelForSql = pushdownCredibility ? credibilityParam : null;
 
         // T73 §B：二级地区先归一到"匹配键"再进 SQL。
         // 前端回传的是**规范名**（广州番禺区），而库里同时存在 `广州番禺` 与 `广州番禺区`
@@ -294,7 +350,8 @@ public class JobServiceImpl implements JobService {
                     request.getEducation(),
                     request.getIndustry(),
                     request.getCompanyScale(),
-                    request.getSource()
+                    request.getSource(),
+                    credLevelForSql, pushdownCredibility
             );
             long tCount = System.currentTimeMillis() - tCount0;
 
@@ -312,7 +369,8 @@ public class JobServiceImpl implements JobService {
                     request.getEducation(),
                     request.getIndustry(),
                     request.getCompanyScale(),
-                    request.getSource()
+                    request.getSource(),
+                    credLevelForSql, pushdownCredibility
             );
             long tMain = System.currentTimeMillis() - tMain0;
 
@@ -345,7 +403,8 @@ public class JobServiceImpl implements JobService {
                 request.getEducation(),
                 request.getIndustry(),
                 request.getCompanyScale(),
-                request.getSource()
+                request.getSource(),
+                null, false
         );
         long tSql = System.currentTimeMillis() - t0;
         long tDec0 = System.currentTimeMillis();
@@ -541,6 +600,45 @@ public class JobServiceImpl implements JobService {
 
     private static String blankToNull(String value) {
         return (value == null || value.isBlank()) ? null : value.trim();
+    }
+
+    /**
+     * T146 任务1：是否把 credibilityLevel 下推到 SQL。
+     *
+     * <p>条件（三者同时满足）：
+     * <ol>
+     *   <li>开关 {@code job.list.credibility-pushdown.enabled} 开启；</li>
+     *   <li>只传了 credibilityLevel（{@code employerType} 为空）—— employerType 没有列，永远内存算；</li>
+     *   <li>两者都传时保持内存分支（且同样只取必要列）。</li>
+     * </ol>
+     * 抽成方法是为了让「下推决策」可被单元测试直接断言，也避免两条列表路径各写一遍漂移。
+     */
+    boolean resolveCredibilityPushdown(JobQueryRequest request) {
+        String credibilityParam = blankToNull(request.getCredibilityLevel());
+        String employerTypeParam = blankToNull(request.getEmployerType());
+        return credibilityPushdownEnabled && credibilityParam != null && employerTypeParam == null;
+    }
+
+    // ==================== T146 任务2：列表缓存辅助 ====================
+
+    /**
+     * 读取岗位池版本号；Redis 不可用（取不到 / 返回 "unavailable" sentinel）时返回 null。
+     * null 表示无法靠 poolVersion 做失效，此时 {@link #searchJobs} 直接不缓存、退化为实时。
+     */
+    private String safePoolVersion() {
+        try {
+            String v = jobCache.poolVersion();
+            return (v == null || "unavailable".equals(v)) ? null : v;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** 列表缓存累计命中率（百分比，整数）。 */
+    private int listCacheHitRate() {
+        long hits = listCacheHits.get();
+        long total = hits + listCacheMisses.get();
+        return total == 0 ? 0 : (int) (hits * 100 / total);
     }
 
     @Override
@@ -1675,7 +1773,7 @@ public class JobServiceImpl implements JobService {
         String normalized = normalizeReason(reason);
         int max = limit <= 0 ? RefreshConstants.DEFAULT_BATCH : Math.min(limit, RefreshConstants.MAX_BATCH);
 
-        List<Job> all = jobMapper.selectAllMatching(null, null, null, null, null, null, null, null, null);
+        List<Job> all = jobMapper.selectAllMatching(null, null, null, null, null, null, null, null, null, null, false);
         LocalDateTime now = LocalDateTime.now();
 
         List<Map<String, Object>> result = new ArrayList<>();
@@ -1827,7 +1925,7 @@ public class JobServiceImpl implements JobService {
 
     @Override
     public FreshnessStatsResponse freshnessStats() {
-        List<Job> all = jobMapper.selectAllMatching(null, null, null, null, null, null, null, null, null);
+        List<Job> all = jobMapper.selectAllMatching(null, null, null, null, null, null, null, null, null, null, false);
         LocalDateTime now = LocalDateTime.now();
 
         FreshnessStatsResponse response = new FreshnessStatsResponse();
@@ -1900,7 +1998,7 @@ public class JobServiceImpl implements JobService {
 
     /** 取回全部在招岗位并补上计算字段（统计接口的公共前置步骤）。 */
     private List<Job> activeJobsWithComputedFields() {
-        List<Job> all = jobMapper.selectAllMatching(null, null, null, null, null, null, null, null, null);
+        List<Job> all = jobMapper.selectAllMatching(null, null, null, null, null, null, null, null, null, null, false);
         decorate(all, buildContext());
         return all;
     }

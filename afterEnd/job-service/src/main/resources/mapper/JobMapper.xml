@@ -177,6 +177,24 @@
         </if>
     </sql>
 
+    <!-- T146 任务1：credibilityLevel 下推到 SQL 的条件片段。
+         只在「列表」四条查询里 <include>（searchJobs / countSearchJobs /
+         selectAggRows / selectAllMatching），<b>绝不</b>进统计查询
+         （selectCredibilityStatsRows / selectAllMatchingForStats），否则统计会被等级过滤掉。
+
+         语义决策（写进 T146 交付报告）：
+           · status=1 的岗位经 T92 全量回填 + 入库链路 computeAndPersistAll 落库，
+             credibility_level 一律非空；内存分支在过滤前也会把 NULL 重算成具体等级，
+             所以「下推 = 等级」与「内存过滤 = 重算后等级」逐行等价。
+           · 因此这里用严格的 {@code credibility_level = ?}，不下推 {@code OR IS NULL}：
+             若未来真出现 NULL（不应发生），内存分支会重算、下推会排除 ——
+             两者只在「不该存在的 NULL」上分叉，而 T92 已堵死这条路径。 -->
+    <sql id="credibilityLevelPushdown">
+        <if test="filterByCredibilityLevel">
+            AND credibility_level = #{credibilityLevel}
+        </if>
+    </sql>
+
     <!-- T92：列表路径的列清单。
          原来两条查询都是 SELECT *，加了 credibility_signals（JSON，回填后平均 1~2KB/条）
          之后，列表每查一页就会把这份"只有统计接口才需要"的 JSON 一起拉回来 ——
@@ -208,6 +226,7 @@
     <select id="searchJobs" resultType="com.smartrecruit.job.entity.Job">
         SELECT <include refid="jobListColumns"/> FROM job
         <include refid="jobMatchConditions"/>
+        <include refid="credibilityLevelPushdown"/>
         ORDER BY published_at DESC, id DESC
     </select>
 
@@ -215,6 +234,7 @@
     <select id="countSearchJobs" resultType="long">
         SELECT COUNT(*) FROM job
         <include refid="jobMatchConditions"/>
+        <include refid="credibilityLevelPushdown"/>
     </select>
 
     <!-- ==================== T117：展示层聚合 ====================
@@ -237,6 +257,7 @@
         SELECT id, source, title, company_name, city, published_at, last_seen_at
         FROM job
         <include refid="jobMatchConditions"/>
+        <include refid="credibilityLevelPushdown"/>
         ORDER BY published_at DESC, id DESC
     </select>
 
@@ -256,6 +277,7 @@
     <select id="selectAllMatching" resultType="com.smartrecruit.job.entity.Job">
         SELECT <include refid="jobListColumns"/> FROM job
         <include refid="jobMatchConditions"/>
+        <include refid="credibilityLevelPushdown"/>
         ORDER BY published_at DESC, id DESC
     </select>
 
