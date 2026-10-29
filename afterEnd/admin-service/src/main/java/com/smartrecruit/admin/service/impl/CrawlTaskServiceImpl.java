@@ -370,11 +370,14 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
                 // 风控看的是"平台被访问了多少页"，不看这次访问有没有产出。
                 // 所以计数必须在调用**之前**：调用抛异常时这一页也已经真实打出去了，
                 // 放在之后会把它漏掉（少记 = 多退 = 超支）。
+                // T155：这里**只能有一处** ++。改造前 searchPage 前后各有一个，
+                // 于是一次采集记 2 页，settleBudget 里 `usage.listPages > hold.listReserved()`
+                // 恒成立，每跑一轮都刷「实际用量超过预占，按预占封顶结算」WARN
+                //（taskId=97 就是被它刷的）。别再往后补第二个。
                 usage.listPages++;
 
                 CollectorClient.PageResult pageResult = collectorClient.searchPage(
                         task.getQuery(), task.getCity(), page, platform, requestCount, false);
-                usage.listPages++;
                 List<Map<String, Object>> items = pageResult.getItems();
 
                 if (items.isEmpty()) {
