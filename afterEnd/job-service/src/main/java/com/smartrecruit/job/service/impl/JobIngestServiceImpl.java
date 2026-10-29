@@ -21,6 +21,8 @@ import com.smartrecruit.job.dto.JdBackfillResponse;
 import com.smartrecruit.job.dto.JdBackfillSubmitResponse;
 import com.smartrecruit.job.dto.JdBackfillTarget;
 import com.smartrecruit.job.dto.JdBackfillTaskStatus;
+import com.smartrecruit.job.ingest.IngestGuard;
+import com.smartrecruit.job.ingest.IngestGuardResult;
 import com.smartrecruit.job.entity.Job;
 import com.smartrecruit.job.entity.JobSkill;
 import com.smartrecruit.job.entity.SkillTag;
@@ -140,6 +142,9 @@ public class JobIngestServiceImpl implements JobIngestService {
     /** T92：入库后失效筛选项/统计缓存，并 bump 推荐池版本号。 */
     private final JobCacheService jobCache;
 
+    /** T148-P1②：bridge 回传结果当不可信输入校验（入库前逐字段定界 + 清洗）。 */
+    private final IngestGuard ingestGuard;
+
     @Override
     @Transactional(rollbackFor = Exception.class)
     public IngestResponse ingest(IngestRequest request) {
@@ -153,9 +158,26 @@ public class JobIngestServiceImpl implements JobIngestService {
             if (request.getQuery() == null || request.getQuery().isBlank()) {
                 throw new IllegalArgumentException("搜索关键词不能为空");
             }
-            items = bossApiClient.search(request);
+            // T148-P1①：改"一次性 pages=N 拿整批"为"逐页驱动采集端 + 不足一页即终止"，
+            // 让 job-service 这一层也能在平台 lie 出 has_more 时少发请求（详见 T148 报告 §定位）。
+            items = bossApiClient.searchWithPageGuard(request);
             log.info("采集端返回 {} 条，开始入库", items.size());
         }
+
+        // T148-P1②：bridge 回传结果当不可信输入校验（入库前）。
+        // 清洗后的可入库列表替代入参继续走下面的入库循环；被拒的那几条不会被插入，
+        // 也不影响本批其余条目（单条失败只计 failed、不回滚整批，是 T148 之前就有的行为）。
+        IngestGuardResult guardResult = ingestGuard.filter(items);
+        int pulled = guardResult.getReceived();
+        if (guardResult.getRejected() > 0) {
+            log.warn("[T148] bridge 回传校验：received={}, accepted={}, rejected={}, 原因分桶={}, 样本={}",
+                    guardResult.getReceived(), guardResult.getAccepted(), guardResult.getRejected(),
+                    guardResult.getRejectedByReason(), guardResult.getSamples());
+        } else {
+            log.info("[T148] bridge 回传校验：received={}, accepted={}, rejected=0（全部通过）",
+                    guardResult.getReceived(), guardResult.getAccepted());
+        }
+        items = guardResult.getAcceptedItems();
 
         // T23/P3：本批数据的来源。取值优先级 显式 source > 采集端给的 source > platform > boss。
         // 关键是"智联的数据绝不能写成 boss" —— 所以 platform 参与兜底，
@@ -330,9 +352,9 @@ public class JobIngestServiceImpl implements JobIngestService {
 
         log.info("入库完成：拉取 {} 条，新增 {} 条，重复 {} 条，失败 {} 条"
                         + "（其中新增带 JD {} 条，老岗位补 JD {} 条）",
-                items.size(), inserted, duplicated, failed, withJdCount, backfilled);
+                pulled, inserted, duplicated, failed, withJdCount, backfilled);
 
-        return new IngestResponse(items.size(), inserted, duplicated, failed, withJdCount, backfilled);
+        return new IngestResponse(pulled, inserted, duplicated, failed, withJdCount, backfilled);
     }
 
     /**

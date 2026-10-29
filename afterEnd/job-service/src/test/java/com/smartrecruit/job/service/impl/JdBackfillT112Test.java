@@ -17,7 +17,10 @@ import com.smartrecruit.job.entity.SpiderLog;
 import com.smartrecruit.job.mapper.JobMapper;
 import com.smartrecruit.job.mapper.JobSkillMapper;
 import com.smartrecruit.job.mapper.SkillTagMapper;
+import com.smartrecruit.job.ingest.IngestGuard;
+import com.smartrecruit.job.ingest.IngestGuardResult;
 import com.smartrecruit.job.mapper.SpiderLogMapper;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -36,6 +39,7 @@ import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.BDDMockito.given;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -95,8 +99,29 @@ class JdBackfillT112Test {
     private ObjectMapper objectMapper = new ObjectMapper()
             .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
 
+    @Mock
+    private IngestGuard ingestGuard;
+
     @InjectMocks
     private JobIngestServiceImpl service;
+
+    @BeforeEach
+    void wireIngestGuard() {
+        // T148：ingest() 现在会先过 IngestGuard.filter。单元测试只验 ingest 自身编排，
+        // 这里让 filter 原样放行（received=accepted=入参条数），不影响既有分支断言。
+        // 用 lenient：本类用例大多只走回填分支、不经过 filter，严格模式会报"多余打桩"。
+        lenient().when(ingestGuard.filter(any())).thenAnswer(inv -> {
+            List<BossJobItem> list = inv.getArgument(0);
+            IngestGuardResult r = new IngestGuardResult();
+            int n = (list == null) ? 0 : list.size();
+            r.setReceived(n);
+            r.setAccepted(n);
+            if (list != null) {
+                r.getAcceptedItems().addAll(list);
+            }
+            return r;
+        });
+    }
 
     /** 一段"像 JD"的正文：含「岗位职责」且远超 80 字符，能过 isJdLike 两道判定。 */
     private static final String JD_TEXT = "岗位职责：\n1、负责招聘平台后端服务的设计与开发；\n"

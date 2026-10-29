@@ -15,6 +15,7 @@ import org.springframework.web.util.UriComponentsBuilder;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 
@@ -73,16 +74,118 @@ public class BossApiClient {
      * <p><b>为什么保留 BossApiClient 这个类名：</b>需求书允许"保留类名以免影响其他调用方"。
      * 改类名要动所有注入点，收益为零，风险不为零。
      *
+     * <p><b>行为保持与历史完全一致：不传 {@code page}（采集端默认从第 1 页起），
+     * 一次性把 {@code pages} 交给采集端，由采集端内部循环翻页。</b>
+     * JD 回填定位（{@code JobIngestServiceImpl:1825}）等既有调用方依赖的就是这个语义，
+     * 本方法只做"拼 URL + 发请求 + 取 data"的收口，<b>不许改语义</b>。
+     * 逐页驱动 + 「不足一页即终止」守卫见 {@link #searchWithPageGuard(IngestRequest)}。
+     *
      * @param platform boss / zhilian；为 null 或空时按 boss 处理
      */
     public List<BossJobItem> search(IngestRequest request, String platform) {
         String resolved = (platform == null || platform.isBlank()) ? PLATFORM_BOSS : platform.trim();
+        int pages = request.getPages() == null ? 1 : request.getPages();
+        int count = request.getCount() == null ? 15 : request.getCount();
+        UriComponentsBuilder builder = baseSearchBuilder(request, resolved)
+                .queryParam("pages", pages)
+                .queryParam("count", count);
+        return fromData(doSearch(builder));
+    }
 
+    /**
+     * T148-P1①：「不足一页即终止」分页守卫（对标 JobSpy / maimai_cat 的天然终止信号）。
+     *
+     * <h3>为什么落在这里（详见报告 §定位）</h3>
+     * 更自然的落点是采集端 {@code platforms.py} 的分页循环（:8000）与 admin 的 crawl 分页
+     * （:8085）；但工单约束明确<b>不许改动/重启这两个进程</b>。job-service 的 {@code /ingest}
+     * 是约束内唯一能"逐页看清返回条数"的地方——于是把原先「一次请求 {@code pages=N} 拿整批」
+     * 改成「逐页请求 + 守卫」，让 JobSpy 的天然终止信号在此生效。
+     *
+     * <h3>守卫逻辑（出现任一即提前终止，避免对"已经到底"的关键词继续发无意义请求）</h3>
+     * <ol>
+     *   <li><b>不足一页即终止</b>（核心）：本页返回条数 &lt; 平台每页固定条数（15，见
+     *       {@link IngestRequest#pages} 注释）→ 已经到底，停；</li>
+     *   <li>空页 → 停（天然终止信号）；</li>
+     *   <li>采集端 {@code pagination.has_more=false} → 停；</li>
+     *   <li>已攒够 {@code count} 条 → 停（避免抓了又被截断的无意义请求）。</li>
+     * </ol>
+     *
+     * <p>每页请求固定 {@code pages=1}（采集端 {@code page} 参数为 1-based，从第 1 页起），
+     * 单页 {@code count} 顶到「至少一页」以保证整页不被截断、也才能正确判断"不足一页"。
+     * 最后按 {@code count} 截断，与旧 {@link #search} 的返回口径一致。
+     *
+     * <p><b>不改正常入库行为</b>：旧 {@code search(pages=N)} 拿到的也是"前 N×15 条里的前 count 条"，
+     * 本方法返回的是同一批数据的前 count 条（顺序一致），只是少请求了"已经到底之后"的页。
+     */
+    public List<BossJobItem> searchWithPageGuard(IngestRequest request) {
+        return searchWithPageGuard(request, platformOf(request));
+    }
+
+    public List<BossJobItem> searchWithPageGuard(IngestRequest request, String platform) {
+        String resolved = (platform == null || platform.isBlank()) ? PLATFORM_BOSS : platform.trim();
+        int pages = request.getPages() == null ? 1 : request.getPages();
+        int wantCount = request.getCount() == null ? 15 : request.getCount();
+        // 单页请求的 count 至少顶到一页，避免采集端在单页内就截断
+        // （否则拿不到整页、也没法判断"不足一页"）。
+        int pageCap = Math.max(wantCount, PLATFORM_PAGE_SIZE);
+
+        List<BossJobItem> collected = new ArrayList<>();
+        int requestedPages = 0;
+        log.info("[T148] 分页守卫启动：query={}, platform={}, pages上限={}, 目标条数={}",
+                request.getQuery(), resolved, pages, wantCount);
+        for (int page = 1; page <= pages; page++) {
+            BossSearchResponse resp = doSearchPage(request, resolved, page, pageCap);
+            requestedPages++;
+            if (resp == null || !Boolean.TRUE.equals(resp.getOk()) || resp.getData() == null) {
+                log.warn("[T148] 分页守卫：第 {} 页采集端异常（ok={}），提前终止",
+                        page, resp == null ? "空" : resp.getOk());
+                break;
+            }
+            List<BossJobItem> pageItems = resp.getData();
+            if (pageItems.isEmpty()) {
+                log.info("[T148] 分页守卫：第 {} 页返回空，提前终止（天然终止信号）", page);
+                break;
+            }
+            collected.addAll(pageItems);
+            // 核心守卫：本页不足一页 = 已经到底
+            if (pageItems.size() < PLATFORM_PAGE_SIZE) {
+                log.info("[T148] 分页守卫：第 {} 页仅 {} 条 < 每页 {} 条，提前终止（不足一页即终止）",
+                        page, pageItems.size(), PLATFORM_PAGE_SIZE);
+                break;
+            }
+            // 采集端已明确无更多 → 终止
+            Boolean hasMore = resp.getPagination() == null ? null : resp.getPagination().getHasMore();
+            if (Boolean.FALSE.equals(hasMore)) {
+                log.info("[T148] 分页守卫：第 {} 页采集端 has_more=false，提前终止", page);
+                break;
+            }
+            // 已经攒够目标条数 → 不必再翻（避免抓了又截断的无意义请求）
+            if (collected.size() >= wantCount) {
+                log.info("[T148] 分页守卫：已攒够 {} 条，提前终止", wantCount);
+                break;
+            }
+        }
+        if (collected.size() > wantCount) {
+            collected = collected.subList(0, wantCount);
+        }
+        log.info("[T148] 分页守卫结束：实际请求 {} 页（上限 {}），返回 {} 条",
+                requestedPages, pages, collected.size());
+        return collected;
+    }
+
+    // ─────────────────────────── 以下为两个 search 共用的收口 ───────────────────────────
+
+    /** 平台每页固定条数（见 {@link IngestRequest#pages} 注释："每页平台固定 15 条"）。 */
+    static final int PLATFORM_PAGE_SIZE = 15;
+
+    /**
+     * 拼装 search 请求的公共部分（除 page/pages/count 外所有参数），
+     * 两个 search 方法都在此基础上补 page/pages/count。
+     */
+    private UriComponentsBuilder baseSearchBuilder(IngestRequest request, String resolved) {
         UriComponentsBuilder builder = UriComponentsBuilder
                 .fromHttpUrl(baseUrl + "/api/jobs/search")
                 .queryParam("query", request.getQuery())
-                .queryParam("pages", request.getPages() == null ? 1 : request.getPages())
-                .queryParam("count", request.getCount() == null ? 15 : request.getCount())
                 // 采集端目前忽略这个参数（FastAPI 忽略未声明的 query），
                 // 透传是为了等它支持之后 Java 侧无需再改。
                 .queryParam("platform", resolved);
@@ -115,14 +218,25 @@ public class BossApiClient {
                 builder.queryParam("detail_delay_max", request.getDetailDelayMax());
             }
         }
+        return builder;
+    }
 
+    /** 发一次单页请求（page 为 1-based；pages 固定 1；count=pageCap），返回原始信封。 */
+    BossSearchResponse doSearchPage(IngestRequest request, String resolved, int page, int pageCap) {
+        UriComponentsBuilder builder = baseSearchBuilder(request, resolved)
+                .queryParam("page", page)
+                .queryParam("pages", 1)
+                .queryParam("count", pageCap);
+        return doSearch(builder);
+    }
+
+    /** HTTP 收口：编码、发请求、错误翻译。信封异常（ok=false / 空）时返回 null，由调用方决定怎么停。 */
+    private BossSearchResponse doSearch(UriComponentsBuilder builder) {
         // encode() 之后一定是纯 ASCII，URI.create 安全
         URI uri = URI.create(builder.encode(StandardCharsets.UTF_8).toUriString());
         log.info("调用采集端: {}", uri);
-
-        BossSearchResponse response;
         try {
-            response = bossRestClient.get()
+            return bossRestClient.get()
                     .uri(uri)
                     .retrieve()
                     .body(BossSearchResponse.class);
@@ -131,12 +245,14 @@ public class BossApiClient {
             // 这里翻译成人话再往上抛，否则前端只能看到一个裸的 500
             throw new IllegalStateException(describeCollectorError(e), e);
         }
+    }
 
+    /** 从信封里取 data；null 信封 / ok=false / data 为空都返回空列表（与旧 search 语义一致）。 */
+    private List<BossJobItem> fromData(BossSearchResponse response) {
         if (response == null || !Boolean.TRUE.equals(response.getOk())) {
             log.warn("采集端返回异常: {}", response == null ? "空响应" : response.getError());
             return Collections.emptyList();
         }
-
         List<BossJobItem> items = response.getData();
         return items == null ? Collections.emptyList() : items;
     }
