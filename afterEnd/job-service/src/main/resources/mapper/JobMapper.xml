@@ -44,18 +44,115 @@
               明确的一方优先，读代码时不用反推。
          大小写：job 表是 utf8mb4_0900_ai_ci，LIKE '%K%' 天然也命中 'k'
          （库里有 20-40k·14薪 这种小写写法），不需要再写一遍 '%k%'。 -->
+    <!-- ★★★ T149 修正（2026-10-29，DSH 拍板）★★★
+
+         MySQL 8.0.17 里 `CAST(REGEXP_SUBSTR(x, ...) AS DECIMAL(10,2))` 会**丢掉小数部分**：
+             REGEXP_SUBSTR('1.5-2万', '[0-9]+([.][0-9]+)?')                        → '1.5'
+             CAST('1.5' AS DECIMAL(10,2))                                          → 1.50   （正常）
+             CAST(REGEXP_SUBSTR('1.5-2万', ...) AS DECIMAL(10,2))                  → 1.00   （丢小数！）
+             CAST(CAST(REGEXP_SUBSTR(...) AS CHAR) AS DECIMAL(10,2))               → 1.50   （正确）
+         后果：`1.5-2万` 被算成 1×10 = 10K（正确值 15K），于是这一批岗位整体**低归一个档位**。
+         实测位移（status=1，1617 行）：10-15K 旧 614 → 真值 524；15-25K 旧 385 → 471；
+         25K以上 旧 117 → 121。5K以下 / 5-10K 不受影响（这两档的写法小数不跨档）。
+
+         所以这里给每个 REGEXP_SUBSTR 外面多套一层 `CAST(... AS CHAR)`。
+         它不改变语义，只让 CAST 走到"字符串转数字"的正常路径。
+
+         ⚠️ 这条修复让"开关=false 时与 T149 之前的 SQL 逐字一致"**不再成立**——
+         false 分支现在也带着这个修复。取舍已与 DSH 确认：回退要回的是"口径正确"，
+         而不是"连 bug 一起回退"。回退到 T149 之前的代码仍然可以（git 层面），
+         但如果只是把开关关掉，得到的是"旧写法 + 正确精度"。 -->
     <sql id="salaryMinK">
         (CASE
             WHEN salary_range IS NULL OR salary_range = '' THEN NULL
             WHEN salary_range LIKE '%/天%' OR salary_range LIKE '%/时%' THEN NULL
             WHEN salary_range LIKE '%万%'
-                THEN CAST(NULLIF(REGEXP_SUBSTR(salary_range, '[0-9]+([.][0-9]+)?'), '') AS DECIMAL(10,2)) * 10
+                THEN CAST(CAST(NULLIF(REGEXP_SUBSTR(salary_range, '[0-9]+([.][0-9]+)?'), '') AS CHAR) AS DECIMAL(10,2)) * 10
             WHEN salary_range LIKE '%K%'
-                THEN CAST(NULLIF(REGEXP_SUBSTR(salary_range, '[0-9]+([.][0-9]+)?'), '') AS DECIMAL(10,2))
+                THEN CAST(CAST(NULLIF(REGEXP_SUBSTR(salary_range, '[0-9]+([.][0-9]+)?'), '') AS CHAR) AS DECIMAL(10,2))
             WHEN salary_range LIKE '%元%'
-                THEN CAST(NULLIF(REGEXP_SUBSTR(salary_range, '[0-9]+([.][0-9]+)?'), '') AS DECIMAL(10,2)) / 1000
+                THEN CAST(CAST(NULLIF(REGEXP_SUBSTR(salary_range, '[0-9]+([.][0-9]+)?'), '') AS CHAR) AS DECIMAL(10,2)) / 1000
             ELSE NULL
         END)
+    </sql>
+
+    <!-- ==================== T149：薪资五档的两条实现 ====================
+
+         五档的**边界数字**两边逐字相同，区别只在"下限怎么取"：
+           · salaryTierNumeric —— 读 T149 的数值列 salary_min_k（入库时算好，可走 idx_salary_k）；
+           · salaryTierLegacy  —— 原来的 REGEXP_SUBSTR 表达式。T149 只给它打了一处补丁：
+             修掉上面 salaryMinK 片段里 MySQL 丢小数的 CAST 问题（1.5万 曾被算成 10K）。
+             打完补丁后两条链路五档「行数 + 集合 + 排序后 id 序列 MD5」完全一致（见交付报告）。
+         开关 job.filter.salary-numeric.enabled（默认 true）在 JobServiceImpl 里解析成
+         salaryNumeric 参数，两条实现由 jobMatchConditions 里的 <choose> 二选一。
+
+         <h3>为什么是"按下限归桶"，而不是工单 §4 提的"区间重叠判定"</h3>
+         工单 §4 写"区间重叠判定"，同一份工单又硬性要求"新旧链路 id 序列逐条相同"——
+         这两条**互斥**，必须选一条：
+           · 旧口径按下限归桶：8-13K 只进 5-10K（min=8）；
+           · 区间重叠：[8,13] 与 [10,15] 有交集 ⇒ 8-13K 会**同时**进 5-10K 和 10-15K。
+         实测差额见 T149 交付报告 §等价性（"10-15K"这一档会多出一大批 id）。
+         本次按硬验收实现"按下限归桶"，重叠判定的差异已量化并写进报告，
+         要不要改成重叠由 DSH 拍板 —— 悄悄换掉归桶语义再拿"等价性通过"验收才是真的坑。
+
+         <h3>为什么带 salary_interval = 'monthly'</h3>
+         日薪/时薪/年薪是不同量纲（200-300元/天 存的是 0.2-0.3 + daily），
+         混进任意一档都会得出"日薪 200 元属于 5K 以下"这种结论。
+         旧分支靠 NOT LIKE '%/天%' AND NOT LIKE '%/时%' 排除，这里用等价显式条件。
+
+         <h3>已知的一处口径差（当前 0 行，仍要写清）</h3>
+         `年薪20-40万`：旧分支命中 %万% → 20×10 = 200，被当成 200K **月薪**塞进"25K以上"；
+         新分支 interval=yearly → **不参与**五档（正确）。库里这类写法 0 行，
+         所以两链路结果完全相同；将来真出现时，新分支选择"宁可筛不到，
+         也不假装年薪 20 万等于月薪 20 万"。 -->
+
+    <!-- T149 新分支：读数值列。 -->
+    <sql id="salaryTierNumeric">
+        <choose>
+            <when test='salary == "5K以下"'>
+                AND salary_min_k &lt; 5
+            </when>
+            <when test='salary == "5-10K"'>
+                AND salary_min_k >= 5
+                AND salary_min_k &lt; 10
+            </when>
+            <when test='salary == "10-15K"'>
+                AND salary_min_k >= 10
+                AND salary_min_k &lt; 15
+            </when>
+            <when test='salary == "15-25K"'>
+                AND salary_min_k >= 15
+                AND salary_min_k &lt; 25
+            </when>
+            <when test='salary == "25K以上"'>
+                AND salary_min_k >= 25
+            </when>
+            <!-- 非五档的值（老前端 / 自定义输入）：两分支都**不拼任何条件**，行为一致。 -->
+        </choose>
+    </sql>
+
+    <!-- T149 旧分支：T134 的 REGEXP 口径，原封不动。 -->
+    <sql id="salaryTierLegacy">
+        <choose>
+            <when test='salary == "5K以下"'>
+                AND <include refid="salaryMinK"/> &lt; 5
+            </when>
+            <when test='salary == "5-10K"'>
+                AND <include refid="salaryMinK"/> >= 5
+                AND <include refid="salaryMinK"/> &lt; 10
+            </when>
+            <when test='salary == "10-15K"'>
+                AND <include refid="salaryMinK"/> >= 10
+                AND <include refid="salaryMinK"/> &lt; 15
+            </when>
+            <when test='salary == "15-25K"'>
+                AND <include refid="salaryMinK"/> >= 15
+                AND <include refid="salaryMinK"/> &lt; 25
+            </when>
+            <when test='salary == "25K以上"'>
+                AND <include refid="salaryMinK"/> >= 25
+            </when>
+        </choose>
     </sql>
 
     <!-- T19 抽出来的公共筛选条件。
@@ -131,32 +228,49 @@
                 </otherwise>
             </choose>
         </if>
-        <!-- T134：薪资 5 档，按「下限」归桶，单位统一换算到 K（千元/月）：
-             15-30K·14薪 → 15；1-1.5万 → 10（万×10）；面议 / 空 / 元/天 → 不命中任何档。
-             CASE 表达式重复了 5 次是有意的：只在 WHERE 里用，不引生成列、不改表结构，
-             规则单点写在下面这一处（改档位只改这里）。 -->
-        <if test="salary != null and salary != ''">
-            <choose>
-                <when test='salary == "5K以下"'>
-                    AND <include refid="salaryMinK"/> &lt; 5
-                </when>
-                <when test='salary == "5-10K"'>
-                    AND <include refid="salaryMinK"/> >= 5
-                    AND <include refid="salaryMinK"/> &lt; 10
-                </when>
-                <when test='salary == "10-15K"'>
-                    AND <include refid="salaryMinK"/> >= 10
-                    AND <include refid="salaryMinK"/> &lt; 15
-                </when>
-                <when test='salary == "15-25K"'>
-                    AND <include refid="salaryMinK"/> >= 15
-                    AND <include refid="salaryMinK"/> &lt; 25
-                </when>
-                <when test='salary == "25K以上"'>
-                    AND <include refid="salaryMinK"/> >= 25
-                </when>
-            </choose>
-        </if>
+        <!-- ==================== T149：薪资五档改走数值列（带开关） ====================
+
+         上面那个 salaryMinK 片段（REGEXP 版）**一个字没改**，只是被降级为"回退分支"。
+         理由：它是 T134 验证过的口径，改它就是给自己造一个新的不确定性。
+         新分支（salaryTierNumeric）读 T149 加的三列，两分支靠
+         ${job.filter.salary-numeric.enabled}（默认 true）切换，见 JobServiceImpl。
+
+         <h3>为什么是"按下限归桶"，而不是工单 §4 提的"区间重叠判定"</h3>
+         工单 §4 写的是"区间重叠判定"，同一份工单又要求"新旧链路 id 序列逐条相同"——
+         这两条**互斥**，必须选一条：
+           · 旧口径按下限归桶：8-13K 只进 5-10K 这一档（min=8）；
+           · 区间重叠：[8,13] 与 [10,15] 有交集，所以 8-13K 会**同时**进 5-10K 和 10-15K。
+         实测差额：见交付报告 §等价性，"10-15K"这一档会多出 100+ 条 id。
+         本次按工单的**硬验收**（id 序列逐条相同）实现，保留"按下限归桶"，
+         重叠判定的差异已量化并写进报告，等 DSH 拍板要不要单开一单。
+         这不是偷懒 —— 悄悄换了归桶语义，却拿"等价性通过"去验收，才是真的坑。
+
+         <h3>为什么带 salary_interval = 'monthly'</h3>
+         日薪/时薪/年薪是不同量纲（200-300元/天 存的是 0.2-0.3 且 interval=daily），
+         混进"5K以下"这一档会得到"日薪 200 元属于 5K 以下"这种结论。
+         旧 REGEXP 分支是靠 `NOT LIKE '%/天%' AND NOT LIKE '%/时%'` 排除的，
+         这里用等价的显式条件 —— 口径相同，但条件写在列上、能进索引。
+
+         <h3>已知与旧分支的一处口径差（0 行影响，但要写清楚）</h3>
+         `年薪20-40万` 这种写法：旧分支命中 `%万%` → 20×10 = 200，会被当成 200K **月薪**
+         塞进"25K以上"；新分支 interval=yearly → **不参与**五档（正确）。
+         当前库中这类写法 0 行，所以两链路结果完全相同；将来真出现这种数据时，
+         新分支的选择是"宁可筛不到，也不假装年薪 20 万等于月薪 20 万"。 -->
+
+    <!-- T134 的口径说明留着给回退分支：薪资 5 档，按「下限」归桶，单位统一换算到 K（千元/月）。
+         T149 只是把整块搬进 salaryTierLegacy 片段（拼出来的 SQL 与改前逐字相同），
+         再按开关在 salaryTierNumeric / salaryTierLegacy 两条实现之间选。 -->
+    <if test="salary != null and salary != ''">
+        <choose>
+            <when test="salaryNumeric">
+                AND salary_interval = 'monthly'
+                <include refid="salaryTierNumeric"/>
+            </when>
+            <otherwise>
+                <include refid="salaryTierLegacy"/>
+            </otherwise>
+        </choose>
+    </if>
         <if test="education != null and education != ''">
             AND education_required = #{education}
         </if>

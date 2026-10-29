@@ -235,14 +235,15 @@ class T146ListOptTest {
         // 下推：selectAggRows 必须带上等级过滤
         ArgumentCaptor<String> levelCap = ArgumentCaptor.forClass(String.class);
         ArgumentCaptor<Boolean> flagCap = ArgumentCaptor.forClass(Boolean.class);
+        // T149：末尾多了一个 salaryNumeric 开关参数（薪资筛选走数值列），对这里的断言无影响
         verify(jobMapper, times(1)).selectAggRows(any(), any(), any(), any(), any(), any(),
-                any(), any(), any(), levelCap.capture(), flagCap.capture());
+                any(), any(), any(), levelCap.capture(), flagCap.capture(), anyBoolean());
         assertEquals("L1", levelCap.getValue());
         assertEquals(Boolean.TRUE, flagCap.getValue());
 
         // 缓存：第二次不该再查 mapper
         verify(jobMapper, times(1)).selectAggRows(any(), any(), any(), any(), any(), any(),
-                any(), any(), any(), any(), anyBoolean());
+                any(), any(), any(), any(), anyBoolean(), anyBoolean());
 
         // TTL 传参：set 必须带上 45s
         ArgumentCaptor<Duration> ttlCap = ArgumentCaptor.forClass(Duration.class);
@@ -262,10 +263,10 @@ class T146ListOptTest {
 
         // 内存分支：走 selectAllMatching（不下推，filter=false）
         verify(jobMapper, times(1)).selectAllMatching(any(), any(), any(), any(), any(), any(),
-                any(), any(), any(), eq((String) null), eq(false));
+                any(), any(), any(), eq((String) null), eq(false), anyBoolean());
         // 不下推：selectAggRows 不应被带过滤地调用
         verify(jobMapper, never()).selectAggRows(any(), any(), any(), any(), any(), any(),
-                any(), any(), any(), any(), eq(true));
+                any(), any(), any(), any(), eq(true), anyBoolean());
     }
 
     @Test
@@ -281,7 +282,7 @@ class T146ListOptTest {
 
         // 同一个请求在版本变化后查了两次 mapper（第一次 pv=1，第二次 pv=2）
         verify(jobMapper, times(2)).selectAggRows(any(), any(), any(), any(), any(), any(),
-                any(), any(), any(), any(), anyBoolean());
+                any(), any(), any(), any(), anyBoolean(), anyBoolean());
     }
 
     // ==================== 辅助 ====================
@@ -324,7 +325,7 @@ class T146ListOptTest {
                 job(101L, "boss", "Java开发", "公司A", "北京"),
                 job(102L, "boss", "Python开发", "公司B", "上海"),
                 job(103L, "zhilian", "测试工程师", "公司C", "广州"));
-        when(jobMapper.selectAggRows(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), anyBoolean()))
+        when(jobMapper.selectAggRows(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), anyBoolean(), anyBoolean()))
                 .thenReturn(jobs);
         when(jobMapper.selectListByIds(anyList())).thenReturn(jobs);
     }
@@ -334,7 +335,7 @@ class T146ListOptTest {
                 job(101L, "boss", "Java开发", "公司A", "北京"),
                 job(102L, "boss", "Python开发", "公司B", "上海"),
                 job(103L, "zhilian", "测试工程师", "公司C", "广州"));
-        when(jobMapper.selectAllMatching(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), anyBoolean()))
+        when(jobMapper.selectAllMatching(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), anyBoolean(), anyBoolean()))
                 .thenReturn(jobs);
     }
 

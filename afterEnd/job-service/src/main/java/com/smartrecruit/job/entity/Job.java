@@ -7,6 +7,7 @@ import com.baomidou.mybatisplus.annotation.TableName;
 import com.smartrecruit.job.credibility.CredibilitySignal;
 import lombok.Data;
 
+import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.List;
 
@@ -54,6 +55,35 @@ public class Job {
 
     @TableField("salary_range")
     private String salaryRange;
+
+    // ==================== T149：薪资结构化三列 ====================
+    // 三列都是 salary_range 的**派生值**，入库时由 SalaryParser 算好写进去
+    // （不是查询时现算）。原文 salary_range 永远是唯一真相，三列可以随时整列重算。
+    //
+    // 为什么加列而不是继续在 SQL 里 REGEXP：见 JobMapper.xml 里 T149 的注释与
+    // afterEnd/sql/t149_salary_struct.sql 的文件头。一句话 —— 字符串解析不该住在 WHERE 里。
+
+    /**
+     * 薪资下限，单位 <b>K（千元）</b>；时间基看 {@link #salaryInterval}。
+     *
+     * <p>NULL 表示<b>面议 / 空串 / 解析失败</b>，<b>不是 0</b>：
+     * 0 会被读成"真实 0 薪"，而且会让"5K以下"这一档混进一堆面议岗位。
+     */
+    @TableField("salary_min_k")
+    private BigDecimal salaryMinK;
+
+    /** 薪资上限，单位同上。单值写法（如 {@code 200元/天}）时与 {@link #salaryMinK} 相同。 */
+    @TableField("salary_max_k")
+    private BigDecimal salaryMaxK;
+
+    /**
+     * 时间基：{@code monthly} / {@code daily} / {@code hourly} / {@code yearly}，NULL 同上。
+     *
+     * <p>它的存在是为了<b>不折算</b>：{@code 200-300元/天} 存 0.2/0.3 + {@code daily}，
+     * 而不是乘 22 天变成 4.4/6.6K 月薪 —— 乘数是一个没人能长期担保的假设。
+     */
+    @TableField("salary_interval")
+    private String salaryInterval;
 
     @TableField("experience_required")
     private String experienceRequired;

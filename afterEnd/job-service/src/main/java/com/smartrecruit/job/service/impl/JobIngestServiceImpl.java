@@ -31,6 +31,7 @@ import com.smartrecruit.job.mapper.JobMapper;
 import com.smartrecruit.job.mapper.JobSkillMapper;
 import com.smartrecruit.job.mapper.SkillTagMapper;
 import com.smartrecruit.job.mapper.SpiderLogMapper;
+import com.smartrecruit.job.salary.SalaryParser;
 import com.smartrecruit.job.service.JobIngestService;
 import com.smartrecruit.job.util.CityCatalog;
 import com.smartrecruit.job.util.RefreshKeywordExtractor;
@@ -58,6 +59,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -144,6 +146,21 @@ public class JobIngestServiceImpl implements JobIngestService {
 
     /** T148-P1②：bridge 回传结果当不可信输入校验（入库前逐字段定界 + 清洗）。 */
     private final IngestGuard ingestGuard;
+
+    // ==================== T149：薪资结构化计数 ====================
+
+    /**
+     * 薪资解析成功 / 失败的累计计数（进程内，不落库）。
+     *
+     * <p>为什么要有：工单要求"解析失败 → 三列 null + 计数打点"。
+     * 失败必须是<b>可见的</b>——三列写 NULL 和"面议"长得一模一样，
+     * 没有计数就没人能回答"到底有多少条是解析不出来、还是本来就没数字"。
+     *
+     * <p>只记累计值而不单独建表：这是运维观察项，不是业务指标；
+     * 日志里能看到"入 N 条、解析失败 M 条"就够定位问题了（失败的原文在 DEBUG 里）。
+     */
+    private final AtomicLong salaryParsedTotal = new AtomicLong();
+    private final AtomicLong salaryFailedTotal = new AtomicLong();
 
     @Override
     @Transactional(rollbackFor = Exception.class)
@@ -351,8 +368,9 @@ public class JobIngestServiceImpl implements JobIngestService {
         }
 
         log.info("入库完成：拉取 {} 条，新增 {} 条，重复 {} 条，失败 {} 条"
-                        + "（其中新增带 JD {} 条，老岗位补 JD {} 条）",
-                pulled, inserted, duplicated, failed, withJdCount, backfilled);
+                        + "（其中新增带 JD {} 条，老岗位补 JD {} 条；薪资解析累计成功 {} / 失败 {}）",
+                pulled, inserted, duplicated, failed, withJdCount, backfilled,
+                salaryParsedTotal.get(), salaryFailedTotal.get());
 
         return new IngestResponse(pulled, inserted, duplicated, failed, withJdCount, backfilled);
     }
@@ -534,6 +552,38 @@ public class JobIngestServiceImpl implements JobIngestService {
         return (raw == null ? "" : raw) + marker + desc;
     }
 
+    /**
+     * T149：把薪资原文解析成三列（{@code salary_min_k / salary_max_k / salary_interval}）。
+     *
+     * <p>三条分支的含义必须分清，否则会把"面议"当成"解析坏了"：
+     * <ul>
+     *   <li>{@code PARSED} —— 三列都写值；</li>
+     *   <li>{@code NEGOTIABLE}（面议 / 空串）—— 三列留 NULL，<b>不是问题、不计数</b>。
+     *       平台就是没给数字，写 0 会变成"真实 0 薪"；</li>
+     *   <li>{@code FAILED}（有数字但解析不出）—— 三列同样留 NULL（宁可不筛也不能写脏值），
+     *       但<b>必须计数 + 打日志</b>。这是唯一需要人来看的分支。</li>
+     * </ul>
+     */
+    private void applySalaryStruct(Job job, String rawSalary) {
+        SalaryParser.Result result = SalaryParser.analyze(rawSalary);
+        switch (result.status()) {
+            case PARSED -> {
+                SalaryParser.Salary salary = result.value();
+                job.setSalaryMinK(salary.minK());
+                job.setSalaryMaxK(salary.maxK());
+                job.setSalaryInterval(salary.interval().code());
+                salaryParsedTotal.incrementAndGet();
+            }
+            case FAILED -> {
+                long failed = salaryFailedTotal.incrementAndGet();
+                log.debug("[SALARY] 解析失败，三列写 NULL（累计 {} 条）：raw={}", failed, rawSalary);
+            }
+            case NEGOTIABLE -> {
+                // 面议 / 空：三列保持 NULL。刻意不写任何占位值。
+            }
+        }
+    }
+
     private Job convertToJob(BossJobItem item, String defaultSource) {
         // 采集端返回的文本长度不可控，逐字段按数据库列宽截断，
         // 否则会出现 "Data too long for column 'welfare'" 这类入库失败。
@@ -549,6 +599,11 @@ public class JobIngestServiceImpl implements JobIngestService {
         job.setCompanyName(truncate(item.getCompany(), 50));
         job.setCity(truncate(buildCity(item), 20));
         job.setSalaryRange(truncate(item.getSalary(), 30));
+        // T149：薪资结构化 —— 入库时就把三列算好，而不是让 SQL 在每次查询时 REGEXP。
+        // 位置刻意放在 truncate 之后：解析的必须是**真正落库的那串**，
+        // 否则会出现"原文被截断、三列按未截断的算"的静默错位（salary_range 只有 30 位，
+        // 实际数据最长 14 字符，不会触发，但顺序不能靠"不会触发"来保证）。
+        applySalaryStruct(job, item.getSalary());
         job.setExperienceRequired(truncate(item.getExperience(), 30));
         job.setEducationRequired(truncate(item.getEducation(), 30));
         // 采集端给的 key 叫 scale（BOSS 的 brandScaleName），落库列叫 company_scale，

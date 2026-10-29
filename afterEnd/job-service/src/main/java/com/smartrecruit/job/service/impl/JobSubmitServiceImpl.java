@@ -10,6 +10,7 @@ import com.smartrecruit.job.cache.JobCacheService;
 import com.smartrecruit.job.credibility.CredibilityPersistenceService;
 import com.smartrecruit.job.mapper.JobMapper;
 import com.smartrecruit.job.mapper.NotificationMapper;
+import com.smartrecruit.job.salary.SalaryParser;
 import com.smartrecruit.job.service.JobSubmitService;
 import com.smartrecruit.job.util.PlainTextSanitizer;
 import lombok.RequiredArgsConstructor;
@@ -140,6 +141,11 @@ public class JobSubmitServiceImpl implements JobSubmitService {
         job.setCompanyName(companyName);
         job.setCity(city);
         job.setSalaryRange(salaryRange);
+        // T149：投稿也是入库，三列必须一视同仁地算好 —— 否则新投稿的岗位
+        // 在"按薪资筛"里永远查不到（salary_min_k 一直是 NULL），而列表上又显示着薪资原文，
+        // 用户看到的是"明明写了 15-30K 却筛不出来"，属于最难解释的一类 bug。
+        // 投稿薪资是用户手填的，格式比采集端更不可控，解析失败就留 NULL（不猜）。
+        applySalaryStruct(job, salaryRange);
         job.setDescription(safeDescription);
         // T103：投稿表单里用户填的那一栏，本身**就是 JD 正文**，所以同时写 jd_text。
         //
@@ -237,6 +243,27 @@ public class JobSubmitServiceImpl implements JobSubmitService {
     }
 
     // ==================== 校验与文本工具 ====================
+
+    /**
+     * T149：薪资原文 → 三列（{@code salary_min_k / salary_max_k / salary_interval}）。
+     *
+     * <p>与采集入库用的是同一个 {@link SalaryParser}（同一个真相，不是两套规则），
+     * 但**计数**放在这里没有意义：一次投稿只有一条，日志里那条 "受理用户投稿"
+     * 已经带了 jobId，出问题按 id 查就行。所以这里只 debug 打解析失败，
+     * 不引入第二个累计计数器。
+     */
+    private void applySalaryStruct(Job job, String rawSalary) {
+        SalaryParser.Result result = SalaryParser.analyze(rawSalary);
+        if (result.status() == SalaryParser.Status.PARSED) {
+            SalaryParser.Salary salary = result.value();
+            job.setSalaryMinK(salary.minK());
+            job.setSalaryMaxK(salary.maxK());
+            job.setSalaryInterval(salary.interval().code());
+        } else if (result.status() == SalaryParser.Status.FAILED) {
+            // 面议 / 空串走不到这里：那是 NEGOTIABLE，三列留 NULL 本来就是正确结果。
+            log.debug("[SALARY] 投稿薪资解析失败，三列写 NULL：raw={}", rawSalary);
+        }
+    }
 
     /** 必填文本：非空、去首尾空白、不超长（超长直接报错并说明是哪个字段）。 */
     private static String requireText(String value, String field, int max) {

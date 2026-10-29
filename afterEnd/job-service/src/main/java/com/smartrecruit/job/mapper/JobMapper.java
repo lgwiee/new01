@@ -28,7 +28,8 @@ public interface JobMapper extends BaseMapper<Job> {
                           @Param("companyScale") String companyScale,
                           @Param("source") String source,
                           @Param("credibilityLevel") String credibilityLevel,
-                          @Param("filterByCredibilityLevel") boolean filterByCredibilityLevel);
+                          @Param("filterByCredibilityLevel") boolean filterByCredibilityLevel,
+                          @Param("salaryNumeric") boolean salaryNumeric);
 
     /**
      * T95 任务2：与 {@link #searchJobs} 同条件（复用同一个 {@code <sql>} 片段）的 COUNT(*)，
@@ -46,7 +47,8 @@ public interface JobMapper extends BaseMapper<Job> {
                          @Param("companyScale") String companyScale,
                          @Param("source") String source,
                          @Param("credibilityLevel") String credibilityLevel,
-                         @Param("filterByCredibilityLevel") boolean filterByCredibilityLevel);
+                         @Param("filterByCredibilityLevel") boolean filterByCredibilityLevel,
+                         @Param("salaryNumeric") boolean salaryNumeric);
 
     // ==================== T117：展示层聚合 ====================
 
@@ -74,7 +76,8 @@ public interface JobMapper extends BaseMapper<Job> {
                             @Param("companyScale") String companyScale,
                             @Param("source") String source,
                             @Param("credibilityLevel") String credibilityLevel,
-                            @Param("filterByCredibilityLevel") boolean filterByCredibilityLevel);
+                            @Param("filterByCredibilityLevel") boolean filterByCredibilityLevel,
+                            @Param("salaryNumeric") boolean salaryNumeric);
 
     /**
      * T117：按 id 批量取列表列（聚合分页后只取当前页那 20 条）。
@@ -153,7 +156,8 @@ public interface JobMapper extends BaseMapper<Job> {
                                 @Param("companyScale") String companyScale,
                                 @Param("source") String source,
                                 @Param("credibilityLevel") String credibilityLevel,
-                                @Param("filterByCredibilityLevel") boolean filterByCredibilityLevel);
+                                @Param("filterByCredibilityLevel") boolean filterByCredibilityLevel,
+                                @Param("salaryNumeric") boolean salaryNumeric);
 
     /**
      * T92：只写可信度三列。
@@ -191,7 +195,8 @@ public interface JobMapper extends BaseMapper<Job> {
                                                          @Param("education") String education,
                                                          @Param("industry") String industry,
                                                          @Param("companyScale") String companyScale,
-                                                         @Param("source") String source);
+                                                         @Param("source") String source,
+                                                         @Param("salaryNumeric") boolean salaryNumeric);
 
     /**
      * T92：统计专用的全量查询，与 {@link #selectAllMatching} 同条件，
@@ -212,7 +217,8 @@ public interface JobMapper extends BaseMapper<Job> {
                                         @Param("education") String education,
                                         @Param("industry") String industry,
                                         @Param("companyScale") String companyScale,
-                                        @Param("source") String source);
+                                        @Param("source") String source,
+                                        @Param("salaryNumeric") boolean salaryNumeric);
 
     /**
      * 每个岗位的技能标签条数，一次查全表。

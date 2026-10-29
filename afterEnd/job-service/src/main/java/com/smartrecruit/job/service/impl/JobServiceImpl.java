@@ -104,6 +104,27 @@ public class JobServiceImpl implements JobService {
     @Value("${job.list.cache.ttl-seconds:45}")
     private int listCacheTtlSeconds;
 
+    // ==================== T149：薪资筛选走数值列 ====================
+
+    /**
+     * T149 开关：薪资五档是否改走 {@code job.salary_min_k}。
+     *
+     * <p><b>默认 true</b>（新口径）。设为 false 时 SQL 退回 T134 的 REGEXP 分支
+     * （{@code salaryTierLegacy}），两者拼出的 WHERE 只差"下限从哪来"，**结果集逐条相同**
+     * （实测五档行数 / 集合 / 排序后 id 序列 MD5 全一致，见 T149 交付报告）。
+     *
+     * <p><b>⚠️ 一处与 T149 之前不同的地方（已与 DSH 确认）</b>：旧分支里
+     * {@code CAST(REGEXP_SUBSTR(...) AS DECIMAL)} 在 MySQL 8.0.17 会丢小数
+     * （{@code 1.5-2万} 被算成 10K，真实 15K）。T149 顺手修掉了这个 CAST，
+     * 所以 <b>false 不再是"改前的逐字复刻"，而是"旧写法 + 正确精度"</b>。
+     * 要回到真正的改前行为只能 git 回退代码，而不是关开关。
+     *
+     * <p>为什么不做成请求参数：它决定的是"这段 SQL 怎么写"，属于部署期配置；
+     * 放进 query string 等于让任何人随时切换两套实现，灰度就失去意义了。
+     */
+    @Value("${job.filter.salary-numeric.enabled:true}")
+    private boolean salaryNumericFilterEnabled;
+
     /** T146 任务2：列表缓存命中/未命中计数（INFO 日志按累计命中率输出，便于验收）。 */
     private final AtomicLong listCacheHits = new AtomicLong();
     private final AtomicLong listCacheMisses = new AtomicLong();
@@ -196,14 +217,15 @@ public class JobServiceImpl implements JobService {
             candidates = jobMapper.selectAllMatching(
                     request.getKeyword(), request.getCity(), districtParam,
                     request.getExperience(), request.getSalary(), request.getEducation(), request.getIndustry(),
-                    request.getCompanyScale(), request.getSource(), null, false);
+                    request.getCompanyScale(), request.getSource(), null, false, salaryNumericFilterEnabled);
         } else {
             // 常用路径：只取聚合需要的 7 列；下推开启时带上 credibility_level 过滤，
             // 关闭时 credLevelForSql=null、filterByCredibilityLevel=false，与改前逐字一致。
             candidates = jobMapper.selectAggRows(
                     request.getKeyword(), request.getCity(), districtParam,
                     request.getExperience(), request.getSalary(), request.getEducation(), request.getIndustry(),
-                    request.getCompanyScale(), request.getSource(), credLevelForSql, pushdownCredibility);
+                    request.getCompanyScale(), request.getSource(), credLevelForSql, pushdownCredibility,
+                    salaryNumericFilterEnabled);
         }
         long tFetch = System.currentTimeMillis() - tFetch0;
 
@@ -351,7 +373,7 @@ public class JobServiceImpl implements JobService {
                     request.getIndustry(),
                     request.getCompanyScale(),
                     request.getSource(),
-                    credLevelForSql, pushdownCredibility
+                    credLevelForSql, pushdownCredibility, salaryNumericFilterEnabled
             );
             long tCount = System.currentTimeMillis() - tCount0;
 
@@ -370,7 +392,7 @@ public class JobServiceImpl implements JobService {
                     request.getIndustry(),
                     request.getCompanyScale(),
                     request.getSource(),
-                    credLevelForSql, pushdownCredibility
+                    credLevelForSql, pushdownCredibility, salaryNumericFilterEnabled
             );
             long tMain = System.currentTimeMillis() - tMain0;
 
@@ -404,7 +426,7 @@ public class JobServiceImpl implements JobService {
                 request.getIndustry(),
                 request.getCompanyScale(),
                 request.getSource(),
-                null, false
+                null, false, salaryNumericFilterEnabled
         );
         long tSql = System.currentTimeMillis() - t0;
         long tDec0 = System.currentTimeMillis();
@@ -1523,7 +1545,7 @@ public class JobServiceImpl implements JobService {
         // 逐条 parse/classify/evaluate —— 892 条实测 5354ms，比 T92 之前的 1142ms 还慢。
         // 统计真正要的只有"等级分布"和"信号命中数"，两列就够，description / raw_text 都不需要。
         List<Map<String, Object>> rows = jobMapper.selectCredibilityStatsRows(
-                null, null, null, null, null, null, null, null, null);
+                null, null, null, null, null, null, null, null, null, salaryNumericFilterEnabled);
 
         // 没算过的岗位（level 或 signals 任一为 NULL）不能靠猜：直接按 L5 + 无信号处理
         // 会把"没回填"伪装成"这条岗位真的可疑"。所以这种时候整体退回实时计算分支 ——
@@ -1773,7 +1795,7 @@ public class JobServiceImpl implements JobService {
         String normalized = normalizeReason(reason);
         int max = limit <= 0 ? RefreshConstants.DEFAULT_BATCH : Math.min(limit, RefreshConstants.MAX_BATCH);
 
-        List<Job> all = jobMapper.selectAllMatching(null, null, null, null, null, null, null, null, null, null, false);
+        List<Job> all = jobMapper.selectAllMatching(null, null, null, null, null, null, null, null, null, null, false, salaryNumericFilterEnabled);
         LocalDateTime now = LocalDateTime.now();
 
         List<Map<String, Object>> result = new ArrayList<>();
@@ -1925,7 +1947,7 @@ public class JobServiceImpl implements JobService {
 
     @Override
     public FreshnessStatsResponse freshnessStats() {
-        List<Job> all = jobMapper.selectAllMatching(null, null, null, null, null, null, null, null, null, null, false);
+        List<Job> all = jobMapper.selectAllMatching(null, null, null, null, null, null, null, null, null, null, false, salaryNumericFilterEnabled);
         LocalDateTime now = LocalDateTime.now();
 
         FreshnessStatsResponse response = new FreshnessStatsResponse();
@@ -1998,7 +2020,7 @@ public class JobServiceImpl implements JobService {
 
     /** 取回全部在招岗位并补上计算字段（统计接口的公共前置步骤）。 */
     private List<Job> activeJobsWithComputedFields() {
-        List<Job> all = jobMapper.selectAllMatching(null, null, null, null, null, null, null, null, null, null, false);
+        List<Job> all = jobMapper.selectAllMatching(null, null, null, null, null, null, null, null, null, null, false, salaryNumericFilterEnabled);
         decorate(all, buildContext());
         return all;
     }
@@ -2021,7 +2043,7 @@ public class JobServiceImpl implements JobService {
      * <p>回填完成后（pending=0）这条不会被触发。
      */
     private List<StatRow> legacyStatRows() {
-        List<Job> all = jobMapper.selectAllMatchingForStats(null, null, null, null, null, null, null, null, null);
+        List<Job> all = jobMapper.selectAllMatchingForStats(null, null, null, null, null, null, null, null, null, salaryNumericFilterEnabled);
         decorate(all, buildContext());
         List<StatRow> rows = new ArrayList<>(all.size());
         for (Job job : all) {
