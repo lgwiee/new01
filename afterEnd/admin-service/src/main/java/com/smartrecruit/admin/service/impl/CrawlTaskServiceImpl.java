@@ -467,7 +467,7 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
             }
 
             String detailNote = detailFailureNote(detailViaBridgeEnabled, withDetail,
-                    detailAttempted, detailFailed, withJd, firstDetailCode, firstDetailMessage);
+                    detailAttempted, detailFailed, withJd, abortReason, firstDetailCode, firstDetailMessage);
             // 变量名刻意不叫 jdTotallyMissing（与静态方法同名会让人读成"方法调用"）
             boolean jdMissing = detailNote != null && jdTotallyMissing(withDetail, detailAttempted, withJd);
 
@@ -477,10 +477,12 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
                 // 否则页面上就是一个绿色的"成功 15 条、JD 0 条"，没人知道是风控掐断的。
                 // T154：中止若伴随 detail 失败，两条原因都要留 —— 只说"被风控中止"会掩盖
                 // "前面 3 条就已经取不到正文"这个更早的信号。
+                // T157：这两种要求现在由同一条文案满足 —— detailNote 自己就是
+                // "已中止：attempted/ok/failed；采集端原因：<aborted 原文>"。
+                // 只有"第一条详情就被掐断"（failed=0）时 detailNote 才是 null，此时退回原句。
                 finish(taskId, fetched == 0 ? CrawlTask.STATUS_FAILED : CrawlTask.STATUS_SUCCESS,
                         targetCount, fetched, inserted, duplicated, failed, withJd, backfilledJd,
-                        "带 JD 采集已中止：" + abortReason
-                                + (detailNote == null ? "" : "；" + detailNote));
+                        detailNote != null ? detailNote : "带 JD 采集已中止：" + abortReason);
             } else if (jdMissing) {
                 // T154：这就是 taskId=97 那条 —— 15 条 detail 全没拿到正文、error_message 却是 NULL。
                 // 状态降为"失败"：岗位确实入库了，但这次任务的**唯一目的**（带 JD）一条都没达成，
@@ -544,21 +546,58 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
      * @param attempted     本轮真实发出的 detail 请求数
      * @param failed        其中失败数
      * @param withJd        本轮新增岗位里真正带上正文的条数
+     * @param aborted       采集端安全阀的触发原因（T157 起参与文案优先级，见 {@link #detailFailureReason}）
      * @param firstCode     首个失败的错误码（可能是采集端回的空码归一成的 UNKNOWN）
      * @param firstMessage  首个失败的错误说明
      */
     static String detailFailureNote(boolean enabled, boolean withDetail, int attempted, int failed,
-                                    int withJd, String firstCode, String firstMessage) {
+                                    int withJd, String aborted, String firstCode, String firstMessage) {
         if (!enabled || !withDetail || attempted <= 0 || failed <= 0) {
             return null;
         }
-        String reason = describeDetailReason(firstCode, firstMessage);
-        String note = jdTotallyMissing(withDetail, attempted, withJd)
-                ? "带 JD 采集失败：" + attempted + " 条 detail 全部未取到 JD（岗位已入库，jd_text 为空），首个原因：" + reason
-                : "带 JD 采集不完整：" + attempted + " 条 detail 中 " + failed + " 条未取到 JD，"
-                        + "新增带 JD " + withJd + " 条，首个原因：" + reason;
+        boolean abortedNow = aborted != null && !aborted.isBlank();
+        boolean totallyMissing = jdTotallyMissing(withDetail, attempted, withJd);
+        // T157：ok 不另起一个计数器，直接用 attempted - failed 推。
+        // 多一个计数器就多一处"忘了 ++"的机会，而 T154 那次翻车翻的正是计数器漏加。
+        int ok = Math.max(0, attempted - failed);
+
+        StringBuilder note = new StringBuilder(180);
+        note.append(abortedNow ? "带 JD 采集已中止："
+                        : totallyMissing ? "带 JD 采集失败：" : "带 JD 采集不完整：")
+                .append("detail attempted=").append(attempted)
+                .append(", ok=").append(ok)
+                .append(", failed=").append(failed).append("；");
+        if (!totallyMissing) {
+            // 全失败时 withJd 恒为 0，再写一句"新增带 JD 0 条"只是噪音
+            note.append("新增带 JD ").append(withJd).append(" 条；");
+        }
+        note.append(detailFailureReason(abortedNow ? aborted : null, firstCode, firstMessage));
+
+        String text = note.toString();
         // 列宽 varchar(500)：与 finish() 里 catch 分支的截断口径一致，超了会被 MySQL 拒写。
-        return note.length() <= 480 ? note : note.substring(0, 480) + "…";
+        return text.length() <= 480 ? text : text.substring(0, 480) + "…";
+    }
+
+    /**
+     * 失败原因的三级优先（T157）：安全阀原因 → 首个岗位错误 → 才算 UNKNOWN。
+     *
+     * <p>为什么是这个顺序：{@code aborted} 是"整批被掐断"的结论级原因，
+     * 单条 {@code jd_error} 只是它的一个症状；而 UNKNOWN 是"连症状都没拿到"的兜底，
+     * 它排最后才不会把前两者盖掉 —— T157 之前不管拿到什么都没得选，只能一路退到 UNKNOWN。
+     *
+     * @param aborted      采集端安全阀原文（可为 null）
+     * @param firstCode    首个失败岗位的错误码（在管理端流程里它就是该条 item 的 {@code jd_error}）
+     * @param firstMessage 首个失败岗位的说明
+     */
+    static String detailFailureReason(String aborted, String firstCode, String firstMessage) {
+        if (aborted != null && !aborted.isBlank()) {
+            return "采集端原因：" + aborted.trim();
+        }
+        String code = firstCode == null || firstCode.isBlank() ? "UNKNOWN" : firstCode.trim();
+        if ("UNKNOWN".equalsIgnoreCase(code)) {
+            return "采集端未给出原因：" + describeDetailReason(code, firstMessage);
+        }
+        return "首个岗位错误：" + describeDetailReason(code, firstMessage);
     }
 
     /**
@@ -581,12 +620,18 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
      * 于是调用方拿到的 {@code UNKNOWN} 实际上是"正文过短/为空"，
      * 而不是"不知道什么原因"——这里必须替采集端把这层语义补回来，
      * 否则用户看到的还是那句无用的"未知错误"。
+     *
+     * <p><b>T157 更正</b>：这里原先写的是"采集端对该情形不回具体错误码"，<b>那句话是错的</b>。
+     * 采集端回的是一个<b>空 error_code</b>，空码本身就是答案（正文为空/过短）；
+     * 而其他情形（限流/风控/掉登录/HTTP 错误）采集端既回具体码，也写进
+     * {@code pagination.detail.aborted} 与每条 item 的 {@code jd_error}。
+     * 真正"什么都没拿到"只会发生在 Java 侧把这两个载荷丢掉的时候 —— 而 T157 已经把它们接住了。
      */
     static String describeDetailReason(String code, String message) {
         String c = code == null || code.isBlank() ? "UNKNOWN" : code.trim();
         String m = message == null || message.isBlank() ? "采集端未给出说明" : message.trim();
         if ("UNKNOWN".equalsIgnoreCase(c)) {
-            return c + "（" + m + "；采集端对该情形不回具体错误码，等同『正文为空/过短』）";
+            return c + "（" + m + "；该码是采集端把空 error_code 归一化的结果，原义是『正文为空/过短』，不是『原因未知』）";
         }
         return c + "（" + m + "）";
     }
@@ -666,6 +711,10 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
                     detailOk++;
                 } else if (detail.shouldAbort()) {
                     outcome.abortReason = detail.getHumanMessage();
+                    // T157：被安全阀掐断的这一条同样是"一次真实发出、没拿到 JD 的请求"，必须计入 failed。
+                    // 不计的话 T157 的 ok=attempted-failed 会**虚报**：2 次请求 0 次成功，
+                    // 却被写成 attempted=2/ok=1/failed=1 —— 那是新的谎，比不写计数更糟。
+                    outcome.detailFailed++;
                     break;
                 } else {
                     item.put("jd_error", detail.getErrorCode());

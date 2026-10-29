@@ -1,0 +1,23 @@
+{
+  "ok": true,
+  "command": "search",
+  "data": [
+    {
+      "job_id": "t157-job-101",
+      "title": "Java 开发工程师",
+      "company": "示例科技",
+      "salary": "12-18K",
+      "city": "长沙",
+      "security_id": "sec-ccc",
+      "source": "zhipin",
+      "source_url": "https://www.zhipin.com/job_detail/t157job101.html"
+    }
+  ],
+  "pagination": {
+    "page": 1,
+    "pages": 1,
+    "count": 1,
+    "fetched": 1,
+    "has_more": false
+  }
+}

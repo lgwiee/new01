@@ -57,6 +57,8 @@ class CrawlTaskDetailFailureWiringTest {
     /** 采集端对"正文为空/过短"的真实回包（16:02 实测原文）。 */
     private static final String COLLECTOR_CODE = "UNKNOWN";
     private static final String COLLECTOR_MESSAGE = "详情未取到或正文过短（不足 80 字符）";
+    /** 采集端安全阀的人话原文（风控码口径）。 */
+    private static final String ABORT_HUMAN = "平台风控码 36，立即停止（不再继续请求）";
 
     private CrawlTaskMapper mapper;
     private CollectorClient collector;
@@ -120,10 +122,12 @@ class CrawlTaskDetailFailureWiringTest {
         assertEquals(CrawlTask.STATUS_FAILED, written.get("status"),
                 "detail 一条都没拿到 JD 时，任务状态不许再是『成功』");
         String note = String.valueOf(written.get("error_message"));
-        assertTrue(note.contains(ITEM_COUNT + " 条 detail 全部未取到 JD"),
-                "error_message 要写清条数，实际=" + note);
+        assertTrue(note.startsWith("带 JD 采集失败：detail attempted=" + ITEM_COUNT + ", ok=0, failed=" + ITEM_COUNT),
+                "error_message 要写清 attempted/ok/failed 三个数，实际=" + note);
         assertTrue(note.contains(COLLECTOR_CODE), "error_message 要带首个原因的错误码，实际=" + note);
         assertTrue(note.contains("正文"), "UNKNOWN 必须被翻译成『正文为空/过短』，实际=" + note);
+        assertTrue(note.contains("采集端未给出原因"),
+                "T157：没有安全阀、没有具体码时才允许退到 UNKNOWN，且必须写明是『未给出原因』，实际=" + note);
     }
 
     @Test
@@ -154,6 +158,32 @@ class CrawlTaskDetailFailureWiringTest {
         } finally {
             legacy.shutdown();
         }
+    }
+
+    @Test
+    @DisplayName("T157：安全阀掐断 → error_message 用采集端原文，且计数不虚报 ok")
+    void abortedReasonLandsInErrorMessage() throws Exception {
+        stubTask();
+        when(collector.searchPage(anyString(), any(), eq(1), eq("zhipin"), eq(ITEM_COUNT), eq(false)))
+                .thenReturn(new CollectorClient.PageResult(items(ITEM_COUNT), null));
+        // 第 1 条普通失败、第 2 条撞风控 → 安全阀掐断整个任务
+        when(collector.fetchDetail(anyString()))
+                .thenReturn(CollectorClient.DetailResult.failed(COLLECTOR_CODE, COLLECTOR_MESSAGE))
+                .thenReturn(CollectorClient.DetailResult.abort("HTTP_409", ABORT_HUMAN));
+        when(feign.ingest(any(), any())).thenReturn(ingestOk(ITEM_COUNT, 0));
+
+        service.start(request(), "Bearer test-token");
+
+        verify(mapper, timeout(30_000).atLeastOnce()).update(any(), any());
+        LambdaUpdateWrapper<?> finish = waitForFinishWrapper();
+        assertNotNull(finish, "没抓到终态 UPDATE，用例失效");
+        Map<String, Object> written = columns(finish);
+
+        // T154 定的口径：岗位入库了就算"成功"，但原因绝不能吞（这是绿色任务里唯一的解释）
+        assertEquals(CrawlTask.STATUS_SUCCESS, written.get("status"));
+        // T157：aborted 优先于首个 jd_error；ok 必须是真实成功数 0，不能是 attempted-failed 之外的臆测
+        assertEquals("带 JD 采集已中止：detail attempted=2, ok=0, failed=2；采集端原因：" + ABORT_HUMAN,
+                String.valueOf(written.get("error_message")));
     }
 
     // ==================== 夹具 ====================

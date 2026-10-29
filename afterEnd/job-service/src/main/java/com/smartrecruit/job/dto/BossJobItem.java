@@ -76,4 +76,14 @@ public class BossJobItem {
      * （{@code JobIngestServiceImpl#isJdLike}），不像就丢掉，绝不写回 description。
      */
     private String description;
+
+    /**
+     * 这一条的详情为什么没取到（T157）。
+     *
+     * <p>采集端对<b>每一条</b>补录失败的岗位写 {@code jd_error}（如 {@code HTTP_409}、
+     * {@code NO_SECURITY_ID}），成功时该键缺失。缺失/成功都表现为 {@code null}，
+     * 调用方拿它当"首个非空即根因"来用，不需要额外区分。
+     */
+    @JsonProperty("jd_error")
+    private String jdError;
 }
