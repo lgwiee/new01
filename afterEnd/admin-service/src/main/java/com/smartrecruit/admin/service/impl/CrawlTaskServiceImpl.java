@@ -15,6 +15,7 @@ import com.smartrecruit.common.result.Result;
 import jakarta.annotation.PreDestroy;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
@@ -57,6 +58,27 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
      * 两者差着一个量级，混用一个参数迟早会被"顺手调小"调穿。
      */
     private final CrawlTimingProperties timing;
+
+    /**
+     * T154：带开关的最小修复 —— 「detail 取数必须与 search 同源」的把关强度。
+     *
+     * <h3>它到底管什么（别按名字猜，按这句读）</h3>
+     * 关掉（{@code false}）= 恢复改造前行为：detail 全失败时任务照样是「成功」、
+     * {@code error_message} 也照样是 NULL —— 也就是 T154 要消灭的那条静默路径原样保留。
+     * 开着（{@code true}，默认）= detail 有 {@code attempted>0} 却一条 JD 都没拿到时，
+     * 任务状态降为「失败」，并把「几条全失败 + 首个原因」写进 {@code crawl_task.error_message}。
+     *
+     * <h3>为什么不是「换一条取数通道」</h3>
+     * 采集端 {@code _fetch_boss_jd()} 里把 {@code boss detail} 写死成子进程（走 session.enc 的
+     * 快照 cookie），与 search 走的浏览器活 cookie 不是一套。要真正换通道必须改采集端并重启 8000，
+     * 而 T154 工单明确「不要重启采集端」——所以本开关是**可落地的一半**：
+     * 先把「静默」变成「有记录、有状态」，等采集端重启窗口再让它去管通道。
+     *
+     * <p>属性名按工单：{@code job.crawl.detail-via-bridge.enabled}。环境变量覆盖名是
+     * {@code JOB_CRAWL_DETAIL_VIA_BRIDGE_ENABLED}（Spring 把 {@code -} 也映射成 {@code _}）。
+     */
+    @Value("${job.crawl.detail-via-bridge.enabled:true}")
+    private boolean detailViaBridgeEnabled;
 
     /**
      * 单线程执行器：同一时刻只跑一个采集任务，后来的排队。
@@ -201,6 +223,14 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
                             + "不需要逐条打详情。当前平台：" + platform);
         }
 
+        // T154：把开关的实际取值打进日志 —— 这是"配置真的生效了"唯一的证伪手段
+        // （Spring 的宽松绑定不生效时既不报错也不提示，只看进程起来是查不出来的）。
+        if (withDetail) {
+            log.info("[T154] detail 失败留痕开关：job.crawl.detail-via-bridge.enabled={}"
+                            + "（true=detail 全失败→任务标失败且写 error_message；false=恢复改造前的静默）",
+                    detailViaBridgeEnabled);
+        }
+
         // T147：先预占额度，再建任务。
         // 顺序不能反 —— 反过来就是"任务已建、额度不足"时留一条永远跑不动的任务行，
         // 而且用户看到的是一个"运行中"却什么都不干的任务。预占失败直接抛，
@@ -302,6 +332,13 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
         // T108：本轮新增岗位里带 JD 正文的累计条数（可跨页累加）。
         int withJd = 0;
     int backfilledJd = 0;
+        // T154：本轮 detail 的尝试/失败总数与「首个失败原因」。
+        // 为什么必须单独累计：改造前这三个数只在 enrichAndIngest 里算了 detailOk/detailFailed，
+        // 出了批次就丢掉，于是「15 条 detail 全失败」与「没开带 JD」在任务行上长得一模一样。
+        int detailAttempted = 0;
+        int detailFailed = 0;
+        String firstDetailCode = null;
+        String firstDetailMessage = null;
         // T108：采集端安全阀的触发原因。非 null 表示"带 JD 采集提前停了"。
         String abortReason = null;
 
@@ -384,6 +421,13 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
                         failed += outcome.failed;
                         withJd += outcome.withJd;
                         backfilledJd += outcome.backfilled;
+                        // T154：把本批的 detail 成败并进任务级累计，失败原因只留第一个。
+                        detailAttempted += outcome.detailAttempted;
+                        detailFailed += outcome.detailFailed;
+                        if (firstDetailCode == null && outcome.firstDetailCode != null) {
+                            firstDetailCode = outcome.firstDetailCode;
+                            firstDetailMessage = outcome.firstDetailMessage;
+                        }
                         updateProgress(taskId, fetched, inserted, duplicated, failed, withJd, backfilledJd);
 
                         if (outcome.abortReason != null) {
@@ -419,16 +463,32 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
                 }
             }
 
+            String detailNote = detailFailureNote(detailViaBridgeEnabled, withDetail,
+                    detailAttempted, detailFailed, withJd, firstDetailCode, firstDetailMessage);
+            // 变量名刻意不叫 jdTotallyMissing（与静态方法同名会让人读成"方法调用"）
+            boolean jdMissing = detailNote != null && jdTotallyMissing(withDetail, detailAttempted, withJd);
+
             if (abortReason != null) {
                 // 中止原因必须写进 error_message。
                 // 写成"成功"是因为岗位数据确实入库了，但**绝不能把原因吞掉** ——
                 // 否则页面上就是一个绿色的"成功 15 条、JD 0 条"，没人知道是风控掐断的。
+                // T154：中止若伴随 detail 失败，两条原因都要留 —— 只说"被风控中止"会掩盖
+                // "前面 3 条就已经取不到正文"这个更早的信号。
                 finish(taskId, fetched == 0 ? CrawlTask.STATUS_FAILED : CrawlTask.STATUS_SUCCESS,
                         targetCount, fetched, inserted, duplicated, failed, withJd, backfilledJd,
-                        "带 JD 采集已中止：" + abortReason);
+                        "带 JD 采集已中止：" + abortReason
+                                + (detailNote == null ? "" : "；" + detailNote));
+            } else if (jdMissing) {
+                // T154：这就是 taskId=97 那条 —— 15 条 detail 全没拿到正文、error_message 却是 NULL。
+                // 状态降为"失败"：岗位确实入库了，但这次任务的**唯一目的**（带 JD）一条都没达成，
+                // 标成成功等于告诉用户"抓到了"，那是骗人。备注里写清条数与首个原因。
+                log.warn("带 JD 采集整体失败（detail 全部未取到 JD）：taskId={}, attempted={}, withJd={}, 首个原因={}",
+                        taskId, detailAttempted, withJd, firstDetailCode);
+                finish(taskId, CrawlTask.STATUS_FAILED, targetCount, fetched, inserted, duplicated,
+                        failed, withJd, backfilledJd, detailNote);
             } else {
                 finish(taskId, CrawlTask.STATUS_SUCCESS, targetCount, fetched, inserted, duplicated,
-                        failed, withJd, backfilledJd, null);
+                        failed, withJd, backfilledJd, detailNote);
             }
 
         } catch (Exception e) {
@@ -461,6 +521,71 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
             batches.add(new ArrayList<>(source.subList(i, Math.min(i + batchSize, source.size()))));
         }
         return batches;
+    }
+
+    // ==================== T154：detail 失败必须留痕 ====================
+
+    /**
+     * 本轮"带 JD 采集"的失败备注；{@code null} = 无需备注（开关关闭 / 没开带 JD / 一条没失败）。
+     *
+     * <p><b>为什么必须返回一串人类可读的话，而不是只改状态</b>：taskId=97 的现场是
+     * {@code status=1 / with_jd_count=0 / error_message=NULL} —— 三个字段各自都没说谎，
+     * 合起来却在骗人。状态只回答"跑完了没有"，{@code with_jd_count} 只回答"拿到几条"，
+     * 只有 {@code error_message} 能回答"为什么一条都没拿到"。所以原因必须落在这里。
+     *
+     * <p><b>开关关闭时返回 null（严格恢复改造前行为）</b>：T154 工单把"关掉后与现在逐字一致"
+     * 写成了开关的定义，所以关闭态就是"连静默也一起恢复"，用于 A/B 对照。生产默认 true。
+     *
+     * @param enabled       {@code job.crawl.detail-via-bridge.enabled}
+     * @param withDetail    本次任务是否开了带 JD 采集
+     * @param attempted     本轮真实发出的 detail 请求数
+     * @param failed        其中失败数
+     * @param withJd        本轮新增岗位里真正带上正文的条数
+     * @param firstCode     首个失败的错误码（可能是采集端回的空码归一成的 UNKNOWN）
+     * @param firstMessage  首个失败的错误说明
+     */
+    static String detailFailureNote(boolean enabled, boolean withDetail, int attempted, int failed,
+                                    int withJd, String firstCode, String firstMessage) {
+        if (!enabled || !withDetail || attempted <= 0 || failed <= 0) {
+            return null;
+        }
+        String reason = describeDetailReason(firstCode, firstMessage);
+        String note = jdTotallyMissing(withDetail, attempted, withJd)
+                ? "带 JD 采集失败：" + attempted + " 条 detail 全部未取到 JD（岗位已入库，jd_text 为空），首个原因：" + reason
+                : "带 JD 采集不完整：" + attempted + " 条 detail 中 " + failed + " 条未取到 JD，"
+                        + "新增带 JD " + withJd + " 条，首个原因：" + reason;
+        // 列宽 varchar(500)：与 finish() 里 catch 分支的截断口径一致，超了会被 MySQL 拒写。
+        return note.length() <= 480 ? note : note.substring(0, 480) + "…";
+    }
+
+    /**
+     * 是不是"一条 JD 都没拿到"（= 这次任务的核心目的完全落空）。
+     *
+     * <p>三个条件缺一不可：开了带 JD、确实发过 detail、新增里带 JD 的为 0。
+     * 少了"确实发过 detail"这一条，"15 条全都没有 security_id 而跳过"会被误判成失败 ——
+     * 那种情况是数据源的问题，备注里会有"无 security_id"的批次日志，不该与"取不到正文"混为一谈。
+     */
+    static boolean jdTotallyMissing(boolean withDetail, int attempted, int withJd) {
+        return withDetail && attempted > 0 && withJd == 0;
+    }
+
+    /**
+     * 把"首个失败原因"拼成人话。
+     *
+     * <p>为什么要专门处理 {@code UNKNOWN}：采集端 {@code api_server.py:230} 在
+     * "detail 调用成功但正文不足 80 字符"时返回的 <b>error_code 是空串</b>，
+     * 端点再把它写成 {@code "UNKNOWN"}（`{@code err or "UNKNOWN"}`）。
+     * 于是调用方拿到的 {@code UNKNOWN} 实际上是"正文过短/为空"，
+     * 而不是"不知道什么原因"——这里必须替采集端把这层语义补回来，
+     * 否则用户看到的还是那句无用的"未知错误"。
+     */
+    static String describeDetailReason(String code, String message) {
+        String c = code == null || code.isBlank() ? "UNKNOWN" : code.trim();
+        String m = message == null || message.isBlank() ? "采集端未给出说明" : message.trim();
+        if ("UNKNOWN".equalsIgnoreCase(c)) {
+            return c + "（" + m + "；采集端对该情形不回具体错误码，等同『正文为空/过短』）";
+        }
+        return c + "（" + m + "）";
     }
 
     /**
@@ -529,6 +654,7 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
                 CollectorClient.DetailResult detail = isLiepin
                         ? collectorClient.fetchDetailByPlatform("liepin", platformId)
                         : collectorClient.fetchDetail(securityId);
+                outcome.detailAttempted++;
                 if (detail.isOk()) {
                     // 键名与采集端 with_detail 路径写的一模一样（description / jd_source），
                     // 这样 job-service 的入库逻辑不用区分"是采集端补的还是管理端补的"。
@@ -541,6 +667,16 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
                 } else {
                     item.put("jd_error", detail.getErrorCode());
                     detailFailed++;
+                    // T154：本批失败数必须同时记到 outcome 上 —— 只在方法内 local 变量里加
+                    // 的话，出了批次就丢，"15 条全失败"在任务级永远是 0（第一次实跑就是这么翻车的：
+                    // attempted=1/failed=0 → 备注为空 → 状态仍是成功）。
+                    outcome.detailFailed++;
+                    // T154：只记第一个失败原因 —— 15 条往往同一个原因，
+                    // 全记下来会把 error_message 撑爆，而"首个"才是根因。
+                    if (outcome.firstDetailCode == null) {
+                        outcome.firstDetailCode = detail.getErrorCode();
+                        outcome.firstDetailMessage = detail.getHumanMessage();
+                    }
                     log.info("单条详情未取到，跳过：taskId={}, batch={}/{}, code={}, 原因={}",
                             taskId, batchNo, batchTotal, detail.getErrorCode(), detail.getHumanMessage());
                 }
@@ -585,6 +721,12 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
         private int backfilled;
         /** 非 null = 风控/掉登录/限频，上层要终止整个任务。 */
         private String abortReason;
+        // T154：本批真实发出的 detail 请求数与失败数（上层据此写 error_message）。
+        private int detailAttempted;
+        private int detailFailed;
+        /** 本批第一个失败的错误码/说明；没失败时为 null。 */
+        private String firstDetailCode;
+        private String firstDetailMessage;
     }
 
     private static String textOf(Object value) {
