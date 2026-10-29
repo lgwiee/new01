@@ -5,6 +5,10 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.smartrecruit.job.budget.CrawlBudgetService;
 import com.smartrecruit.job.cache.JobCacheService;
 import com.smartrecruit.job.client.BossApiClient;
+import com.smartrecruit.job.platform.PlatformScraperRegistry;
+import com.smartrecruit.job.platform.collector.BossPlatformScraper;
+import com.smartrecruit.job.platform.collector.LiepinPlatformScraper;
+import com.smartrecruit.job.platform.collector.ZhilianPlatformScraper;
 import com.smartrecruit.job.credibility.CredibilityPersistenceService;
 import com.smartrecruit.job.dto.BossJobItem;
 import com.smartrecruit.job.dto.IngestRequest;
@@ -104,6 +108,29 @@ class JdBackfillT112Test {
 
     @InjectMocks
     private JobIngestServiceImpl service;
+
+    /**
+     * T151：平台注册表。生产里由 Spring 构造注入；这里用<b>同一个 mock 的 BossApiClient</b>
+     * 组一个<b>真实</b>的注册表（含三个真实适配器）——
+     * 于是既有的 {@code bossApiClient.searchWithPageGuard} / {@code detailBySecurityId} /
+     * {@code detailByPlatformId} 桩仍然被真实调用，本类所有断言一个字都不改。
+     *
+     * <p>刻意不 mock 注册表本身：正常化（{@code zhipin→boss}）与查表就在被测链路上，
+     * mock 掉等于把这段一起跳过了。
+     */
+    @Mock
+    private PlatformScraperRegistry scraperRegistry;
+
+    @BeforeEach
+    void wireScraperRegistryT151() {
+        PlatformScraperRegistry real = new PlatformScraperRegistry(List.of(
+                new BossPlatformScraper(bossApiClient, detailPacer),
+                new LiepinPlatformScraper(bossApiClient, detailPacer),
+                new ZhilianPlatformScraper(bossApiClient)));
+        // lenient：不是每个用例都走搜索或详情分支，严格模式下会报"多余打桩"。
+        lenient().when(scraperRegistry.require(any())).thenAnswer(inv ->
+                real.require(inv.getArgument(0)));
+    }
 
     @BeforeEach
     void wireIngestGuard() {

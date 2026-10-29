@@ -23,6 +23,15 @@ import com.smartrecruit.job.dto.JdBackfillTarget;
 import com.smartrecruit.job.dto.JdBackfillTaskStatus;
 import com.smartrecruit.job.ingest.IngestGuard;
 import com.smartrecruit.job.ingest.IngestGuardResult;
+import com.smartrecruit.job.platform.DetailCapability;
+import com.smartrecruit.job.platform.DetailCommand;
+import com.smartrecruit.job.platform.PlatformFailures;
+import com.smartrecruit.job.platform.PlatformJobItem;
+import com.smartrecruit.job.platform.Platforms;
+import com.smartrecruit.job.platform.PlatformScraper;
+import com.smartrecruit.job.platform.PlatformScraperRegistry;
+import com.smartrecruit.job.platform.SearchCommand;
+import com.smartrecruit.job.platform.SearchResult;
 import com.smartrecruit.job.entity.Job;
 import com.smartrecruit.job.entity.JobSkill;
 import com.smartrecruit.job.entity.SkillTag;
@@ -54,6 +63,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.LinkedBlockingQueue;
@@ -147,6 +157,19 @@ public class JobIngestServiceImpl implements JobIngestService {
     /** T148-P1②：bridge 回传结果当不可信输入校验（入库前逐字段定界 + 清洗）。 */
     private final IngestGuard ingestGuard;
 
+    /**
+     * T151：平台注册表。<b>本服务里"去哪个平台、怎么去"的唯一入口。</b>
+     *
+     * <p>改造前这里没有这一层：{@code ingest} 直接调 {@code bossApiClient}，
+     * 而"这个平台有没有详情、等多久、引用键是什么"要靠下面几处 if/else 分散判断。
+     * 现在按 {@code request.getPlatform()} 从注册表取一个 {@code PlatformScraper}，
+     * 加平台不需要再回本文件改任何一行。
+     *
+     * <p>构造注入（不是字段注入）：缺了它服务根本不该起得来 ——
+     * 那种"能起但采集全废"的状态最难查（详见 {@code PlatformScraperRegistry} 类注释）。
+     */
+    private final PlatformScraperRegistry scraperRegistry;
+
     // ==================== T149：薪资结构化计数 ====================
 
     /**
@@ -177,7 +200,12 @@ public class JobIngestServiceImpl implements JobIngestService {
             }
             // T148-P1①：改"一次性 pages=N 拿整批"为"逐页驱动采集端 + 不足一页即终止"，
             // 让 job-service 这一层也能在平台 lie 出 has_more 时少发请求（详见 T148 报告 §定位）。
-            items = bossApiClient.searchWithPageGuard(request);
+            //
+            // T151：这一行从 {@code bossApiClient.searchWithPageGuard(request)} 换成了
+            // "按平台取适配器" —— 守卫逻辑本身（以及它发出的每一个请求）一个字都没改，
+            // 唯一的区别是"由谁去调、以哪个平台的名义调"。等价性见
+            // {@code PlatformScraperEquivalenceT151Test}。
+            items = searchViaScraper(request);
             log.info("采集端返回 {} 条，开始入库", items.size());
         }
 
@@ -512,6 +540,30 @@ public class JobIngestServiceImpl implements JobIngestService {
     }
 
     /**
+     * T151：按平台取适配器，把这一轮的搜索交给它。
+     *
+     * <h3>为什么转换发生在这一层</h3>
+     * scraper 出口是统一的 {@link PlatformJobItem}，而下面的入库循环（判重、Guard、
+     * 字段截断、JD 取值、技能落库）全部建立在 {@link BossJobItem} 上。
+     * T151 的目标是"把平台差异挤出编排层"，<b>不是</b>重写一条 2000 行的入库链路 ——
+     * 所以转换点刻意只设两处（这里、JD 回填入口），其余一行不动。
+     * 两个方向的字段映射是否丢东西由 {@code PlatformJobItemTest} 逐字段锚住。
+     *
+     * <h3>失败语义</h3>
+     * {@link PlatformScraper#search} 遇到整站失败（风控/限流/采集端不可达）会直接抛出，
+     * 这里<b>不吞</b>：异常一路冒到 Controller，与改造前 {@code bossApiClient} 抛出的
+     * 行为完全一致（整批不入库、接口返回错误）。把它改成"返回空列表"会让
+     * "账号被封"看起来像"今天没数据"。
+     */
+    private List<BossJobItem> searchViaScraper(IngestRequest request) {
+        PlatformScraper scraper = scraperRegistry.require(request.getPlatform());
+        SearchResult result = scraper.search(SearchCommand.from(request));
+        log.info("[T151] 平台 {} 搜索完成：{}，转成入库模型 {} 条",
+                scraper.platform(), result, result.size());
+        return result.getItems().stream().map(PlatformJobItem::toBossJobItem).toList();
+    }
+
+    /**
      * 确定本批数据的来源标识。
      *
      * <p>优先级：<b>显式 source &gt; 采集端 item.source &gt; platform &gt; boss</b>。
@@ -522,13 +574,13 @@ public class JobIngestServiceImpl implements JobIngestService {
      */
     private static String resolveSource(IngestRequest request) {
         if (request == null) {
-            return BossApiClient.PLATFORM_BOSS;
+            return Platforms.BOSS;
         }
         if (request.getSource() != null && !request.getSource().isBlank()) {
             return request.getSource().trim();
         }
         String platform = request.getPlatform();
-        return (platform == null || platform.isBlank()) ? BossApiClient.PLATFORM_BOSS : platform.trim();
+        return (platform == null || platform.isBlank()) ? Platforms.BOSS : platform.trim();
     }
 
     /**
@@ -954,22 +1006,6 @@ public class JobIngestServiceImpl implements JobIngestService {
     private static final String DETAIL_MODE_DIRECT = "direct_platform_id";
 
     /**
-     * 从猎聘详情页 URL 里抠岗位 ID（T120 工单给定形态）：
-     * {@code /job/1985458557.shtml} 与 {@code /a/80536725.shtml} 两种路径并存。
-     *
-     * <p><b>为什么不用 {@code SourceJobIdExtractor}</b>：那个类是为<b>判重</b>服务的，
-     * 约束刻意收紧（必须是 https、必须命中 {@code liepin.com}、必须 {@code .shtml}、
-     * 数字 4~20 位）。判重宁可抽不出（退回 URL hash），也不许抽错 —— 抽错会把两个
-     * 不同岗位合成一条。而回填这条路的失败代价不同：抽不出只是少补一条，
-     * 抽错会被采集端当成 NOT_FOUND 打回来。所以这里用工单给的宽松形态，
-     * {@code .html} / {@code .htm} 也认，且允许 {@code [0-9A-Za-z]}。
-     *
-     * <p>注意它只在"库里 {@code source_job_id} 为空"时才被用到 —— T116 之后猎聘那 659 行
-     * 全部有值，这条是兜底路径。
-     */
-    private static final Pattern LIEPIN_JOB_ID_PATTERN = Pattern.compile("/(?:job|a)/([0-9A-Za-z]+)\\.s?html?");
-
-    /**
      * 回填任务的进度登记处（T113）。
      *
      * <p>字段声明放在这一段而不是类顶部：{@code @RequiredArgsConstructor} 按
@@ -1303,7 +1339,7 @@ public class JobIngestServiceImpl implements JobIngestService {
         // "连续 2 条"计数漏进下一批，闸门就形同虚设。
         // 只有猎聘直取那条路会往里塞候选（详见 runDirectDetails 的注释）。
         ExpiredOfflineGuard offlineGuard = new ExpiredOfflineGuard(
-                jobMapper, BossApiClient.PLATFORM_LIEPIN, offlineProbeEvery, offlineProbeJobId);
+                jobMapper, Platforms.LIEPIN, offlineProbeEvery, offlineProbeJobId);
 
         // 直取那一批先跑：它一条搜索都不发，跟分组无关，也不会影响后面任何状态。
         if (!directTargets.isEmpty()) {
@@ -1408,25 +1444,35 @@ public class JobIngestServiceImpl implements JobIngestService {
 
         int calls = 0;
         for (JdBackfillTarget target : group) {
-            String jobId = resolveDirectJobId(target);
-            if (jobId == null) {
+            PlatformScraper scraper = scraperFor(target);
+            // T151：引用键从哪来是"这个平台自己的知识"，由适配器回答（见 detailKey 的注释）。
+            // 先问再发：问不出键就一个请求都不发，与改造前"未消耗任何详情额度"的口径一致。
+            DetailCommand cmd = detailCommandOf(target, null);
+            Optional<String> detailKey = scraper.detailKey(cmd);
+            if (detailKey.isEmpty()) {
                 state.add(JdBackfillResponse.Detail.notFound(target.getId(),
                         "库里没有 source_job_id，source_url 也抽不出岗位 ID（未消耗任何详情额度）"));
                 continue;
             }
+            String jobId = detailKey.get();
             // 第一条不等：等的意义是"和上一条拉开间隔"，而第一条前面没有上一条。
             // 与 applyPerId 同一口径 —— 这个数也就是"n 条恰好 n-1 次等待"。
+            // T151：等多久是各平台自己的档位（BOSS 15~25s / 猎聘 3~5s），由适配器决定。
             if (calls > 0) {
-                detailPacer.pauseLiepin("detail:job=" + target.getId());
+                scraper.pauseBeforeDetail("detail:job=" + target.getId());
             }
             calls++;
             state.noteDetailCall(1);
             try {
-                // url 一起传：{@code /a/<id>.shtml} 那批只有带真实 URL 才打得开
-                // （见 BossApiClient#detailByPlatformId 的注释）。
-                BossJobItem detailed = bossApiClient.detailByPlatformId(
-                        platformOf(target), jobId, target.getSourceUrl());
-                JdBackfillResponse.Detail detail = applyJd(target, detailed);
+                Optional<PlatformJobItem> got = scraper.detail(cmd);
+                if (got.isEmpty()) {
+                    // 适配器说过能取详情却给了空 —— 记 failed 而不是静默跳过：
+                    // 这条是真实的数据缺口，必须看得见。
+                    state.add(JdBackfillResponse.Detail.failed(target.getId(),
+                            "平台适配器未返回详情（platform=" + scraper.platform() + "，未写入任何数据）"));
+                    continue;
+                }
+                JdBackfillResponse.Detail detail = applyJd(target, got.get().toBossJobItem());
                 // T123：只有"真写进 JD"才算这条岗位还活着（它同时也是对照探测的首选样本）。
                 // skipped/failed 都不算 —— skipped 是"处理期间被别人补过"，
                 // 说明不了平台侧现在还能不能打开这个详情页。
@@ -1548,16 +1594,19 @@ public class JobIngestServiceImpl implements JobIngestService {
         return new ExpiredOfflineGuard.Probe() {
             @Override
             public String pickKnownLive() {
-                JdBackfillTarget probe = jobMapper.selectProbeJob(BossApiClient.PLATFORM_LIEPIN, JD_MIN_LENGTH);
+                JdBackfillTarget probe = jobMapper.selectProbeJob(Platforms.LIEPIN, JD_MIN_LENGTH);
                 return probe == null ? null : probe.getSourceJobId();
             }
 
             @Override
             public boolean isAlive(String jobId) {
-                detailPacer.pauseLiepin("probe:job=" + jobId);
+                // T151：探测的载体仍是猎聘（它的详情最便宜、3~5s 一条），
+                // 但"用哪个适配器、等多久、怎么发请求"不再写在编排层。
+                PlatformScraper scraper = scraperRegistry.require(Platforms.LIEPIN);
+                scraper.pauseBeforeDetail("probe:job=" + jobId);
                 state.noteDetailCall(1);
                 try {
-                    bossApiClient.detailByPlatformId(BossApiClient.PLATFORM_LIEPIN, jobId, null);
+                    scraper.detail(DetailCommand.of(Platforms.LIEPIN, jobId, null, null));
                     // **判据只有"请求有没有成功"**，不看正文长度。
                     // 对照探测要回答的是"这个平台现在还能不能正常打开详情页"，
                     // 而不是"这条岗位的 JD 够不够 80 字" —— 把正文质量混进来，
@@ -1572,40 +1621,35 @@ public class JobIngestServiceImpl implements JobIngestService {
         };
     }
 
-    /**
-     * 这条直取目标要用哪个岗位 ID：<b>库里的 {@code source_job_id} 优先</b>，抽不出才看 URL。
-     *
-     * <p>为什么不反过来从 URL 抽：{@code source_job_id} 是<b>入库时按同一套规则算出来并落库</b>的
-     * （T116），与判重用的是同一个值；而 URL 可能被后来的人工修正改过。
-     * 用库里的列，等于用"当初认定这条岗位是谁"的那个结论，不会因为 URL 变了而指向另一个岗位。
-     *
-     * @return null = 两条路都拿不到 ID（调用方记 notFound，且不发请求）
-     */
-    private static String resolveDirectJobId(JdBackfillTarget target) {
-        String stored = target.getSourceJobId();
-        if (stored != null && !stored.isBlank()) {
-            return stored.trim();
-        }
-        return extractLiepinJobId(target.getSourceUrl());
-    }
-
-    /** 从猎聘 URL 抽岗位 ID（形态见 {@link #LIEPIN_JOB_ID_PATTERN}）。 */
-    static String extractLiepinJobId(String sourceUrl) {
-        if (sourceUrl == null || sourceUrl.isBlank()) {
-            return null;
-        }
-        Matcher matcher = LIEPIN_JOB_ID_PATTERN.matcher(sourceUrl.trim());
-        return matcher.find() ? matcher.group(1) : null;
+    /** 这条目标用哪个平台适配器（<b>编排层唯一允许出现的"按平台取东西"</b>）。 */
+    private PlatformScraper scraperFor(JdBackfillTarget target) {
+        return scraperRegistry.require(platformOf(target));
     }
 
     /**
-     * 这个来源能不能"按库里的 ID 直接取详情"。
+     * 这条目标能不能"按库里的 ID 直接取详情"。
      *
-     * <p>目前只有猎聘。智联哪怕看起来也能按 job_id 取，也<b>不要</b>加进来：
-     * 它的检索响应自带正文，采集端对它的 detail 端点直接回 501（{@code PLATFORM_DETAIL_NOT_WIRED}）。
+     * <p>T151 之前这里写的是 {@code PLATFORM_LIEPIN.equalsIgnoreCase(platformOf(target))} ——
+     * 平台名写在编排层，加一个同样"id 就在库里"的平台就得回来改这一行。
+     * 现在问的是<b>能力</b>：{@link DetailCapability#BY_PLATFORM_ID} 就是"不用搜索，
+     * 按 id 点开"。猎聘有这个能力，智联没有（它连详情端点都没有，采集端会回 501）。
      */
-    private static boolean isDirectDetailPlatform(JdBackfillTarget target) {
-        return BossApiClient.PLATFORM_LIEPIN.equalsIgnoreCase(platformOf(target));
+    private boolean isDirectDetailPlatform(JdBackfillTarget target) {
+        return scraperFor(target).detailCapability() == DetailCapability.BY_PLATFORM_ID;
+    }
+
+    /**
+     * 把库里的这一行包成"取详情"的入参。
+     *
+     * <p>三个引用键<b>一次传齐</b>，由适配器自己挑用哪个（BOSS 用 security_id、
+     * 猎聘用 source_job_id + url、智联没有）。改造前是调用方按平台选传哪个，
+     * 那正是平台判断散落在编排层的形态。
+     */
+    private static DetailCommand detailCommandOf(JdBackfillTarget target, String securityId) {
+        DetailCommand cmd = DetailCommand.of(platformOf(target),
+                target.getSourceJobId(), target.getSourceUrl(), securityId);
+        cmd.setJobId(target.getId());
+        return cmd;
     }
 
     /** 一次定位搜索（带计数，便于核对"每批最多 2 次"）。 */
@@ -1655,16 +1699,22 @@ public class JobIngestServiceImpl implements JobIngestService {
         if (matches.isEmpty()) {
             return;
         }
-        if (!BossApiClient.PLATFORM_BOSS.equalsIgnoreCase(key.platform())) {
+        // T151：分支依据从"平台名是不是 boss"改成"这个平台有没有详情能力"。
+        // 语义与改造前一一对应：NONE = 检索响应自带正文（智联）；
+        // BY_SECURITY_ID = 必须先搜索才能拿到引用键（BOSS）；
+        // 剩下的（理论上到不了的 BY_PLATFORM_ID）与改造前的 else 一样走前缀降级。
+        PlatformScraper scraper = scraperRegistry.require(key.platform());
+        DetailCapability capability = scraper.detailCapability();
+        if (capability == DetailCapability.NONE) {
             state.setDetailMode(DETAIL_MODE_NONE);
             for (Match match : matches) {
                 state.add(applyJd(match.target(), match.located().item()));
             }
             return;
         }
-        if (bossApiClient.supportsPerIdDetail()) {
+        if (capability == DetailCapability.BY_SECURITY_ID && scraper.supportsPerIdDetail()) {
             state.setDetailMode(DETAIL_MODE_PER_ID);
-            applyPerId(matches, state);
+            applyPerId(scraper, matches, state);
         } else {
             state.setDetailMode(DETAIL_MODE_PREFIX);
             applyByPrefix(key, query, matches, state);
@@ -1677,7 +1727,8 @@ public class JobIngestServiceImpl implements JobIngestService {
      * <p>间隔由 {@link DetailPacer} 负责，且只在"真的要发下一次详情"之前等 ——
      * 目标没有 security_id 被跳过时不算一次请求，也就不该产生一次等待。
      */
-    private void applyPerId(List<Match> matches, JdBackfillTaskRegistry.TaskState state) {
+    private void applyPerId(PlatformScraper scraper, List<Match> matches,
+                            JdBackfillTaskRegistry.TaskState state) {
         int calls = 0;
         for (Match match : matches) {
             Long jobId = match.target().getId();
@@ -1688,13 +1739,18 @@ public class JobIngestServiceImpl implements JobIngestService {
                 continue;
             }
             if (calls > 0) {
-                detailPacer.pause("detail:job=" + jobId);
+                scraper.pauseBeforeDetail("detail:job=" + jobId);
             }
             calls++;
             state.noteDetailCall(1);
             try {
-                BossJobItem detailed = bossApiClient.detailBySecurityId(securityId);
-                state.add(applyJd(match.target(), detailed));
+                Optional<PlatformJobItem> got = scraper.detail(detailCommandOf(match.target(), securityId));
+                if (got.isEmpty()) {
+                    state.add(JdBackfillResponse.Detail.failed(jobId,
+                            "平台适配器未返回详情（platform=" + scraper.platform() + "，未写入任何数据）"));
+                    continue;
+                }
+                state.add(applyJd(match.target(), got.get().toBossJobItem()));
             } catch (Exception e) {
                 if (isRiskControl(e)) {
                     // 风控之下继续发请求只会加重封禁（铁律：已封禁状态不再请求）。
@@ -1856,7 +1912,7 @@ public class JobIngestServiceImpl implements JobIngestService {
 
     private static String platformOf(JdBackfillTarget target) {
         return (target.getSource() == null || target.getSource().isBlank())
-                ? BossApiClient.PLATFORM_BOSS : target.getSource().trim();
+                ? Platforms.BOSS : target.getSource().trim();
     }
 
     /**
@@ -1893,97 +1949,35 @@ public class JobIngestServiceImpl implements JobIngestService {
     /**
      * 这个异常是不是"账号已经被风控 / 平台已经在限流"。
      *
-     * <p>{@link BossApiClient#describeCollectorError} 会把 409 / 429 翻译成一句带
-     * "风控" / "限流" / "ACCOUNT_RISK" / "RATE_LIMITED" 的话。用文案判断确实不优雅，
-     * 但异常经过两层包装后状态码已经不在对象里了；而判错的代价不对称 ——
-     * 误判成风控只是多停一批（可重跑），漏判则会继续往已被封禁的账号上发请求。
-     *
-     * <p>T120 补了 429 / RATE_LIMITED：猎聘的限流页是 429，漏判的后果与 BOSS 的 409 一样，
-     * 是"继续往限流状态上打请求"。
+     * <p><b>T151 起判据搬到了 {@link PlatformFailures}</b>：它是"失败两级语义"的唯一实现
+     * （整站失败 → 停整批；单条跳过 → 继续下一条），平台适配层与编排层共用一份。
+     * 这里保留同名方法只为不改动下面十几处调用点的可读性 —— 语义<b>逐字未变</b>。
      */
     private static boolean isRiskControl(Exception e) {
-        String message = e.getMessage() == null ? "" : e.getMessage();
-        return message.contains("风控") || message.contains("限流")
-                || message.contains("ACCOUNT_RISK") || message.contains("ACCOUNT_ANOMALY")
-                || message.contains("RATE_LIMITED") || message.contains("HTTP 409")
-                || message.contains("HTTP 429");
+        return PlatformFailures.isWholeSite(e);
     }
 
     /**
      * 这个异常是不是"平台上这条岗位已经没了"（T120）。
      *
-     * <p>采集端对"已下线/不存在"回的是 <b>200 + ok=false + error.code=NOT_FOUND</b>
-     * （见 api_server.py 的猎聘分支：只有 RATE_LIMITED / AUTH_REQUIRED 才升成 4xx，
-     * 其余一律 200 + ok=false，为的是"不牵连整个批次"）。所以它到 Java 侧是一条
-     * {@code IllegalStateException("详情未取到：NOT_FOUND：职位不存在或已下线")}。
-     *
      * <p>判它、并记 {@code notFound} 而不是 {@code failed}，与 T113 的口径一致：
-     * 岗位下架是数据自然损耗，不是系统故障；混进 failed 会让"失败"这个数字失去报警意义。
-     * 代价是又一次靠文案判断 —— 与 {@link #isRiskControl} 同一笔交易，理由也一样：
-     * 状态码在异常包装里已经拿不到了，而这里是<b>先判风控、再判这一类</b>，
-     * 顺序保证"限流"永远不会被当成"岗位没了"。
+     * 岗位下架是数据自然损耗，不是系统故障。判据见 {@link PlatformFailures#isJobGone(Throwable)}。
      */
     private static boolean isJobGone(Exception e) {
-        String message = e.getMessage() == null ? "" : e.getMessage();
-        return message.contains("NOT_FOUND") || message.contains("不存在或已下线");
+        return PlatformFailures.isJobGone(e);
     }
 
     /**
-     * T123：这条失败<b>够不够格</b>去改 {@code job.status}。
-     *
-     * <h3>两种"硬证据"，都是采集端结构化给出的（不是我们自己猜的）</h3>
-     * <ol>
-     *   <li>{@code code == NOT_FOUND} 且 {@code diagnostics.http_status == 404}
-     *       —— 链接真的不存在了；</li>
-     *   <li>{@code code == NOT_FOUND} 且 {@code diagnostics.template == "job-expired"}
-     *       —— 采集端命中了猎聘的"已下线/暂停招聘"模板（T122 的四级回退里最硬的一级：
-     *       {@code pages_job-expired} / {@code stop-apply-title}）。</li>
-     * </ol>
-     *
-     * <h3>为什么第 2 种必须算（这是对工单的一处<b>证据驱动的扩口</b>）</h3>
-     * 工单原文只写了 404。2026-10-26 实测两条样本，两种形态<b>都存在</b>：
-     * <pre>
-     * job_id=80508611 → http_status=404, template="",           title="猎聘:LiePin.com"
-     * job_id=80536725 → http_status=200, template="job-expired", title="【广州 高级JAVA招聘】-…"
-     * </pre>
-     * 也就是说：<b>只有"链接被删"才是 404；"岗位下架但页面还在"是 200 + 过期模板</b>，
-     * 而后者才是这批死号的主体（验收批次实测 5 条 NOT_FOUND 里 5 条都是这种）。
-     * 只认 404 的话 {@code markedOffline} 恒为 0，工单验收第 2 条
-     * （{@code COUNT(*)>0}）永远不可能成立 —— 那不是"防守更严"，是功能没实现。
-     *
-     * <p>扩口没有放松安全：两种证据都是采集端对<b>页面内容本身</b>的判定，
-     * 与"我们被封"的形态（挑战页 / 429 / 空响应）互斥；
-     * 而且"连续 2 条"与"对照探测"这两道闸对两种证据一视同仁。
-     *
-     * <h3>不接受的形态</h3>
-     * 裸的 {@code IllegalStateException}（证据在包装里丢了）、{@code NOT_FOUND} 但
-     * {@code http_status=200} 且 {@code template} 为空（采集端没说是哪种）、
-     * 以及任何非 NOT_FOUND 的失败 —— 一律只记 notFound，<b>不动数据</b>。
-     * 记错一个数字是可修的，误改 status 只能靠人去库里捞。
+     * T123：这条失败<b>够不够格</b>去改 {@code job.status}（两种硬证据：404 / job-expired 模板）。
+     * 判据见 {@link PlatformFailures#isExpiredEvidence(Throwable)}。
      */
     private static boolean isExpiredEvidence(Exception e) {
-        if (!(e instanceof CollectorDetailException detail) || !detail.hasCode("NOT_FOUND")) {
-            return false;
-        }
-        if (detail.getHttpStatus() != null && detail.getHttpStatus() == 404) {
-            return true;
-        }
-        return "job-expired".equalsIgnoreCase(detail.getPageTemplate());
+        return PlatformFailures.isExpiredEvidence(e);
     }
 
-    /**
-     * 把"凭哪条证据判的"拼成人话，写进明细 —— 运维看到 {@code offline} 时
-     * 第一个问题就是"凭什么"，让他不用去翻日志。
-     */
+    /** 把"凭哪条证据判的"拼成人话。见 {@link PlatformFailures#evidenceOf(Throwable)}。 */
     private static String evidenceOf(Exception e) {
-        if (!(e instanceof CollectorDetailException detail)) {
-            return "证据未知";
-        }
-        if (detail.getHttpStatus() != null && detail.getHttpStatus() == 404) {
-            return "HTTP 404";
-        }
-        return "过期模板 " + detail.getPageTemplate()
-                + (detail.getHttpStatus() == null ? "" : "，HTTP " + detail.getHttpStatus());
+        return PlatformFailures.evidenceOf(e);
     }
 
     private String abbreviate(String value, int maxLength) {

@@ -4,6 +4,8 @@ import com.smartrecruit.job.dto.BossDetailResponse;
 import com.smartrecruit.job.dto.BossJobItem;
 import com.smartrecruit.job.dto.BossSearchResponse;
 import com.smartrecruit.job.dto.IngestRequest;
+import com.smartrecruit.job.platform.Platforms;
+import com.smartrecruit.job.platform.SearchResult;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
@@ -44,18 +46,19 @@ public class BossApiClient {
     @Value("${boss.api.base-url}")
     private String baseUrl;
 
-    /** 平台标识（T23/P3）。目前只有 boss 有真实数据。 */
-    public static final String PLATFORM_BOSS = "boss";
-    public static final String PLATFORM_ZHILIAN = "zhilian";
-    /**
-     * 猎聘（T120）。采集端的 platform 取值是 {@code liepin}；注意<b>不是</b> {@code 猎聘}、
-     * 也不是 {@code liepin.com} —— 采集端 {@code platforms.resolve()} 只认这张表里的 key。
+    /*
+     * T151：这里的 PLATFORM_BOSS / PLATFORM_LIEPIN / PLATFORM_ZHILIAN 三个常量已经删掉，
+     * 平台名的唯一定义搬到 {@link Platforms}（含 {@code zhipin → boss} 的归一）。
+     *
+     * 为什么值得搬：这三个常量被 JobIngestServiceImpl 引用了 8 处（判来源、判直取、
+     * 挑探测岗位），于是"平台"这个概念在本服务里有两个出处；而其中
+     * {@code PLATFORM_ZHILIAN} **从来没有被任何代码引用过** —— 摆在那里只会让人以为
+     * 智联已经有了专属分支。现在加平台不需要来这里加常量。
      */
-    public static final String PLATFORM_LIEPIN = "liepin";
 
     private static String platformOf(IngestRequest request) {
         String platform = request == null ? null : request.getPlatform();
-        return (platform == null || platform.isBlank()) ? PLATFORM_BOSS : platform.trim();
+        return (platform == null || platform.isBlank()) ? Platforms.BOSS : platform.trim();
     }
 
     /**
@@ -83,7 +86,7 @@ public class BossApiClient {
      * @param platform boss / zhilian；为 null 或空时按 boss 处理
      */
     public List<BossJobItem> search(IngestRequest request, String platform) {
-        String resolved = (platform == null || platform.isBlank()) ? PLATFORM_BOSS : platform.trim();
+        String resolved = (platform == null || platform.isBlank()) ? Platforms.BOSS : platform.trim();
         int pages = request.getPages() == null ? 1 : request.getPages();
         int count = request.getCount() == null ? 15 : request.getCount();
         UriComponentsBuilder builder = baseSearchBuilder(request, resolved)
@@ -122,7 +125,25 @@ public class BossApiClient {
     }
 
     public List<BossJobItem> searchWithPageGuard(IngestRequest request, String platform) {
-        String resolved = (platform == null || platform.isBlank()) ? PLATFORM_BOSS : platform.trim();
+        return searchWithPageGuardMeta(request, platform).items();
+    }
+
+    /**
+     * T151：「分页守卫」的<b>带元信息</b>版本 —— 条数之外还告诉调用方
+     * 发了几页、平台还有没有更多、因为哪一条停了。
+     *
+     * <h3>为什么要拆出这个方法</h3>
+     * 守卫的三个事实（{@code pagesFetched} / {@code hasMore} / {@code stopReason}）
+     * 改造前在循环里算完就丢了，{@link #searchWithPageGuard} 只交出 {@code List}。
+     * 于是"这次采集为什么只有 8 条""额度该结算几页"这类问题只能去数日志。
+     * T151 的 {@code SearchResult} 要带分页元信息，所以把它们作为返回值给出。
+     *
+     * <p><b>行为一个字节都没改</b>：{@link #searchWithPageGuard} 现在就是这个方法的
+     * {@code .items()}，与改造前逐行等价（T148 的既有用例
+     * {@code BossApiClientPageGuardTest} 原样通过）。
+     */
+    public PageGuardedSearch searchWithPageGuardMeta(IngestRequest request, String platform) {
+        String resolved = (platform == null || platform.isBlank()) ? Platforms.BOSS : platform.trim();
         int pages = request.getPages() == null ? 1 : request.getPages();
         int wantCount = request.getCount() == null ? 15 : request.getCount();
         // 单页请求的 count 至少顶到一页，避免采集端在单页内就截断
@@ -131,6 +152,8 @@ public class BossApiClient {
 
         List<BossJobItem> collected = new ArrayList<>();
         int requestedPages = 0;
+        SearchResult.StopReason stopReason = SearchResult.StopReason.PAGE_LIMIT;
+        boolean hasMore = false;
         log.info("[T148] 分页守卫启动：query={}, platform={}, pages上限={}, 目标条数={}",
                 request.getQuery(), resolved, pages, wantCount);
         for (int page = 1; page <= pages; page++) {
@@ -139,11 +162,13 @@ public class BossApiClient {
             if (resp == null || !Boolean.TRUE.equals(resp.getOk()) || resp.getData() == null) {
                 log.warn("[T148] 分页守卫：第 {} 页采集端异常（ok={}），提前终止",
                         page, resp == null ? "空" : resp.getOk());
+                stopReason = SearchResult.StopReason.COLLECTOR_ERROR;
                 break;
             }
             List<BossJobItem> pageItems = resp.getData();
             if (pageItems.isEmpty()) {
                 log.info("[T148] 分页守卫：第 {} 页返回空，提前终止（天然终止信号）", page);
+                stopReason = SearchResult.StopReason.EMPTY_PAGE;
                 break;
             }
             collected.addAll(pageItems);
@@ -151,26 +176,46 @@ public class BossApiClient {
             if (pageItems.size() < PLATFORM_PAGE_SIZE) {
                 log.info("[T148] 分页守卫：第 {} 页仅 {} 条 < 每页 {} 条，提前终止（不足一页即终止）",
                         page, pageItems.size(), PLATFORM_PAGE_SIZE);
+                stopReason = SearchResult.StopReason.SHORT_PAGE;
                 break;
             }
             // 采集端已明确无更多 → 终止
-            Boolean hasMore = resp.getPagination() == null ? null : resp.getPagination().getHasMore();
-            if (Boolean.FALSE.equals(hasMore)) {
+            Boolean pageHasMore = resp.getPagination() == null ? null : resp.getPagination().getHasMore();
+            if (Boolean.FALSE.equals(pageHasMore)) {
                 log.info("[T148] 分页守卫：第 {} 页采集端 has_more=false，提前终止", page);
+                stopReason = SearchResult.StopReason.NO_MORE;
                 break;
             }
             // 已经攒够目标条数 → 不必再翻（避免抓了又截断的无意义请求）
             if (collected.size() >= wantCount) {
                 log.info("[T148] 分页守卫：已攒够 {} 条，提前终止", wantCount);
+                stopReason = SearchResult.StopReason.COUNT_REACHED;
+                hasMore = true; // 平台侧还有，是我们不要了
                 break;
+            }
+            // 走到这里说明"本页满页 + 平台没说没有更多 + 还没攒够"：
+            // 若这是最后一页（页数上限用完），平台那边仍然可能有数据。
+            if (page == pages) {
+                stopReason = SearchResult.StopReason.PAGE_LIMIT;
+                hasMore = true;
             }
         }
         if (collected.size() > wantCount) {
             collected = collected.subList(0, wantCount);
         }
-        log.info("[T148] 分页守卫结束：实际请求 {} 页（上限 {}），返回 {} 条",
-                requestedPages, pages, collected.size());
-        return collected;
+        log.info("[T148] 分页守卫结束：实际请求 {} 页（上限 {}），返回 {} 条，停止原因 {}，还有更多={}",
+                requestedPages, pages, collected.size(), stopReason, hasMore);
+        return new PageGuardedSearch(collected, requestedPages, hasMore, stopReason);
+    }
+
+    /**
+     * 分页守卫的结果：列表 + 三个只有循环内部才知道的事实。
+     *
+     * <p>{@code StopReason} 复用 {@code platform.SearchResult} 里的那个枚举 ——
+     * 概念是同一个（"为什么停下"），复制一份只会多出一个需要同步维护的映射。
+     */
+    public record PageGuardedSearch(List<BossJobItem> items, int pagesFetched,
+                                    boolean hasMore, SearchResult.StopReason stopReason) {
     }
 
     // ─────────────────────────── 以下为两个 search 共用的收口 ───────────────────────────

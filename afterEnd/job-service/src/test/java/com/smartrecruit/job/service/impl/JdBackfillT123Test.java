@@ -5,6 +5,10 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.smartrecruit.job.budget.CrawlBudgetService;
 import com.smartrecruit.job.cache.JobCacheService;
 import com.smartrecruit.job.client.BossApiClient;
+import com.smartrecruit.job.platform.PlatformScraperRegistry;
+import com.smartrecruit.job.platform.collector.BossPlatformScraper;
+import com.smartrecruit.job.platform.collector.LiepinPlatformScraper;
+import com.smartrecruit.job.platform.collector.ZhilianPlatformScraper;
 import com.smartrecruit.job.client.CollectorDetailException;
 import com.smartrecruit.job.credibility.CredibilityPersistenceService;
 import com.smartrecruit.job.dto.BossJobItem;
@@ -15,6 +19,7 @@ import com.smartrecruit.job.mapper.JobMapper;
 import com.smartrecruit.job.mapper.JobSkillMapper;
 import com.smartrecruit.job.mapper.SkillTagMapper;
 import com.smartrecruit.job.mapper.SpiderLogMapper;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -40,6 +45,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
@@ -105,6 +111,24 @@ class JdBackfillT123Test {
 
     @InjectMocks
     private JobIngestServiceImpl service;
+
+    /**
+     * T151：平台注册表。生产里由 Spring 构造注入；这里用<b>同一个 mock 的 BossApiClient</b>
+     * 组一个<b>真实</b>的注册表，既有桩（{@code detailByPlatformId} 抛 404 / 返回正文）
+     * 仍然被真实调用，本类关于"标不标下架"的断言一个字都不改。
+     */
+    @Mock
+    private PlatformScraperRegistry scraperRegistry;
+
+    @BeforeEach
+    void wireScraperRegistryT151() {
+        PlatformScraperRegistry real = new PlatformScraperRegistry(java.util.List.of(
+                new BossPlatformScraper(bossApiClient, detailPacer),
+                new LiepinPlatformScraper(bossApiClient, detailPacer),
+                new ZhilianPlatformScraper(bossApiClient)));
+        lenient().when(scraperRegistry.require(any())).thenAnswer(inv ->
+                real.require(inv.getArgument(0)));
+    }
 
     private static final String JD_TEXT = "岗位职责：\n1、负责招聘平台后端服务的设计与开发；\n"
             + "2、参与数据采集链路与清洗规则的实现；\n3、配合前端完成接口联调与性能优化。\n"
