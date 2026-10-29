@@ -1,6 +1,8 @@
 package com.smartrecruit.job.controller;
 
 import com.smartrecruit.common.result.Result;
+import com.smartrecruit.job.budget.CrawlBudgetService;
+import com.smartrecruit.job.budget.dto.BudgetReconcileMismatch;
 import com.smartrecruit.job.service.JobService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -9,6 +11,9 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -39,6 +44,7 @@ import java.util.Map;
 public class InternalJobController {
 
     private final JobService jobService;
+    private final CrawlBudgetService crawlBudgetService;
 
     /**
      * 把超过 {@code days} 天没被看到过的在招岗位标记为下架。
@@ -54,5 +60,29 @@ public class InternalJobController {
         Map<String, Object> data = jobService.offlineStaleJobs(days);
         log.info("[internal] 下架扫描完成：{}", data);
         return Result.success(data);
+    }
+
+    /**
+     * 只读核对某日采集额度账本（决策 1·每日对账）。
+     *
+     * <p>为什么放这里而不是 {@code @Scheduled}：本服务此前<b>没有任何定时任务</b>
+     * （见 SecurityConfig 的约束），调度由 admin-service 的
+     * {@code CrawlBudgetReconcileScheduler} 触发，本服务只提供"执行"这一步。
+     *
+     * <p>只读：不写任何数据，仅对比账本与预占单汇总、找出悬挂预占单；
+     * 发现差集由本服务打 WARN（账本归 job-service，告警也归它），并返回差集列表。
+     *
+     * @param date 归属日（YYYY-MM-DD），缺省为今天（按 {@code Asia/Shanghai}，与额度配置一致）
+     * @return 差集列表（无漂移时为空）
+     */
+    @PostMapping("/budget/reconcile")
+    public Result<List<BudgetReconcileMismatch>> reconcile(
+            @RequestParam(name = "date", required = false) String date) {
+        LocalDate d = (date == null || date.isBlank())
+                ? LocalDate.now(ZoneId.of("Asia/Shanghai"))
+                : LocalDate.parse(date);
+        List<BudgetReconcileMismatch> mismatches = crawlBudgetService.reconcile(d);
+        log.info("[internal] 额度对账完成：date={}，漂移 {} 处", d, mismatches.size());
+        return Result.success(mismatches);
     }
 }

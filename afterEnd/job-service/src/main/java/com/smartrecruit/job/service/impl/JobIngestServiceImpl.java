@@ -8,6 +8,10 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.smartrecruit.job.client.BossApiClient;
 import com.smartrecruit.job.client.CollectorDetailException;
 import com.smartrecruit.job.cache.JobCacheService;
+import com.smartrecruit.job.budget.CrawlBudgetService;
+import com.smartrecruit.job.budget.dto.ReserveRequest;
+import com.smartrecruit.job.budget.dto.ReserveResponse;
+import com.smartrecruit.common.security.TokenAuth;
 import com.smartrecruit.job.credibility.CredibilityPersistenceService;
 import com.smartrecruit.job.dto.BossJobItem;
 import com.smartrecruit.job.dto.IngestRequest;
@@ -36,6 +40,8 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.util.DigestUtils;
+import org.springframework.web.context.request.RequestContextHolder;
+import org.springframework.web.context.request.ServletRequestAttributes;
 
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
@@ -899,6 +905,14 @@ public class JobIngestServiceImpl implements JobIngestService {
     private final DetailPacer detailPacer;
 
     /**
+     * T147：每日采集页数额度（预占 - 结算）。
+     *
+     * <p>回填是"两条采集路径"里的一条（另一条是管理端采集任务），两条都记同一本账 ——
+     * 只记一条等于给另一条留后门，而风控看的是平台被访问了多少页，不问从哪个按钮进来。
+     */
+    private final CrawlBudgetService crawlBudgetService;
+
+    /**
      * T123：每累积多少条"待标记下架"，做一次对照探测。
      *
      * <p>默认 5（工单给定）。做成可配置<b>只为反例验收服务</b> ——
@@ -956,7 +970,9 @@ public class JobIngestServiceImpl implements JobIngestService {
     public JdBackfillResponse backfillJd(JdBackfillRequest request) {
         List<JdBackfillTarget> targets = resolveBackfillTargets(request);
         JdBackfillTaskRegistry.TaskState state = taskRegistry.newTransient(targets.size());
-        runSafely(targets, state);
+        // T147：先预占再跑。同步入口跑在请求线程里，预占失败会直接抛到 Controller，
+        // 由它翻成"今日详情页已用 132/150…"——任务根本不会启动，也就不存在"跑了一半没额度"。
+        runSafely(targets, state, reserveForBackfill(targets.size(), state.taskId()));
         return toResponse(state);
     }
 
@@ -967,8 +983,19 @@ public class JobIngestServiceImpl implements JobIngestService {
         List<JdBackfillTarget> targets = resolveBackfillTargets(request);
         JdBackfillTaskRegistry.TaskState state = taskRegistry.create(targets.size());
 
+        // T147：预占同样在**请求线程**里做，且在建任务之后 —— 预占单要能反查到 taskId。
+        // 失败时把这个刚建的状态标成 aborted 再抛：前端如果已经在轮询，
+        // 打开进度页能看到"额度不足，任务未启动：…"，而不是一个永远 running 的幽灵任务。
+        ReserveResponse hold;
+        try {
+            hold = reserveForBackfill(targets.size(), state.taskId());
+        } catch (RuntimeException e) {
+            state.finish(JdBackfillTaskStatus.ABORTED, abbreviate("额度不足，任务未启动：" + e.getMessage(), 300));
+            throw e;
+        }
+
         boolean queued = isExecutorBusy();
-        backfillExecutor.execute(() -> runSafely(targets, state));
+        backfillExecutor.execute(() -> runSafely(targets, state, hold));
 
         JdBackfillSubmitResponse response = new JdBackfillSubmitResponse();
         response.setTaskId(state.taskId());
@@ -998,6 +1025,99 @@ public class JobIngestServiceImpl implements JobIngestService {
         return false;
     }
 
+    // ---------- T147：每日额度 预占 / 结算 ----------
+
+    /**
+     * 回填任务的额度预占口径（工单「决策已定」）：
+     * <pre>
+     *   list_pages   = 0        # 回填没有列表页（定位用的搜索不计入，见下）
+     *   detail_pages = count    # 每条目标岗位 = 一次详情
+     * </pre>
+     *
+     * <p><b>为什么回填的 list_pages 记 0</b>：回填确实会发搜索（{@code locate} 定位岗位），
+     * 但那是"为了打详情而必须的寻址"，数量随分组走、且上限只有每目标 2 次
+     * （{@code MAX_LOCATE_SEARCHES_PER_GROUP}）。把它计进列表页额度会让
+     * "今天还能刷几页列表"这个数字变得不可预测 —— 而列表页额度是给**采集任务**用的。
+     * 代价是回填的定位搜索不计费，这一点在报告里明确写出。
+     *
+     * @param targetCount 本批目标条数（含后续会被"已有 JD"跳过的，结算时按实际退）
+     * @param taskRef     回填任务 id，仅用于让预占单能反查到任务
+     * @return null = 没有目标 / 额度服务不可用以外的正常空批，调用方按"无预占"处理
+     */
+    private ReserveResponse reserveForBackfill(int targetCount, String taskRef) {
+        if (targetCount <= 0) {
+            // 空批：没有要花的页数。**不要**在这里发一张 0 页的预占单 ——
+            // 服务端会拒绝（预占页数不能都为 0），而且空单只会让账本变脏。
+            return null;
+        }
+        ReserveRequest request = new ReserveRequest();
+        request.setListPages(0);
+        request.setDetailPages(targetCount);
+        request.setPurpose("backfill");
+        request.setTaskRef(taskRef);
+        request.setUserId(currentUserId());
+        return crawlBudgetService.reserve(request);
+    }
+
+    /**
+     * 结算预占（不抛异常）。
+     *
+     * <p><b>为什么吞掉结算异常</b>：结算失败绝不能让"回填已经写完的 JD"看起来像失败 ——
+     * 数据是好的，只是账没对上。这时额度按<b>预占全额</b>计（服务端不退款），
+     * 方向是保守的（宁可少干活，不可超支），所以只需 warn + 一条可查的日志。
+     *
+     * <p><b>为什么 actual 还要 min 一次</b>：回填的"降级路径"（{@code batch_prefix}）
+     * 一次搜索会顺带取前 N 条详情（{@code MAX_DETAIL_PREFIX_FALLBACK}），
+     * 内部计数（{@code detailCalls}）可能**大于**目标条数。直接上报会触发
+     * {@code BROWSER_REPORT_INVALID}（实际 > 预占），而那本该是"有人在改上报数据"的告警 ——
+     * 不能让它被一条正常的降级路径常态化污染。所以这里封顶到预占数，
+     * 并**在日志里如实写出**"内部计数超了"，不掩盖。
+     */
+    private void settleQuietly(JdBackfillTaskRegistry.TaskState state, ReserveResponse hold) {
+        if (hold == null) {
+            return;
+        }
+        JdBackfillTaskStatus snapshot = state.snapshot();
+        int counted = snapshot.getDetailCalls();
+        int reserved = hold.getDetailPagesReserved();
+        int actual = Math.min(counted, reserved);
+        if (counted > reserved) {
+            log.warn("[T147] 回填内部详情计数 {} 超过预占 {}（降级路径会一次多取几条），"
+                            + "按预占全额结算、不退款：taskId={}, reservationId={}",
+                    counted, reserved, state.taskId(), hold.getReservationId());
+        }
+        try {
+            crawlBudgetService.finish(hold.getReservationId(), 0, actual);
+        } catch (RuntimeException e) {
+            log.warn("[T147] 结算失败，额度按预占全额计（不退回）：taskId={}, reservationId={}, 原因={}",
+                    state.taskId(), hold.getReservationId(), e.getMessage());
+        }
+    }
+
+    /**
+     * 当前请求线程的 userId（解不出就返回 null → 服务端归到系统池 0）。
+     *
+     * <p>为什么不用 Spring Security 的上下文：本项目不用它做鉴权
+     * （见 common 的 {@code TokenAuth}：三处手写解析统一成一个工具类）。
+     * 直接从 {@code Authorization} 头解，口径与 {@code AdminOnlyAuthFilter} 完全一致。
+     *
+     * <p>为什么允许返回 null：{@code backfillJd} 也可能被测试/脚本直接调用（无请求上下文）。
+     * 那种情况下记在系统池 0 上，而不是"跳过预占"—— 跳过等于给脚本开后门。
+     */
+    private static Long currentUserId() {
+        try {
+            ServletRequestAttributes attributes =
+                    (ServletRequestAttributes) RequestContextHolder.getRequestAttributes();
+            if (attributes == null) {
+                return null;
+            }
+            return TokenAuth.userId(attributes.getRequest().getHeader("Authorization"));
+        } catch (IllegalStateException e) {
+            // 没有请求上下文（后台线程/单测）。不是错误，按系统池记账即可。
+            return null;
+        }
+    }
+
     /**
      * 跑一个批次，<b>异常一律收敛成 {@code aborted}</b>，不往外抛。
      *
@@ -1005,7 +1125,8 @@ public class JobIngestServiceImpl implements JobIngestService {
      * {@code running} 以外的状态（任务看起来卡死）。收敛后至少能拿到"已处理 N 条 +
      * 中断原因"，而且已写进库的 JD 有效（每条独立提交），重跑幂等。
      */
-    private void runSafely(List<JdBackfillTarget> targets, JdBackfillTaskRegistry.TaskState state) {
+    private void runSafely(List<JdBackfillTarget> targets, JdBackfillTaskRegistry.TaskState state,
+                          ReserveResponse hold) {
         long startedAt = System.currentTimeMillis();
         try {
             runBatch(targets, state);
@@ -1013,6 +1134,11 @@ public class JobIngestServiceImpl implements JobIngestService {
         } catch (Exception e) {
             log.error("[T113] 回填批次中断（已处理的部分已落库，可重复调用，不会覆盖已有 JD）", e);
             state.finish(JdBackfillTaskStatus.ABORTED, abbreviate("批次中断：" + e.getMessage(), 300));
+        } finally {
+            // T147：**无论成功、中断还是异常**都要结算。
+            // 放在 finally 的理由很直接：漏结算 = 预占的额度永远退不回来，
+            // 而"额度用光了"这种事用户只会觉得是系统坏了，不会想到"上次任务崩了没退钱"。
+            settleQuietly(state, hold);
         }
         JdBackfillTaskStatus snapshot = state.snapshot();
         log.info("[T113] 回填结束 task={} 状态={} 完成={}/{} 成功={} 跳过={} 未找到={} 失败={} 搜索={}次 详情={}条 耗时={}s",

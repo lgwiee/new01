@@ -100,6 +100,12 @@ class CrawlTaskBatchingTest {
         collector = mock(CollectorClient.class);
         feign = mock(JobFeignClient.class);
 
+        // T147：start() 现在会先预占额度再建任务，测试里必须把额度"授予"——
+        // 否则 reserveCrawlBudget 默认返回 null → IllegalArgumentException，三个批量用例全挂。
+        // 这里统一 stub 成"额度充足、结算成功"，把预算这条支线从编排逻辑验收里隔离出去。
+        when(feign.reserveCrawlBudget(any(), any())).thenReturn(reserveOk());
+        when(feign.finishCrawlBudget(any(), any())).thenReturn(finishOk());
+
         // 详情间隔压到 1s：sleepRandom 里兜了个 0.5s 的下限，且本配置项的字段是 int
         //（传 0 会被 positiveOr 拉回默认值 15），所以 1s 已经是零改动能拿到的最小值。
         // 自定义每批 2 条只是为了让"3 批"这件事在 6 条数据上成立，
@@ -231,6 +237,27 @@ class CrawlTaskBatchingTest {
         data.put("duplicated", 0);
         data.put("failed", 0);
         data.put("withJd", inserted);
+        return Result.success(data);
+    }
+
+    /** 预占成功夹具：返回一张预占单（列表 1 页 + 详情 ITEM_COUNT 页）。 */
+    private Result<Map<String, Object>> reserveOk() {
+        Map<String, Object> data = new HashMap<>();
+        data.put("reservationId", "R-test-" + System.nanoTime());
+        data.put("listPagesReserved", 1);
+        data.put("detailPagesReserved", ITEM_COUNT);
+        data.put("listPagesRemaining", 59);
+        data.put("detailPagesRemaining", 150 - ITEM_COUNT);
+        return Result.success(data);
+    }
+
+    /** 结算成功夹具：额度按上报量退回。 */
+    private Result<Map<String, Object>> finishOk() {
+        Map<String, Object> data = new HashMap<>();
+        data.put("listPagesRefunded", 0);
+        data.put("detailPagesRefunded", 0);
+        data.put("listPagesRemaining", 60);
+        data.put("detailPagesRemaining", 150);
         return Result.success(data);
     }
 }

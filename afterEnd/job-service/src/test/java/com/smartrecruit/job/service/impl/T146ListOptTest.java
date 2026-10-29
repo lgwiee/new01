@@ -1,6 +1,7 @@
 package com.smartrecruit.job.service.impl;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.smartrecruit.job.budget.CrawlBudgetService;
 import com.smartrecruit.job.cache.JobCacheService;
 import com.smartrecruit.job.company.CompanyVerifyService;
 import com.smartrecruit.job.company.CompanyVerification;
@@ -56,6 +57,16 @@ import static org.mockito.Mockito.when;
 // 严格模式会对没消费到它们的用例抛 UnnecessaryStubbing —— 这里按宽松处理。
 @MockitoSettings(strictness = Strictness.LENIENT)
 class T146ListOptTest {
+
+    /**
+     * T147：回填提交前会先「预占」每日页数额度。
+     *
+     * <p>这里给个 mock（返回 null = 没有预占）：本类验的是回填本身的编排与判据，
+     * 不该因为额度服务的真实实现而变慢/连库。**这不是把额度关掉** ——
+     * 额度自身的规则由 {@code CrawlBudgetT147Test} 与真库并发用例单独覆盖。
+     */
+    @Mock
+    private CrawlBudgetService crawlBudgetService;
 
     @Mock
     private JobMapper jobMapper;

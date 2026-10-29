@@ -2,6 +2,7 @@ package com.smartrecruit.job.controller;
 
 import com.smartrecruit.common.result.Result;
 import com.smartrecruit.common.result.ResultCode;
+import com.smartrecruit.job.budget.BudgetRefusedException;
 import com.smartrecruit.job.dto.JdBackfillRequest;
 import com.smartrecruit.job.dto.JdBackfillResponse;
 import com.smartrecruit.job.dto.JdBackfillSubmitResponse;
@@ -83,6 +84,15 @@ public class JobJdBackfillController {
             }
             JdBackfillSubmitResponse accepted = jobIngestService.submitBackfillJd(request);
             return ResponseEntity.status(HttpStatus.ACCEPTED).body(Result.success(accepted));
+        } catch (BudgetRefusedException e) {
+            // T147：额度不足不是"参数错"，也不是 500 —— 它是**可预期的业务拒绝**，
+            // 所以仍然回 HTTP 200 + body.code=429：前端 axios 只在 HTTP ≥ 400 时 reject，
+            // 走主口径才能把"今日详情页已用 132/150，本次需要 15 页…"原样显示出来。
+            int code = BudgetRefusedException.DAILY_LIMIT.equals(e.getCode())
+                    ? ResultCode.TOO_MANY_REQUESTS.getCode()
+                    : ResultCode.BAD_REQUEST.getCode();
+            log.info("[T147] 回填提交被额度拒绝：code={}, msg={}", e.getCode(), e.getMessage());
+            return ResponseEntity.ok(Result.error(code, "[" + e.getCode() + "] " + e.getMessage()));
         } catch (IllegalArgumentException e) {
             // 参数问题：给原因，不给堆栈。这条路径上没有"半途失败"，不会有数据被写坏。
             return ResponseEntity.ok(Result.error(ResultCode.BAD_REQUEST.getCode(), e.getMessage()));

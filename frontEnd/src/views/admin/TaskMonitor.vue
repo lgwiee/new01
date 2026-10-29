@@ -3,6 +3,7 @@ import { ref, onMounted, onBeforeUnmount, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { RefreshRight, Monitor } from '@element-plus/icons-vue'
 import { getTaskList } from '@/api/admin'
+import { loadCollectErrorDict, resolveCollectError } from '@/utils/collectError'
 
 const loading = ref(false)
 const autoRefresh = ref(true)
@@ -23,8 +24,14 @@ const fmtTime = (value) => (value ? String(value).replace('T', ' ').substring(0,
 const loadTasks = async (silent = false) => {
   if (!silent) loading.value = true
   try {
+    // T147：先把错误码字典拉下来（第一次进页面时才真发请求），
+    // 再映射 `_err` —— 顺序反了会得到一批"未知采集错误"，而那是会误导人的假象。
+    await loadCollectErrorDict()
     const res = await getTaskList()
-    tasks.value = (res.code === 200 && Array.isArray(res.data)) ? res.data : []
+    const list = (res.code === 200 && Array.isArray(res.data)) ? res.data : []
+    // 每行的错误只翻一次，模板里直接读 `row._err`：
+    // 在模板里反复调 resolveCollectError 会让每个单元格跑 3–4 遍正则，行数一多就是白烧 CPU。
+    tasks.value = list.map((row) => ({ ...row, _err: resolveCollectError(row.errorMessage) }))
     if (res.code !== 200 && !silent) {
       ElMessage.error(res.message || '获取任务列表失败')
     }
@@ -122,7 +129,7 @@ onBeforeUnmount(() => {
         <el-table-column label="结束时间" width="165">
           <template #default="{ row }">{{ fmtTime(row.finishedAt) }}</template>
         </el-table-column>
-        <el-table-column label="错误信息" min-width="160">
+        <el-table-column label="错误信息" min-width="220">
           <template #default="{ row }">
             <el-tooltip
               v-if="row.errorMessage"
@@ -130,7 +137,16 @@ onBeforeUnmount(() => {
               placement="top"
               :show-after="300"
             >
-              <span class="error-text">{{ row.errorMessage }}</span>
+              <!-- T147：认得出来的码显示「标题 + 建议动作」，原始码放小字；
+                   认不出来的（新码）原样显示原文 —— 绝不空白、绝不吞掉。 -->
+              <div v-if="row._err" class="error-cell">
+                <span class="error-title">{{ row._err.title }}</span>
+                <span class="error-action">建议：{{ row._err.suggestedAction }}</span>
+                <span class="error-code" :class="{ 'error-code--unknown': row._err.unknown }">
+                  原始码 {{ row._err.code }}<template v-if="row._err.unknown">，请发给开发者</template>
+                </span>
+              </div>
+              <span v-else class="error-text">{{ row.errorMessage }}</span>
             </el-tooltip>
             <span v-else class="error-text error-text--empty">—</span>
           </template>
@@ -230,6 +246,40 @@ onBeforeUnmount(() => {
 
 .error-text--empty {
   color: #d4d4d4;
+}
+
+/* T147：错误单元格 —— 标题（人话）+ 建议动作 + 原始码小字。
+   三行结构是刻意的：一行放不下"是什么 + 怎么办 + 原始码"，
+   而原始码又不能省（排查时要拿它去对采集端日志）。 */
+.error-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  cursor: default;
+}
+
+.error-title {
+  color: #b91c1c;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.error-action {
+  color: #57534e;
+  font-size: 12px;
+  line-height: 1.3;
+}
+
+.error-code {
+  color: #a8a29e;
+  font-size: 11px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+/* 未知码：把"请发给开发者"标出来，别让人以为这是普通的可重试错误 */
+.error-code--unknown {
+  color: #b45309;
 }
 
 .table-empty {

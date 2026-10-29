@@ -4,6 +4,24 @@ export const getDashboardData = () => request.get('/admin/dashboard')
 export const startSpider = (data) => request.post('/admin/spider/start', data)
 export const stopSpider = (id) => request.post(`/admin/spider/${id}/stop`)
 export const getTaskList = () => request.get('/admin/tasks')
+
+// ── T147：采集错误码字典 + 今日额度 ──────────────────────────────────
+/**
+ * 采集错误码字典（码 → {title, explanation, suggestedAction, retryable}）。
+ *
+ * <p>一次拉全表，前端缓存（见 `utils/collectError.js`）。字典的唯一来源是后端
+ * `common` 模块的 `CollectErrorCodes` —— **前端不自己编文案**，
+ * 否则同一个码在两个页面会显示成两句话，用户会以为是两个不同的问题。
+ */
+export const getCollectErrorDict = () => request.get('/admin/collect-errors')
+
+/**
+ * 今日采集额度：`{listPagesUsed, listPagesLimit, listPagesRemaining,
+ * detailPagesUsed, detailPagesLimit, detailPagesRemaining, enforcementEnabled}`。
+ *
+ * <p>两个计数器分开返回，是因为列表页与详情页的风控风险差一个量级。
+ */
+export const getCrawlBudget = () => request.get('/admin/crawl-budget')
 // 岗位管理
 export const getJobManageList = (params) => request.get('/job/admin/list', { params })
 export const deleteJob = (id) => request.delete(`/job/${id}`)

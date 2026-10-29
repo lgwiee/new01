@@ -58,6 +58,41 @@ public interface JobFeignClient {
     @GetMapping("/api/job/admin/data-quality")
     Result<Map<String, Object>> dataQuality();
 
+    // ==================== T147：每日采集页数额度 ====================
+
+    /**
+     * 查当天额度（列表页 / 详情页各自的"已用 / 上限 / 剩余"）。
+     *
+     * <p>额度账本归 job-service 所有（库存、采集、回填都在那边），本服务只转发，
+     * 不在 admin-service 再抄一遍"什么算一页"的换算 —— 两份口径迟早分叉，
+     * 而分叉的表现是"页面显示还剩 10 页，实际提交却被拒"。
+     */
+    @GetMapping("/api/job/admin/crawl-budget")
+    Result<Map<String, Object>> crawlBudget(
+            @RequestHeader(value = "Authorization", required = false) String authorization);
+
+    /**
+     * 预占额度（提交采集任务时调用）。
+     *
+     * <p>{@code authorization} 显式传：{@code start()} 虽然跑在请求线程里，
+     * 但把身份显式带下去可以让调用链一眼看清"这次预占是替谁记的账"。
+     * 配额不足时 job-service 回 body.code=429 + 带数字的文案，本层原样透传。
+     */
+    @PostMapping("/api/job/admin/crawl-budget/reserve")
+    Result<Map<String, Object>> reserveCrawlBudget(@RequestBody Map<String, Object> body,
+                                                   @RequestHeader(value = "Authorization", required = false) String authorization);
+
+    /**
+     * 结算预占（采集任务结束时调用）。
+     *
+     * <p>结算<b>必须</b>显式带 authorization：它在 {@code crawl-task} 后台线程里执行，
+     * {@code FeignAuthPropagationInterceptor} 依赖的 {@code RequestContextHolder} 是 ThreadLocal，
+     * 后台线程拿不到（与 {@code /api/job/ingest} 同一条理由，见 T56）。
+     */
+    @PostMapping("/api/job/admin/crawl-budget/finish")
+    Result<Map<String, Object>> finishCrawlBudget(@RequestBody Map<String, Object> body,
+                                                  @RequestHeader(value = "Authorization", required = false) String authorization);
+
     @PostMapping("/api/job/ingest")
     Result<Map<String, Object>> ingest(@RequestHeader(value = JwtUtils.HEADER_NAME, required = false)
                                        String authorization,
@@ -75,4 +110,17 @@ public interface JobFeignClient {
      */
     @PostMapping("/internal/job/offline-stale")
     Result<Map<String, Object>> offlineStale(@RequestParam("days") int days);
+
+    /**
+     * 触发一次采集额度账本只读核对（决策 1·每日对账）。
+     *
+     * <p>这是 job-service 的内部端点（{@code /internal/**}，无 token、绑 127.0.0.1），
+     * 与 {@code offlineStale} 同一个调度通道：admin-service 已有 {@code @EnableScheduling}，
+     * 而 job-service 明确不挂定时任务（见 SecurityConfig）。返回的是差集列表（Map 接收，
+     * 不引 job 的内部 DTO）。
+     *
+     * @param date 归属日（YYYY-MM-DD），由调用方按 Asia/Shanghai 算出后传入
+     */
+    @PostMapping("/internal/job/budget/reconcile")
+    Result<List<Map<String, Object>>> reconcileCrawlBudget(@RequestParam("date") String date);
 }

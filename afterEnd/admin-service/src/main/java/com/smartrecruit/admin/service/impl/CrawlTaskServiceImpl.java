@@ -24,6 +24,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
@@ -74,6 +75,36 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
      * 必须是并发集合：标记由 Tomcat 线程写入，由执行线程读取，普通 HashSet 看不到。
      */
     private final Set<Long> cancelled = ConcurrentHashMap.newKeySet();
+
+    /**
+     * T147：taskId → 额度预占单。
+     *
+     * <p>为什么放内存而不是加一列 {@code crawl_task.reservation_id}：
+     * 加列要改表、要兼容历史行的 NULL、还要在"结算失败"时判断该不该重试 ——
+     * 而预占单本身在 job-service 的库里，重启后按 {@code task_ref} 能查到。
+     * 这里的 map 只承担"把 start() 拿到的单号交给执行线程"这一件事，
+     * 丢了也不影响正确性（丢 = 不退款 = 按预占全额计，方向保守）。
+     */
+    private final Map<Long, BudgetHold> budgetHolds = new ConcurrentHashMap<>();
+
+    /** 一次预占的单号与预占页数（T147）。 */
+    private record BudgetHold(String reservationId, int listReserved, int detailReserved) {
+    }
+
+    /**
+     * 决策 1：退回/结算额度失败的次数计数。
+     *
+     * <p>失败时除了 {@code settleBudget} 里的 WARN（不静默），还要能被监控/单测观测到
+     * "到底失败了几回"。额度账本最怕的是"悄悄少了一截"——计数让这种异常可被聚合、被报警。
+     * 包级可见：同包的补偿单测直接读它做断言。
+     */
+    AtomicLong budgetRefundFailures = new AtomicLong(0);
+
+    /** 一次任务实际用掉的页数（T147）：列表页按"发起的页请求"计，详情页按"发起的详情请求"计。 */
+    private static final class CrawlUsage {
+        private int listPages;
+        private int detailPages;
+    }
 
     /**
      * 允许下发的采集平台白名单。与采集端 {@code /api/jobs/search?platform=} 的取值对齐，
@@ -170,6 +201,14 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
                             + "不需要逐条打详情。当前平台：" + platform);
         }
 
+        // T147：先预占额度，再建任务。
+        // 顺序不能反 —— 反过来就是"任务已建、额度不足"时留一条永远跑不动的任务行，
+        // 而且用户看到的是一个"运行中"却什么都不干的任务。预占失败直接抛，
+        // AdminController 会把它翻成 400 + 那句带数字的文案（"今日详情页已用 132/150…"）。
+        int listPagesToReserve = pages;
+        int detailPagesToReserve = withDetail ? targetCount : 0;
+        BudgetHold hold = reserveBudget(listPagesToReserve, detailPagesToReserve, authorization);
+
         CrawlTask task = new CrawlTask();
         task.setQuery(request.getQuery().trim());
         task.setCity(request.getCity());
@@ -187,7 +226,14 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
         task.setWithJdCount(0);
         task.setStartedAt(LocalDateTime.now());
         task.setCreatedAt(LocalDateTime.now());
-        crawlTaskMapper.insert(task);
+        try {
+            crawlTaskMapper.insert(task);
+        } catch (RuntimeException e) {
+            // 任务行没建起来 = 这一批一页都不会抓，所以把刚预占的额度原样退回。
+            // 不退回也不会造成超支（方向保守），但会凭空少掉一天额度，用户完全无法解释。
+            settleBudget(hold, 0, 0, authorization);
+            throw e;
+        }
 
         double delayMin = request.getDelayMin() == null ? 3.0 : request.getDelayMin();
         double delayMax = request.getDelayMax() == null ? 5.0 : request.getDelayMax();
@@ -195,8 +241,18 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
         // 这里刻意不挂 @Transactional：insert 提交后再交给线程，
         // 否则后台线程可能比事务先跑，按 id 查不到刚建的任务。
         Long taskId = task.getId();
-        executor.submit(() -> runTask(taskId, platform, pageSize, targetCount, delayMin, delayMax,
-                withDetail, authorization));
+        budgetHolds.put(taskId, hold);
+        executor.submit(() -> {
+            CrawlUsage usage = new CrawlUsage();
+            try {
+                runTask(taskId, platform, pageSize, targetCount, delayMin, delayMax,
+                        withDetail, authorization, usage);
+            } finally {
+                // T147：结算必须放 finally —— 手动停止、风控中止、异常退出都要退差额。
+                // 少退一次，用户第二天就会发现"什么都没干，额度却少了一截"。
+                settleBudget(taskId, usage, authorization);
+            }
+        });
 
         log.info("采集任务已创建：taskId={}, query={}, city={}, platform={}, 目标={}条, 计划={}页（每页{}条）, 带JD={}, 调用方身份已透传={}",
                 taskId, task.getQuery(), task.getCity(), platform, targetCount, pages, pageSize,
@@ -227,7 +283,8 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
     // ==================== 后台执行 ====================
 
     private void runTask(Long taskId, String platform, int pageSize, int targetCount,
-                         double delayMin, double delayMax, boolean withDetail, String authorization) {
+                         double delayMin, double delayMax, boolean withDetail, String authorization,
+                         CrawlUsage usage) {
         CrawlTask task = crawlTaskMapper.selectById(taskId);
         if (task == null) {
             log.warn("采集任务不存在，跳过执行：taskId={}", taskId);
@@ -272,8 +329,15 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
                 // （15–25s × 15 ≈ 225–375s），一个 180s 的读超时必然把它打死 —— 那就是 id=73。
                 // 现在详情改由下面按批逐条打 /api/jobs/detail：请求次数不变、间隔不变（风险不增），
                 // 但每次 HTTP 都很短，且失败只影响一批。
+                // T147：**请求发出去了就算一页**，不管返回几条、也不管后面入库成不成功 ——
+                // 风控看的是"平台被访问了多少页"，不看这次访问有没有产出。
+                // 所以计数必须在调用**之前**：调用抛异常时这一页也已经真实打出去了，
+                // 放在之后会把它漏掉（少记 = 多退 = 超支）。
+                usage.listPages++;
+
                 CollectorClient.PageResult pageResult = collectorClient.searchPage(
                         task.getQuery(), task.getCity(), page, platform, requestCount, false);
+                usage.listPages++;
                 List<Map<String, Object>> items = pageResult.getItems();
 
                 if (items.isEmpty()) {
@@ -313,7 +377,7 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
 
                         BatchOutcome outcome = enrichAndIngest(
                                 batches.get(batchNo - 1), authorization, taskId,
-                                page, batchNo, batches.size(), platform);
+                                page, batchNo, batches.size(), platform, usage);
 
                         inserted += outcome.inserted;
                         duplicated += outcome.duplicated;
@@ -425,7 +489,8 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
         return m.find() ? m.group(1) : "";
     }
     private BatchOutcome enrichAndIngest(List<Map<String, Object>> batch, String authorization,
-                                         Long taskId, int page, int batchNo, int batchTotal, String platform) {
+                                         Long taskId, int page, int batchNo, int batchTotal, String platform,
+                                         CrawlUsage usage) {
         BatchOutcome outcome = new BatchOutcome();
         long startedAt = System.currentTimeMillis();
         int detailOk = 0;
@@ -456,6 +521,10 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
                     sleepRandom(timing.getDetailDelayMinSeconds(), timing.getDetailDelayMaxSeconds());
                 }
                 first = false;
+
+                // T147：详情页在**请求发出前**计数（与列表页同一口径）。
+                // 打失败也算 —— 那一次访问已经真实发生过，额度不退。
+                usage.detailPages++;
 
                 CollectorClient.DetailResult detail = isLiepin
                         ? collectorClient.fetchDetailByPlatform("liepin", platformId)
@@ -595,6 +664,103 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
         log.info("采集任务结束：taskId={}, status={}, 目标={}条, 实际拉取={}条, 新增={}, 重复={}, 失败={}, 新增带JD={}{}",
                 taskId, status, targetCount, fetched, inserted, duplicated, failed, withJdCount,
                 errorMessage == null ? "" : ", 备注=" + errorMessage);
+    }
+
+    // ==================== T147：每日额度 预占 / 结算 ====================
+
+    /**
+     * 预占额度（委托 job-service）。
+     *
+     * <p><b>为什么额度归 job-service 管</b>：账本、采集入库、回填都在那边，
+     * 放在这里就得把"什么算一页（BOSS 15 / 智联 20 / 猎聘 40）"再抄一遍。
+     * 两份口径迟早分叉，而分叉的表现是"页面显示还剩 10 页，一提交却被拒"。
+     *
+     * <p><b>额度服务不可达时直接拒绝启动任务</b>，不"先跑起来再说"：
+     * 闸门连不上就放行，等于没有闸门 —— 而这一批会真实消耗平台风控额度。
+     */
+    private BudgetHold reserveBudget(int listPages, int detailPages, String authorization) {
+        if (listPages <= 0 && detailPages <= 0) {
+            return null;
+        }
+        Map<String, Object> body = new HashMap<>();
+        body.put("listPages", listPages);
+        body.put("detailPages", detailPages);
+        body.put("purpose", "crawl");
+
+        Result<Map<String, Object>> result;
+        try {
+            result = jobFeignClient.reserveCrawlBudget(body, authorization);
+        } catch (Exception e) {
+            throw new IllegalStateException(
+                    "提交采集任务前无法预占额度（额度服务不可达，本次采集没有启动）：" + messageOf(e), e);
+        }
+
+        if (result == null || result.getCode() == null || result.getCode() != 200) {
+            String message = result == null ? null : result.getMessage();
+            throw new IllegalArgumentException(message == null || message.isBlank()
+                    ? "额度不足，本次采集没有启动（未拿到具体原因）" : message);
+        }
+
+        Map<String, Object> data = result.getData() == null ? Collections.emptyMap() : result.getData();
+        String reservationId = String.valueOf(data.getOrDefault("reservationId", ""));
+        int listReserved = intOf(data, "listPagesReserved");
+        int detailReserved = intOf(data, "detailPagesReserved");
+        log.info("[T147] 采集任务已预占额度：列表 {} 页（今日剩 {}），详情 {} 页（今日剩 {}），预占单={}",
+                listReserved, intOf(data, "listPagesRemaining"),
+                detailReserved, intOf(data, "detailPagesRemaining"), reservationId);
+        return new BudgetHold(reservationId, listReserved, detailReserved);
+    }
+
+    /** 按 taskId 取预占单并结算（结算完即从 map 摘掉，重复调用不会二次退款）。 */
+    private void settleBudget(Long taskId, CrawlUsage usage, String authorization) {
+        BudgetHold hold = budgetHolds.remove(taskId);
+        if (hold == null) {
+            return;
+        }
+        if (usage.listPages > hold.listReserved() || usage.detailPages > hold.detailReserved()) {
+            // 实际超过预占：按预占封顶上报，**日志如实写出来**。
+            // 直接上报超出的数会被 job-service 判成 BROWSER_REPORT_INVALID 而不退款 ——
+            // 那条判据是给"有人改上报数据"用的告警，不该被一个正常的越界路径常态化污染。
+            log.warn("[T147] 实际用量超过预占，按预占封顶结算：taskId={}, 列表 {}/{}, 详情 {}/{}",
+                    taskId, usage.listPages, hold.listReserved(), usage.detailPages, hold.detailReserved());
+        }
+        settleBudget(hold, Math.min(usage.listPages, hold.listReserved()),
+                Math.min(usage.detailPages, hold.detailReserved()), authorization);
+    }
+
+    /**
+     * 结算预占单（不抛异常）。
+     *
+     * <p>结算失败绝不能让"已经入库的岗位"看起来像失败 —— 数据是好的，只是账没对上。
+     * 这时额度按<b>预占全额</b>计（job-service 不退款），方向保守：宁可少干活，不可超支。
+     */
+    private void settleBudget(BudgetHold hold, int listUsed, int detailUsed, String authorization) {
+        if (hold == null || hold.reservationId() == null || hold.reservationId().isBlank()) {
+            return;
+        }
+        Map<String, Object> body = new HashMap<>();
+        body.put("reservationId", hold.reservationId());
+        body.put("listPagesUsed", listUsed);
+        body.put("detailPagesUsed", detailUsed);
+        try {
+            Result<Map<String, Object>> result = jobFeignClient.finishCrawlBudget(body, authorization);
+            if (result == null || result.getCode() == null || result.getCode() != 200) {
+                budgetRefundFailures.incrementAndGet();
+                log.warn("[T147] 额度退回/结算未成功，按预占全额计（不退回）：预占单={}, 原因={}",
+                        hold.reservationId(), result == null ? "空响应" : result.getMessage());
+                return;
+            }
+            Map<String, Object> data = result.getData() == null ? Collections.emptyMap() : result.getData();
+            log.info("[T147] 额度结算完成：预占单={}, 列表 用 {}/预占 {}（退 {}）, 详情 用 {}/预占 {}（退 {}）, "
+                            + "今日剩余 列表 {} / 详情 {}",
+                    hold.reservationId(), listUsed, hold.listReserved(), intOf(data, "listPagesRefunded"),
+                    detailUsed, hold.detailReserved(), intOf(data, "detailPagesRefunded"),
+                    intOf(data, "listPagesRemaining"), intOf(data, "detailPagesRemaining"));
+        } catch (Exception e) {
+            budgetRefundFailures.incrementAndGet();
+            log.warn("[T147] 额度退回/结算异常，按预占全额计（不退回）：预占单={}, 原因={}",
+                    hold.reservationId(), messageOf(e));
+        }
     }
 
     // ==================== T101：条数 ↔ 页数 的换算 ====================

@@ -2,7 +2,8 @@
 import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Promotion, VideoPause, RefreshRight, Monitor, VideoPlay, DataAnalysis } from '@element-plus/icons-vue'
-import { startSpider, stopSpider, getTaskList, checkCollectorHealth, startCollector, getDataQuality, submitJdBackfill, getJdBackfillTask } from '@/api/admin'
+import { startSpider, stopSpider, getTaskList, checkCollectorHealth, startCollector, getDataQuality, submitJdBackfill, getJdBackfillTask, getCrawlBudget } from '@/api/admin'
+import { loadCollectErrorDict, resolveCollectError } from '@/utils/collectError'
 
 const form = ref({
   query: 'Java开发',
@@ -168,16 +169,62 @@ const handleStartCollector = async () => {
 const looksLikeCollectorDown = (row) =>
   row.status === 2 && /connection refused|:8000|\b8000\b/i.test(row.errorMessage || '')
 
+/**
+ * T147：状态标签的悬浮文案。
+ *
+ * <p>能认出码时给"标题 ｜ 解释 ｜ 建议动作 ｜ 原始码"四段：
+ * 前三段是给用户看的，最后一段是排查时要拿去对采集端日志的 —— 少哪一段都不行。
+ * 认不出码时退回原文（改造前的行为），绝不显示空白。
+ */
+const errorTip = (row) => {
+  const entry = row._err
+  if (!entry) {
+    // 决策 2：无错误码时，除了回显原文，再补一句通用建议（与 UNKNOWN 兜底同一句话），
+    // 否则用户只看到一句看不懂的原文。
+    if (!row.errorMessage) return ''
+    return '这条任务没有错误码（可能是网关/网络层错误）。先重试一次；仍失败请把下面的原文发给开发者。'
+      + '\n原文：' + row.errorMessage
+  }
+  const parts = [entry.title]
+  if (entry.explanation) parts.push(entry.explanation)
+  parts.push('建议：' + entry.suggestedAction)
+  parts.push('原始码：' + entry.code)
+  return parts.join(' ｜ ')
+}
+
 const loadTasks = async () => {
   loading.value = true
   try {
+    // T147：先拉错误码字典再映射 `_err`，否则第一批任务会被翻成"未知采集错误"
+    // （字典还没到 = 所有码都认不出）——那比不翻译更误导人。
+    await loadCollectErrorDict()
     const res = await getTaskList()
-    tasks.value = (res.code === 200 && Array.isArray(res.data)) ? res.data : []
+    const list = (res.code === 200 && Array.isArray(res.data)) ? res.data : []
+    tasks.value = list.map((row) => ({ ...row, _err: resolveCollectError(row.errorMessage) }))
   } catch (e) {
     // 轮询失败不弹提示，避免每 3 秒刷一条报错；只在首次加载时提示
     if (!timer) ElMessage.error('获取采集任务失败')
   } finally {
     loading.value = false
+  }
+}
+
+/**
+ * T147：今日额度（列表页 / 详情页两套）。
+ *
+ * <p>为什么要显示：额度是<b>预占制</b> —— 提交那一刻就扣掉了，跑完才退差额。
+ * 不显示的话，用户只会看到"提交被拒：今日详情页已用 132/150"，
+ * 却不知道这 132 是怎么来的（大部分是正在跑的任务预占的）。
+ */
+const budget = ref(null)
+
+const loadBudget = async () => {
+  try {
+    const res = await getCrawlBudget()
+    budget.value = (res.code === 200) ? res.data : null
+  } catch (e) {
+    // 额度只是辅助信息，拿不到就不显示，不打断主流程
+    budget.value = null
   }
 }
 
@@ -448,6 +495,7 @@ const handleBackfill = async () => {
 onMounted(() => {
   loadTasks()
   loadQuality()
+  loadBudget()
   timer = setInterval(loadTasks, 3000)
 })
 
@@ -806,6 +854,13 @@ onBeforeUnmount(() => {
     <div class="spider-control__card spider-control__card--table">
       <div class="spider-control__cardTitle">
         采集记录
+        <!-- T147：今日额度。两个数字必须分开显示 —— 列表页与详情页的风控风险差一个量级，
+             合成一个"今天还剩 40 页"会让人以为再打 40 条详情也没事。 -->
+        <span v-if="budget" class="spider-control__budget">
+          今日额度：列表 {{ budget.listPagesRemaining }}/{{ budget.listPagesLimit }}
+          · 详情 {{ budget.detailPagesRemaining }}/{{ budget.detailPagesLimit }}
+          <span v-if="budget.enforcementEnabled === false" class="spider-control__budget--off">（额度校验已关闭）</span>
+        </span>
         <el-button text :icon="RefreshRight" class="spider-control__refresh" @click="loadTasks">刷新</el-button>
       </div>
       <el-table
@@ -837,7 +892,7 @@ onBeforeUnmount(() => {
                  但中止原因写在 errorMessage 里，条件写死 2 会把它藏掉。 -->
             <el-tooltip
               :disabled="!row.errorMessage"
-              :content="row.errorMessage || ''"
+              :content="errorTip(row)"
               placement="top"
             >
               <el-tag size="small" :type="statusOf(row.status).type" effect="light">
@@ -849,10 +904,23 @@ onBeforeUnmount(() => {
             <div v-if="looksLikeCollectorDown(row)" class="collector-down-hint">
               采集端未启动，点上方「启动采集端」
             </div>
+            <!-- T147：能认出错误码时**直接显示人话标题**（悬停看建议动作与原始码）。
+                 改造前这里只有一句"采集提前中止，悬停看原因"，用户点开悬浮窗看到的是
+                 "详情接口返回 HTTP 502：..."，仍然不知道该怎么办。 -->
+            <div v-if="row._err" class="collector-abort-hint">
+              {{ row._err.title }}
+            </div>
             <!-- T108：成功但带备注 = 带 JD 采集被安全阀中止（数据已入库、JD 没补全）。
                  绿色"成功"配上这句话，才不会让人以为 JD 也抓全了。 -->
-            <div v-if="row.status === 1 && row.errorMessage" class="collector-abort-hint">
+            <div v-else-if="row.status === 1 && row.errorMessage" class="collector-abort-hint">
               采集提前中止，悬停看原因
+            </div>
+            <!-- 决策 2：无错误码的历史任务（errorMessage 有内容但认不出码）。
+                 只显示原文 + tooltip 不够，给一句通用建议（与 UNKNOWN 兜底同一句话），
+                 让用户知道"先重试、不行就把原文发给开发者"，而不是对着一句看不懂的原文发呆。
+                 不新增码、不改历史数据，纯文案。 -->
+            <div v-else-if="!row._err && row.errorMessage" class="collector-abort-hint collector-abort-hint--unknown">
+              这条任务没有错误码（可能是网关/网络层错误）。先重试一次；仍失败请把下面的原文发给开发者。
             </div>
           </template>
         </el-table-column>
@@ -1193,6 +1261,19 @@ onBeforeUnmount(() => {
 .spider-control__refresh {
   margin-left: auto;
   color: #78716c;
+}
+
+/* T147：今日额度提示。放在卡片标题里而不是新开一张卡 —— 它是一句状态说明，
+   不值得占一整块版面；但也不能省，否则"提交被拒"时用户不知道额度去哪了。 */
+.spider-control__budget {
+  margin-left: 12px;
+  font-size: 12px;
+  font-weight: 400;
+  color: #78716c;
+}
+
+.spider-control__budget--off {
+  color: #b45309;
 }
 
 .spider-control__cardIcon {

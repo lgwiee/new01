@@ -131,7 +131,19 @@ public class SecurityConfig {
                 //
                 // 前端轮询走 admin-service 的 GET /api/admin/jobs/backfill-jd/{taskId}，
                 // 同样是透传管理员 token，不受影响。
-                AdminOnlyAuthFilter.rule("GET", "/api/job/admin/jobs/backfill-jd/*")
+                AdminOnlyAuthFilter.rule("GET", "/api/job/admin/jobs/backfill-jd/*"),
+
+                // ===== T147：每日采集页数额度（预占 / 结算 / 查余额 / 清扫）=====
+                // 这四个端点决定"谁还能继续采集"：reserve 会扣掉当天的额度，
+                // finish 会退回差额，sweep 会把悬着的预占单判死（额度不再退）。
+                // 它们不直接出网，但**是出网的闸门** —— 权限等级与
+                // POST /api/job/ingest、POST /api/job/admin/jobs/backfill-jd 同级。
+                //
+                // 为什么用 ** 一次覆盖整组：这属于同一个功能（查余额 / 预占 / 结算 / 清扫），
+                // 逐条登记意味着以后加一个动作（比如"额度重置"）忘登记就等于开了扇匿名可写的窗，
+                // 而这扇窗不会报错。调用方只有两处：admin-service 的采集编排（Feign 透传管理员 token）
+                // 与管理端页面，都在会话里，没有后台无身份调用。
+                AdminOnlyAuthFilter.rule("*", "/api/job/admin/crawl-budget/**")
         ));
     }
 
