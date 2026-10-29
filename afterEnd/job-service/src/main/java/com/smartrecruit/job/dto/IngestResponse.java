@@ -55,6 +55,33 @@ public class IngestResponse {
      */
     private Integer withJd;
 
+    /**
+     * T158：本次<b>真实发出</b>的详情请求数（采集端 {@code pagination.detail.attempted}）。
+     *
+     * <p><b>为什么必须由 job-service 交出来，而不是让调用方自己数</b>：改成"采集端一次批量补"
+     * 之后，Java 侧只发了一次 HTTP，那条链路上<b>再也没有"每补一条 += 1"的机会</b>。
+     * 调用方（admin 的任务额度结算）如果继续按"逐条 +1"算，会记成 0 —— 那是少记，
+     * 而少记的后果是额度被无成本地多花一轮。
+     *
+     * <p>未走搜索（粘贴导入模式 rawText）或未开带 JD 时恒为 0，老调用方读不到也不受影响。
+     */
+    private Integer detailAttempted;
+
+    /** T158：其中失败的条数（{@code attempted - ok}，由采集端算好）。 */
+    private Integer detailFailed;
+
+    /** T158：采集端安全阀原文；非空 = 这一批详情被主动掐断（不是正常跑完）。 */
+    private String aborted;
+
+    /**
+     * T158：首个"没拿到正文"的岗位错误码（采集端写在 item 的 {@code jd_error}）。
+     *
+     * <p>与 {@link #aborted} 的区别：{@code aborted} 是整批结论，这个是单条症状。
+     * T157 把它透到 admin 的 {@code error_message} 时只能从 admin 那条逐条链路里捞，
+     * 现在批量链路也有同一个信息来源了。
+     */
+    private String firstJdError;
+
     public IngestResponse() {
     }
 

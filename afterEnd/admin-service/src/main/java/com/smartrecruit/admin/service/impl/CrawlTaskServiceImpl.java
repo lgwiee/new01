@@ -81,6 +81,30 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
     private boolean detailViaBridgeEnabled;
 
     /**
+     * T158：带 JD 采集改走"采集端批量补"（一次请求里补完这一页的详情）。
+     *
+     * <h3>开 / 关分别是什么路径</h3>
+     * <ul>
+     *   <li><b>关（默认）</b>：现状 —— 先拿列表，再在 Java 侧逐条 {@code /api/jobs/detail}，
+     *       每条之间等 15~25s，按 5 条一批切成多批。请求数 = 1 + N（N=本页条数）。</li>
+     *   <li><b>开</b>：{@code searchPage(..., with_detail=true)} —— 采集端在同一次请求里补完，
+     *       请求数 = 1。详情条数、间隔、安全阀规则都由采集端执行，Java 侧只读
+     *       {@code pagination.detail} 的 self-report（{@code attempted/ok/failed/aborted}）。</li>
+     * </ul>
+     *
+     * <h3>为什么默认关</h3>
+     * 它换掉的是<b>唯一一条真在用</b>的采集主路径。而 T158 前置测量已经证明：
+     * 两条路径<b>额度消耗相同</b>（都是 1 列表 + N 详情）、墙钟几乎相同（226s vs 208s），
+     * 差别是往返次数 6 → 1。为了"少 5 次本机 HTTP"去默认改主路径，账不划算 ——
+     * 所以先做成可回退的开关，等真实对跑给出结论再决定。
+     *
+     * <p>属性名与 T154 同一个 {@code job.crawl.*} 命名空间（本服务的采集开关都在这里）：
+     * 环境变量覆盖名 {@code JOB_CRAWL_DETAIL_VIA_COLLECTOR_ENABLED}。
+     */
+    @Value("${job.crawl.detail-via-collector.enabled:false}")
+    private boolean detailViaCollectorEnabled;
+
+    /**
      * 单线程执行器：同一时刻只跑一个采集任务，后来的排队。
      *
      * <p>这不是图省事的性能妥协，是刻意为之——并发采集是触发 BOSS 风控
@@ -325,6 +349,16 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
         // 是为了让执行线程不必信任"刚插进去的那一行"（中途被改过也不影响本次执行）。
         int pages = pagesFor(targetCount, pageSize);
 
+        // T158：本任务走哪条补 JD 的路。两个条件都成立才算"批量补"：
+        // 任务本身开了带 JD，且开关打开。开关关掉 = 逐条路径，与 T115 以来逐字一致。
+        boolean detailViaCollector = detailViaCollectorEnabled && withDetail;
+        if (detailViaCollector) {
+            // 与 T154 同一个理由：配置到底有没有生效，只能靠启动/任务日志证伪
+            //（宽松绑定写错时既不报错也不提示）。
+            log.info("[T158] 带 JD 采集走【采集端批量补】：一次请求补完本页详情，"
+                    + "额度按 pagination.detail.attempted 结算（开关 job.crawl.detail-via-collector.enabled=true）");
+        }
+
         int fetched = 0;
         int inserted = 0;
         int duplicated = 0;
@@ -377,7 +411,8 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
                 usage.listPages++;
 
                 CollectorClient.PageResult pageResult = collectorClient.searchPage(
-                        task.getQuery(), task.getCity(), page, platform, requestCount, false);
+                        task.getQuery(), task.getCity(), page, platform, requestCount,
+                        detailViaCollector);
                 List<Map<String, Object>> items = pageResult.getItems();
 
                 if (items.isEmpty()) {
@@ -388,7 +423,50 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
                 }
                 fetched += items.size();
 
-                if (!withDetail) {
+                if (detailViaCollector) {
+                    // ── T158：详情已经在这次请求里补完了，Java 侧只需读 self-report ──
+                    if (pageResult.getDetail() == null) {
+                        // 开关开了、采集端却没回 pagination.detail：JD 一条都没补，而 attempted=0
+                        // 会让"全失败"的判据（attempted>0）失效 —— 静默失败，必须喊出来。
+                        log.warn("[T158] 开关已开但采集端没回 pagination.detail（JD 未补录）："
+                                        + "taskId={}, page={}, 采集端版本可能早于 T108，考虑把开关关回逐条路径",
+                                taskId, page);
+                    }
+                    int attemptedThisPage = pageResult.getDetailAttempted();
+                    int failedThisPage = pageResult.getDetailFailed();
+                    // 额度按采集端真实尝试数结算：Java 侧只发了 1 次 HTTP，
+                    // 再"逐条 +1"就没有计数点了（少记 = 白花掉的详情额度不被承认）。
+                    usage.detailPages += attemptedThisPage;
+                    detailAttempted += attemptedThisPage;
+                    detailFailed += failedThisPage;
+                    if (abortReason == null) {
+                        abortReason = pageResult.getAborted();
+                    }
+                    if (firstDetailCode == null) {
+                        firstDetailCode = firstJdErrorOf(items);
+                        firstDetailMessage = firstDetailCode == null ? null
+                                : "采集端 jd_error（该条未取到正文）";
+                    }
+                    log.info("[T158] 批量补 JD：taskId={}, page={}, 列表 {} 条, attempted={}, failed={}, "
+                                    + "安全阀={}, 读超时=按批量公式",
+                            taskId, page, items.size(), attemptedThisPage, failedThisPage,
+                            abortReason == null ? "未触发" : abortReason);
+
+                    Map<String, Object> result = ingest(items, authorization);
+                    inserted += intOf(result, "inserted");
+                    duplicated += intOf(result, "duplicated");
+                    failed += intOf(result, "failed");
+                    withJd += intOf(result, "withJd");
+                    backfilledJd += intOf(result, "backfilled");
+                    updateProgress(taskId, fetched, inserted, duplicated, failed, withJd, backfilledJd);
+
+                    if (abortReason != null) {
+                        // 与逐条路径同一条规矩：本页数据已经入库，但绝不再翻下一页。
+                        log.warn("带 JD 采集被安全阀中止：taskId={}, page={}, 原因={}",
+                                taskId, page, abortReason);
+                        break;
+                    }
+                } else if (!withDetail) {
                     // ── 旧路径：不带详情时一字未改（工单验收第 3 条要求"耗时不变"）──
                     Map<String, Object> result = ingest(items, authorization);
                     inserted += intOf(result, "inserted");
@@ -467,9 +545,11 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
             }
 
             String detailNote = detailFailureNote(detailViaBridgeEnabled, withDetail,
-                    detailAttempted, detailFailed, withJd, abortReason, firstDetailCode, firstDetailMessage);
+                    detailAttempted, detailFailed, withJd, backfilledJd, abortReason,
+                    firstDetailCode, firstDetailMessage);
             // 变量名刻意不叫 jdTotallyMissing（与静态方法同名会让人读成"方法调用"）
-            boolean jdMissing = detailNote != null && jdTotallyMissing(withDetail, detailAttempted, withJd);
+            boolean jdMissing = detailNote != null
+                    && jdTotallyMissing(withDetail, detailAttempted, withJd, backfilledJd);
 
             if (abortReason != null) {
                 // 中止原因必须写进 error_message。
@@ -552,11 +632,28 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
      */
     static String detailFailureNote(boolean enabled, boolean withDetail, int attempted, int failed,
                                     int withJd, String aborted, String firstCode, String firstMessage) {
+        return detailFailureNote(enabled, withDetail, attempted, failed, withJd, 0,
+                aborted, firstCode, firstMessage);
+    }
+
+    /**
+     * T158：带 {@code backfilled} 的重载 —— <b>"老岗位补上了 JD"同样是这次任务的成果</b>。
+     *
+     * <h3>为什么必须把 backfilled 一起算</h3>
+     * 判"这次带 JD 采集是不是彻底失败"原先只看 {@code withJd}（新增行里带 JD 的条数）。
+     * 但真实场景里经常是<b>一整页全是重复岗位</b>（同一关键词第二天再跑一次就是这样），
+     * 这时 {@code inserted=0 → withJd=0}，而 JD 恰恰全都补进去了（记在 {@code backfilled}）。
+     * 旧判据会把这种"干得挺好"的任务标成「失败 / 带 JD 采集失败」—— 正好与事实相反，
+     * 而且会让 363 条无 JD 积压的清理工作看起来"越干越失败"。
+     */
+    static String detailFailureNote(boolean enabled, boolean withDetail, int attempted, int failed,
+                                    int withJd, int backfilled, String aborted,
+                                    String firstCode, String firstMessage) {
         if (!enabled || !withDetail || attempted <= 0 || failed <= 0) {
             return null;
         }
         boolean abortedNow = aborted != null && !aborted.isBlank();
-        boolean totallyMissing = jdTotallyMissing(withDetail, attempted, withJd);
+        boolean totallyMissing = jdTotallyMissing(withDetail, attempted, withJd, backfilled);
         // T157：ok 不另起一个计数器，直接用 attempted - failed 推。
         // 多一个计数器就多一处"忘了 ++"的机会，而 T154 那次翻车翻的正是计数器漏加。
         int ok = Math.max(0, attempted - failed);
@@ -570,6 +667,10 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
         if (!totallyMissing) {
             // 全失败时 withJd 恒为 0，再写一句"新增带 JD 0 条"只是噪音
             note.append("新增带 JD ").append(withJd).append(" 条；");
+            if (backfilled > 0) {
+                // T158：重复岗位补上的 JD 也要出现在备注里 —— 否则"这一轮到底有没有成果"看不出来
+                note.append("老岗位补 JD ").append(backfilled).append(" 条；");
+            }
         }
         note.append(detailFailureReason(abortedNow ? aborted : null, firstCode, firstMessage));
 
@@ -608,7 +709,18 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
      * 那种情况是数据源的问题，备注里会有"无 security_id"的批次日志，不该与"取不到正文"混为一谈。
      */
     static boolean jdTotallyMissing(boolean withDetail, int attempted, int withJd) {
-        return withDetail && attempted > 0 && withJd == 0;
+        return jdTotallyMissing(withDetail, attempted, withJd, 0);
+    }
+
+    /**
+     * T158：把"老岗位补到的 JD"也算进成果 —— 判据变成 {@code withJd + backfilled == 0}。
+     *
+     * <p>少算这一项的直接后果：<b>一页全是重复岗位</b>的任务（第二天重跑同一关键词就是这样）
+     * 会被判成「失败」，而它其实把 JD 补齐了。那会让"清理 363 条无 JD 积压"这件事
+     * 在任务列表上显示成一串红色失败。
+     */
+    static boolean jdTotallyMissing(boolean withDetail, int attempted, int withJd, int backfilled) {
+        return withDetail && attempted > 0 && withJd + backfilled == 0;
     }
 
     /**
@@ -779,6 +891,27 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
         /** 本批第一个失败的错误码/说明；没失败时为 null。 */
         private String firstDetailCode;
         private String firstDetailMessage;
+    }
+
+    /**
+     * 本页第一条带 {@code jd_error} 的岗位错误码（T158）。
+     *
+     * <p>批量路径下 Java 侧没有 {@code DetailResult} 可读，失败原因只剩两个来源：
+     * {@code pagination.detail.aborted}（整批结论）与本字段（单条症状）。
+     * 只取第一条 —— 同 T154 的理由：15 条往往同一个原因，全记会把 error_message 撑爆，
+     * 而"首个"才是根因。
+     */
+    static String firstJdErrorOf(List<Map<String, Object>> items) {
+        if (items == null) {
+            return null;
+        }
+        for (Map<String, Object> item : items) {
+            String code = textOf(item.get("jd_error"));
+            if (!code.isEmpty()) {
+                return code;
+            }
+        }
+        return null;
     }
 
     private static String textOf(Object value) {

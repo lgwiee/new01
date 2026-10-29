@@ -189,6 +189,8 @@ public class JobIngestServiceImpl implements JobIngestService {
     @Transactional(rollbackFor = Exception.class)
     public IngestResponse ingest(IngestRequest request) {
         List<BossJobItem> items;
+        // T158：搜索这一轮"详情是怎么补的"（采集端 self-report）。导入模式没有搜索，恒为 null。
+        SearchResult searchMeta = null;
 
         if (request.getRawText() != null && !request.getRawText().isBlank()) {
             // 导入模式：管理端大盘里手工粘贴的爬取结果，不发起网络采集
@@ -205,7 +207,9 @@ public class JobIngestServiceImpl implements JobIngestService {
             // "按平台取适配器" —— 守卫逻辑本身（以及它发出的每一个请求）一个字都没改，
             // 唯一的区别是"由谁去调、以哪个平台的名义调"。等价性见
             // {@code PlatformScraperEquivalenceT151Test}。
-            items = searchViaScraper(request);
+            SearchResult result = searchViaScraper(request);
+            searchMeta = result;
+            items = result.getItems().stream().map(PlatformJobItem::toBossJobItem).toList();
             log.info("采集端返回 {} 条，开始入库", items.size());
         }
 
@@ -395,12 +399,23 @@ public class JobIngestServiceImpl implements JobIngestService {
             log.warn("本次入库失败明细: {}", failures);
         }
 
+        SearchResult.DetailMeta detail = searchMeta == null
+                ? SearchResult.DetailMeta.EMPTY : searchMeta.getDetail();
+
         log.info("入库完成：拉取 {} 条，新增 {} 条，重复 {} 条，失败 {} 条"
-                        + "（其中新增带 JD {} 条，老岗位补 JD {} 条；薪资解析累计成功 {} / 失败 {}）",
+                        + "（其中新增带 JD {} 条，老岗位补 JD {} 条；详情 attempted/failed={}/{}；薪资解析累计成功 {} / 失败 {}）",
                 pulled, inserted, duplicated, failed, withJdCount, backfilled,
+                detail.getAttempted(), detail.getFailed(),
                 salaryParsedTotal.get(), salaryFailedTotal.get());
 
-        return new IngestResponse(pulled, inserted, duplicated, failed, withJdCount, backfilled);
+        IngestResponse response = new IngestResponse(pulled, inserted, duplicated, failed, withJdCount, backfilled);
+        // T158：把采集端的 detail 自述原样交出去 —— 批量补 JD 之后，这是"到底花了几次详情额度"
+        // 唯一还能数得准的来源（Java 侧只发了一次 HTTP，没有逐条可数）。
+        response.setDetailAttempted(detail.getAttempted());
+        response.setDetailFailed(detail.getFailed());
+        response.setAborted(detail.getAborted());
+        response.setFirstJdError(detail.getFirstJdError());
+        return response;
     }
 
     /**
@@ -555,12 +570,12 @@ public class JobIngestServiceImpl implements JobIngestService {
      * 行为完全一致（整批不入库、接口返回错误）。把它改成"返回空列表"会让
      * "账号被封"看起来像"今天没数据"。
      */
-    private List<BossJobItem> searchViaScraper(IngestRequest request) {
+    private SearchResult searchViaScraper(IngestRequest request) {
         PlatformScraper scraper = scraperRegistry.require(request.getPlatform());
         SearchResult result = scraper.search(SearchCommand.from(request));
         log.info("[T151] 平台 {} 搜索完成：{}，转成入库模型 {} 条",
                 scraper.platform(), result, result.size());
-        return result.getItems().stream().map(PlatformJobItem::toBossJobItem).toList();
+        return result;
     }
 
     /**

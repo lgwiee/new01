@@ -46,6 +46,34 @@ public class BossApiClient {
     @Value("${boss.api.base-url}")
     private String baseUrl;
 
+    /**
+     * T158：带详情请求的读超时（秒）。
+     *
+     * <p>为什么不能沿用 {@link RestClientConfig#bossRestClient()} 那个 180s：
+     * 带 {@code with_detail} 时一次请求里串了 N 条详情，间隔 15~25s + 每条自身约 25s，
+     * <b>实测 5 条 = 208s</b>（T158 前置测量，报告 {@code T158-带JD采集路径对比.md}）。
+     * 15 条按同一条实测节奏推算 ≈ 600s。180s 用来打这种请求，必炸在 Read timed out 上，
+     * 而现象是"任务失败、但采集端已经把额度花掉了"——最难解释的一种失败。
+     *
+     * <p>默认 900s 与 admin 侧 {@code CrawlTimingProperties} 的上限一致；
+     * 它是<b>兜底</b>而不是预期耗时，正常 5 条一批远到不了这个数。
+     */
+    @Value("${boss.api.detail-batch-read-timeout-seconds:900}")
+    private int detailBatchReadTimeoutSeconds;
+
+    private static final int CONNECT_TIMEOUT_MS = 10_000;
+
+    /**
+     * 带详情专用的 RestClient（懒建）。
+     *
+     * <p><b>为什么不加一个 Bean 注入进来</b>：{@code BossApiClient} 的构造器是
+     * {@code @RequiredArgsConstructor} 单参形式，测试里 {@code new BossApiClient(rc)} 建了一堆
+     * （{@code PlatformScraperEquivalenceT151Test} / {@code PlatformScraperRegistryTest} /
+     * 分页守卫的假客户端）。为一个只在"开带详情"时才用到的客户端去改构造器签名，
+     * 会让那些用例全部失效 —— 收益是零（少三行懒加载），代价是一批本来在验别的东西的断言。
+     */
+    private volatile RestClient detailBatchRestClient;
+
     /*
      * T151：这里的 PLATFORM_BOSS / PLATFORM_LIEPIN / PLATFORM_ZHILIAN 三个常量已经删掉，
      * 平台名的唯一定义搬到 {@link Platforms}（含 {@code zhipin → boss} 的归一）。
@@ -89,10 +117,10 @@ public class BossApiClient {
         String resolved = (platform == null || platform.isBlank()) ? Platforms.BOSS : platform.trim();
         int pages = request.getPages() == null ? 1 : request.getPages();
         int count = request.getCount() == null ? 15 : request.getCount();
-        UriComponentsBuilder builder = baseSearchBuilder(request, resolved)
+        UriComponentsBuilder builder = baseSearchBuilder(request, resolved, DETAIL_LIMIT_LEGACY_CAP)
                 .queryParam("pages", pages)
                 .queryParam("count", count);
-        return fromData(doSearch(builder));
+        return fromData(doSearch(builder, Boolean.TRUE.equals(request.getWithDetail())));
     }
 
     /**
@@ -154,6 +182,9 @@ public class BossApiClient {
         int requestedPages = 0;
         SearchResult.StopReason stopReason = SearchResult.StopReason.PAGE_LIMIT;
         boolean hasMore = false;
+        // T158：把每页 pagination.detail 累加起来（条数相加、aborted 留第一个）。
+        // 没开带 JD 时每页都是 null → 累计值恒为 EMPTY，与改造前一致。
+        SearchResult.DetailMeta detailMeta = SearchResult.DetailMeta.EMPTY;
         log.info("[T148] 分页守卫启动：query={}, platform={}, pages上限={}, 目标条数={}",
                 request.getQuery(), resolved, pages, wantCount);
         for (int page = 1; page <= pages; page++) {
@@ -165,6 +196,11 @@ public class BossApiClient {
                 stopReason = SearchResult.StopReason.COLLECTOR_ERROR;
                 break;
             }
+            // T158：这一页的 detail 自述先收下 —— 即使下面因"不足一页"提前终止，
+            // 这一页真实发生过的详情请求也已经被采集端花掉了，不能不记账。
+            detailMeta = detailMeta.plus(SearchResult.DetailMeta.of(
+                    resp.getPagination() == null ? null : resp.getPagination().getDetail(),
+                    firstJdErrorOf(resp.getData())));
             List<BossJobItem> pageItems = resp.getData();
             if (pageItems.isEmpty()) {
                 log.info("[T148] 分页守卫：第 {} 页返回空，提前终止（天然终止信号）", page);
@@ -172,6 +208,16 @@ public class BossApiClient {
                 break;
             }
             collected.addAll(pageItems);
+            // T158：安全阀触发 → 立刻终止，不再发下一页。
+            // 放在"不足一页"判定**之前**：风控/掉登录比"已经到底"更重要，
+            // 那两种情况下继续翻页是加重问题，而不是"少抓几条"。
+            // 注意本页数据仍然保留 —— 列表本身是好的，采集端也已经把额度花掉了。
+            if (detailMeta.getAborted() != null) {
+                log.warn("[T158] 分页守卫：第 {} 页详情触发安全阀，提前终止（不再发下一页）：{}",
+                        page, detailMeta.getAborted());
+                stopReason = SearchResult.StopReason.DETAIL_ABORTED;
+                break;
+            }
             // 核心守卫：本页不足一页 = 已经到底
             if (pageItems.size() < PLATFORM_PAGE_SIZE) {
                 log.info("[T148] 分页守卫：第 {} 页仅 {} 条 < 每页 {} 条，提前终止（不足一页即终止）",
@@ -203,19 +249,20 @@ public class BossApiClient {
         if (collected.size() > wantCount) {
             collected = collected.subList(0, wantCount);
         }
-        log.info("[T148] 分页守卫结束：实际请求 {} 页（上限 {}），返回 {} 条，停止原因 {}，还有更多={}",
-                requestedPages, pages, collected.size(), stopReason, hasMore);
-        return new PageGuardedSearch(collected, requestedPages, hasMore, stopReason);
+        log.info("[T148] 分页守卫结束：实际请求 {} 页（上限 {}），返回 {} 条，停止原因 {}，还有更多={}，{}",
+                requestedPages, pages, collected.size(), stopReason, hasMore, detailMeta);
+        return new PageGuardedSearch(collected, requestedPages, hasMore, stopReason, detailMeta);
     }
 
     /**
-     * 分页守卫的结果：列表 + 三个只有循环内部才知道的事实。
+     * 分页守卫的结果：列表 + 三个只有循环内部才知道的事实 + 详情执行情况（T158）。
      *
      * <p>{@code StopReason} 复用 {@code platform.SearchResult} 里的那个枚举 ——
      * 概念是同一个（"为什么停下"），复制一份只会多出一个需要同步维护的映射。
      */
     public record PageGuardedSearch(List<BossJobItem> items, int pagesFetched,
-                                    boolean hasMore, SearchResult.StopReason stopReason) {
+                                    boolean hasMore, SearchResult.StopReason stopReason,
+                                    SearchResult.DetailMeta detail) {
     }
 
     // ─────────────────────────── 以下为两个 search 共用的收口 ───────────────────────────
@@ -224,10 +271,23 @@ public class BossApiClient {
     static final int PLATFORM_PAGE_SIZE = 15;
 
     /**
+     * 一次性抓多页时 {@code detail_limit} 的上限。
+     *
+     * <p>取 50 是因为<b>采集端自己就把 limit 夹在 50</b>
+     * （{@code api_server.py:752} {@code min(limit, len(truncated), 50)}），
+     * 即改造前 {@code limit = len(truncated)} 的实际天花板就是 50。
+     * 这里显式写 50 是为了让"改造前会补多少条"在新代码里一眼可读，不是为了改变它。
+     */
+    static final int DETAIL_LIMIT_LEGACY_CAP = 50;
+
+    /**
      * 拼装 search 请求的公共部分（除 page/pages/count 外所有参数），
      * 两个 search 方法都在此基础上补 page/pages/count。
+     *
+     * @param detailCap 本次 {@code detail_limit} 的上限：单页路径用 {@link #PLATFORM_PAGE_SIZE}
+     *                  （一页最多就 15 条），多页一次性路径用 {@link #DETAIL_LIMIT_LEGACY_CAP}
      */
-    private UriComponentsBuilder baseSearchBuilder(IngestRequest request, String resolved) {
+    private UriComponentsBuilder baseSearchBuilder(IngestRequest request, String resolved, int detailCap) {
         UriComponentsBuilder builder = UriComponentsBuilder
                 .fromHttpUrl(baseUrl + "/api/jobs/search")
                 .queryParam("query", request.getQuery())
@@ -253,6 +313,8 @@ public class BossApiClient {
         // 而一旦这里把默认值写成 true，"忘记改回来"就会变成每页慢 5 倍的隐蔽故障。
         if (Boolean.TRUE.equals(request.getWithDetail())) {
             builder.queryParam("with_detail", true);
+            // T158：detail_limit 必须显式给，理由见 {@link #detailLimitOf}。
+            builder.queryParam("detail_limit", detailLimitOf(request, detailCap));
             // detail_limit 不传：采集端口径是「0 = 与本页条数相同」，
             // 正是我们要的"这一页有多少补多少"，传死值反而会截断。
             // 详情间隔只在调用方显式给了才透传，否则用采集端的 4.0/6.0。
@@ -268,20 +330,46 @@ public class BossApiClient {
 
     /** 发一次单页请求（page 为 1-based；pages 固定 1；count=pageCap），返回原始信封。 */
     BossSearchResponse doSearchPage(IngestRequest request, String resolved, int page, int pageCap) {
-        UriComponentsBuilder builder = baseSearchBuilder(request, resolved)
+        UriComponentsBuilder builder = baseSearchBuilder(request, resolved, PLATFORM_PAGE_SIZE)
                 .queryParam("page", page)
                 .queryParam("pages", 1)
                 .queryParam("count", pageCap);
-        return doSearch(builder);
+        return doSearch(builder, Boolean.TRUE.equals(request.getWithDetail()));
     }
 
-    /** HTTP 收口：编码、发请求、错误翻译。信封异常（ok=false / 空）时返回 null，由调用方决定怎么停。 */
-    private BossSearchResponse doSearch(UriComponentsBuilder builder) {
+    /**
+     * T158：{@code detail_limit} 取"本次真正想要的条数"，而不是默认的整页。
+     *
+     * <h3>为什么必须显式传（这条关系到额度，不只是速度）</h3>
+     * 采集端的口径是 {@code limit = detail_limit > 0 ? detail_limit : len(truncated)}，
+     * 即<b>不传就等于"这一页有多少补多少"</b>。而分页守卫为了判断"不足一页"，
+     * 单页 {@code count} 恒定顶到 {@link #PLATFORM_PAGE_SIZE}（15）——
+     * 于是 {@code count=5} 的调用会变成"要 5 条列表、却补 15 条详情"，
+     * <b>一次吃光 3 倍的详情额度</b>（BOSS 详情是本链路上最贵的资源）。
+     *
+     * <p>传了之后：单页路径 {@code count=5} → 只补 5 条；多页路径 {@code count=60}
+     * → 50（采集端自己的上限），与改造前 {@code limit=len(truncated)} 的实际效果一致。
+     *
+     * @param cap 本次的封顶（单页 15 / 多页 50），见各调用点
+     */
+    static int detailLimitOf(IngestRequest request, int cap) {
+        int want = request.getCount() == null ? PLATFORM_PAGE_SIZE : request.getCount();
+        return Math.max(1, Math.min(want, cap));
+    }
+
+    /**
+     * HTTP 收口：编码、发请求、错误翻译。信封异常（ok=false / 空）时返回 null，由调用方决定怎么停。
+     *
+     * <p>T158：{@code withDetail} 决定用哪一档读超时。带详情时<b>一次请求里串了 N 条详情</b>
+     * （实测 5 条约 208s），而 {@link RestClientConfig} 那个 180s 的读超时是给"纯列表 + 单条详情"
+     * 的短请求配的 —— 用它必然把批量补 JD 打死在超时上。
+     */
+    private BossSearchResponse doSearch(UriComponentsBuilder builder, boolean withDetail) {
         // encode() 之后一定是纯 ASCII，URI.create 安全
         URI uri = URI.create(builder.encode(StandardCharsets.UTF_8).toUriString());
-        log.info("调用采集端: {}", uri);
+        log.info("调用采集端: {}（带详情={}，读超时={}s）", uri, withDetail, readTimeoutOf(withDetail));
         try {
-            return bossRestClient.get()
+            return clientFor(withDetail).get()
                     .uri(uri)
                     .retrieve()
                     .body(BossSearchResponse.class);
@@ -467,5 +555,45 @@ public class BossApiClient {
         if (value != null && !value.isBlank()) {
             builder.queryParam(name, value);
         }
+    }
+
+    /** 本页第一条带 {@code jd_error} 的岗位错误码；全成功时为 null（T158）。 */
+    static String firstJdErrorOf(List<BossJobItem> items) {
+        if (items == null) {
+            return null;
+        }
+        for (BossJobItem item : items) {
+            if (item != null && item.getJdError() != null && !item.getJdError().isBlank()) {
+                return item.getJdError().trim();
+            }
+        }
+        return null;
+    }
+
+    /** 带详情用长超时客户端，纯列表 / 单条详情继续用原来的 180s。 */
+    private RestClient clientFor(boolean withDetail) {
+        if (!withDetail) {
+            return bossRestClient;
+        }
+        RestClient cached = detailBatchRestClient;
+        if (cached == null) {
+            synchronized (this) {
+                cached = detailBatchRestClient;
+                if (cached == null) {
+                    org.springframework.http.client.SimpleClientHttpRequestFactory factory =
+                            new org.springframework.http.client.SimpleClientHttpRequestFactory();
+                    factory.setConnectTimeout(CONNECT_TIMEOUT_MS);
+                    factory.setReadTimeout(Math.max(1, detailBatchReadTimeoutSeconds) * 1000);
+                    cached = RestClient.builder().requestFactory(factory).build();
+                    detailBatchRestClient = cached;
+                }
+            }
+        }
+        return cached;
+    }
+
+    /** 本次请求的读超时（秒），只用于日志 —— 让"为什么这次这么慢还没超时"有据可查。 */
+    private int readTimeoutOf(boolean withDetail) {
+        return withDetail ? Math.max(1, detailBatchReadTimeoutSeconds) : 180;
     }
 }

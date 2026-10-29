@@ -48,6 +48,8 @@ public abstract class AbstractCollectorScraper implements PlatformScraper {
         List<PlatformJobItem> items = raw.items() == null
                 ? List.of()
                 : raw.items().stream().map(PlatformJobItem::fromBossJobItem).toList();
-        return new SearchResult(platform(), items, raw.pagesFetched(), raw.hasMore(), raw.stopReason());
+        // T158：采集端对这批 detail 的自述跟着结果一起往下传（未开启时是 EMPTY）。
+        return new SearchResult(platform(), items, raw.pagesFetched(), raw.hasMore(), raw.stopReason(),
+                raw.detail());
     }
 }

@@ -139,7 +139,11 @@ public class CollectorClient {
 
         // encode() 之后一定是纯 ASCII，URI.create 不会二次编码
         URI uri = URI.create(builder.encode(StandardCharsets.UTF_8).toUriString());
-        int readTimeout = timing.readTimeoutSeconds(effectiveCount, withDetail);
+        // T158：带详情的那条路要按"批量补"的公式算超时（N 条详情串在一次请求里）。
+        // 逐条路径（withDetail=false）仍旧是 180s，与 T115 以来逐字一致。
+        int readTimeout = withDetail
+                ? timing.batchDetailReadTimeoutSeconds(effectiveCount)
+                : timing.readTimeoutSeconds(effectiveCount, false);
         log.info("调用采集端: {}（读超时 {}s，带详情={}）", uri, readTimeout, withDetail);
 
         Map<String, Object> response;
@@ -410,6 +414,17 @@ public class CollectorClient {
         /** 本页尝试补 JD 的条数（拿不到 security_id 的会被采集端跳过，不计入）。 */
         public int getDetailAttempted() {
             return intOf(detail, "attempted");
+        }
+
+        /**
+         * 本页失败的条数（T158）。
+         *
+         * <p>为什么不在这里用 {@code attempted - ok} 现算：采集端的三个数是它自己数的，
+         * 拿两个相减等于在 Java 侧"重新定义"第三个 —— 一旦它哪天不算 {@code failed}
+         * （比如被安全阀掐断的那条不计），这里的值就会与任务记录上的数对不上。
+         */
+        public int getDetailFailed() {
+            return intOf(detail, "failed");
         }
 
         private static int intOf(Map<String, Object> map, String key) {

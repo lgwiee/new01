@@ -1,5 +1,6 @@
 package com.smartrecruit.admin.config;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
@@ -56,6 +57,16 @@ public class CrawlTimingProperties {
     /** 每条详情除间隔之外的自身耗时余量（秒）。 */
     private static final int PER_ITEM_SLACK_SECONDS = 5;
 
+    /**
+     * T158：一条详情<b>自身</b>要多久（秒，不含间隔）。
+     *
+     * <p>为什么不是上面那个 5 秒：T158 前置测量同一次 5 条批量（间隔 15~25s、总墙钟 208s）
+     * 反推出来的是"每条 ≈ 25s 的详情请求 + 平均 20s 的间隔"。原来那个 +5 只是给
+     * "序列化/收尾"留的余量，5 条批量的公式值是 {@code 60 + 5×30 = 210s}，
+     * 而实测 208s —— <b>2 秒余量，等于没有余量</b>。
+     */
+    private static final int DEFAULT_DETAIL_FETCH_SECONDS = 30;
+
     /** 一次采集调用的固定开销余量（秒）：建连、列表请求、响应解析、收尾。 */
     private static final int CALL_OVERHEAD_SECONDS = 60;
 
@@ -63,16 +74,54 @@ public class CrawlTimingProperties {
     private final int detailDelayMinSeconds;
     private final int detailDelayMaxSeconds;
     private final int detailBatchSize;
+    private final int detailFetchSeconds;
 
+    @Autowired
     public CrawlTimingProperties(
             @Value("${collector.timeout-seconds:180}") int baseTimeoutSeconds,
             @Value("${collector.detail-delay-min-seconds:15}") int detailDelayMinSeconds,
             @Value("${collector.detail-delay-max-seconds:25}") int detailDelayMaxSeconds,
-            @Value("${collector.detail-batch-size:5}") int detailBatchSize) {
+            @Value("${collector.detail-batch-size:5}") int detailBatchSize,
+            @Value("${collector.detail-item-fetch-seconds:30}") int detailFetchSeconds) {
         this.baseTimeoutSeconds = positiveOr(baseTimeoutSeconds, DEFAULT_BASE_TIMEOUT_SECONDS);
         this.detailDelayMinSeconds = positiveOr(detailDelayMinSeconds, DEFAULT_DETAIL_DELAY_MIN_SECONDS);
         this.detailDelayMaxSeconds = positiveOr(detailDelayMaxSeconds, DEFAULT_DETAIL_DELAY_MAX_SECONDS);
         this.detailBatchSize = positiveOr(detailBatchSize, DEFAULT_DETAIL_BATCH_SIZE);
+        this.detailFetchSeconds = positiveOr(detailFetchSeconds, DEFAULT_DETAIL_FETCH_SECONDS);
+    }
+
+    /**
+     * 四参构造（不带"单条详情自身耗时"）。
+     *
+     * <p>保留它只为不改动既有单测的构造方式（那些用例钉的是分批与间隔，不是超时公式）；
+     * Spring 侧走上面那个 {@code @Autowired} 的五参构造。
+     */
+    public CrawlTimingProperties(int baseTimeoutSeconds, int detailDelayMinSeconds,
+                                 int detailDelayMaxSeconds, int detailBatchSize) {
+        this(baseTimeoutSeconds, detailDelayMinSeconds, detailDelayMaxSeconds, detailBatchSize,
+                DEFAULT_DETAIL_FETCH_SECONDS);
+    }
+
+    /**
+     * T158：<b>批量补详情</b>（{@code with_detail=true}，一次请求里串 N 条）的读超时。
+     *
+     * <p>与 {@link #readTimeoutSeconds} 分开而不是改它，原因有两个：
+     * <ol>
+     *   <li>那个方法的值被单测逐字钉死（{@code 5→210 / 15→510}），改它会变成
+     *       "为了新路径顺手改了老断言"；</li>
+     *   <li>两条路径的<b>耗时构成根本不同</b>：逐条路径每次 HTTP 只有一条详情，
+     *       长间隔发生在两次 <i>请求之间</i>，请求本身不慢；批量路径把 N 条详情塞进一次请求，
+     *       间隔也发生在服务端 —— 客户端那段"等多久"必须把两者都算进去。</li>
+     * </ol>
+     *
+     * <p>公式：{@code 60 + count × (delayMax + 单条自身耗时)}，封顶 900s。
+     * 5 条 → {@code 60 + 5×55 = 335s}（实测 208s，余量 127s ≈ 60%）。
+     */
+    public int batchDetailReadTimeoutSeconds(int count) {
+        int safeCount = Math.max(1, count);
+        long computed = (long) CALL_OVERHEAD_SECONDS
+                + (long) safeCount * (detailDelayMaxSeconds + detailFetchSeconds);
+        return (int) Math.min(computed, MAX_TIMEOUT_SECONDS);
     }
 
     /**
