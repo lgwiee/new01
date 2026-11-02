@@ -68,6 +68,10 @@ public class Job {
      *
      * <p>NULL 表示<b>面议 / 空串 / 解析失败</b>，<b>不是 0</b>：
      * 0 会被读成"真实 0 薪"，而且会让"5K以下"这一档混进一堆面议岗位。
+     *
+     * <p>T160：列的精度是 <b>DECIMAL(12,3)</b>（原 10,2）。2 位装不下小额时薪 ——
+     * {@code 15.5元/时} = 0.0155，存成 0.02 误差 29%。Java 侧由
+     * {@code SalaryParser} 先收敛到 3 位，两侧永远同一精度。
      */
     @TableField("salary_min_k")
     private BigDecimal salaryMinK;
@@ -79,7 +83,7 @@ public class Job {
     /**
      * 时间基：{@code monthly} / {@code daily} / {@code hourly} / {@code yearly}，NULL 同上。
      *
-     * <p>它的存在是为了<b>不折算</b>：{@code 200-300元/天} 存 0.2/0.3 + {@code daily}，
+     * <p>它的存在是为了<b>不折算</b>：{@code 200-300元/天} 存 0.200/0.300 + {@code daily}，
      * 而不是乘 22 天变成 4.4/6.6K 月薪 —— 乘数是一个没人能长期担保的假设。
      */
     @TableField("salary_interval")

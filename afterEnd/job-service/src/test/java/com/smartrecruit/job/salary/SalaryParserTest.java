@@ -127,8 +127,8 @@ class SalaryParserTest {
             // 日薪：单值与四位数（1000-1100元/天 = 1.0-1.1K/天）
             "200元/天,        0.2,    0.2,   DAILY",
             "1000-1100元/天,  1,      1.1,   DAILY",
-            // 时薪
-            "25元/时,         0.03,   0.03,  HOURLY",
+            // 时薪（T160：25×0.001 = 0.025，3 位正好装得下；旧口径 2 位被存成 0.03，误差 20%）
+            "25元/时,         0.025,  0.025, HOURLY",
             // 无单位裸数字：按 K 处理（旧 REGEXP 分支的 ELSE 分支也是 NULL，这里更宽松，
             // 但库里没有这种值，不影响等价性 —— 见交付报告 §等价性）
             "15-30,           15,     30,    MONTHLY"
@@ -136,6 +136,58 @@ class SalaryParserTest {
     void realWorldSamples(String raw, String expectMinK, String expectMaxK,
                           SalaryParser.Interval expectInterval) {
         assertParsed(raw.trim(), expectMinK, expectMaxK, expectInterval);
+    }
+
+    // ==================== T160：时薪/日薪精度（DECIMAL(12,3)） ====================
+
+    @Test
+    @DisplayName("T160-1 15.5元/时 → 0.016（**四舍五入**，不是 0.015；0.02 的旧口径误差 29%）")
+    void t160HourlyHalfYuan() {
+        // 15.5 × 0.001 = 0.0155，3 位小数装不下最后一位 5 → HALF_UP 得 0.016。
+        // 误差 = (0.016-0.0155)/0.0155 ≈ 3.2%（旧口径 0.02 的误差是 29%）。
+        // 这里刻意写成 0.016 而不是 0.0155：列只有 3 位，写 0.0155 就是在断言一个库里存不下的值。
+        assertParsed("15.5元/时", "0.016", "0.016", SalaryParser.Interval.HOURLY);
+    }
+
+    @Test
+    @DisplayName("T160-2 200-350元/时 → 0.200 / 0.350（id=94 的真实原文）")
+    void t160HourlyLarge() {
+        assertParsed("200-350元/时", "0.200", "0.350", SalaryParser.Interval.HOURLY);
+    }
+
+    @Test
+    @DisplayName("T160-3 150-200元/天 → 0.150 / 0.200（日薪同口径）")
+    void t160Daily() {
+        assertParsed("150-200元/天", "0.150", "0.200", SalaryParser.Interval.DAILY);
+    }
+
+    @Test
+    @DisplayName("T160-4 1.5万/月 → 15.000（T149 的 CAST 丢小数回归，精度改了也必须钉住）")
+    void t160WanKeepsDecimal() {
+        // 这条是 T149 修过的 MySQL CAST(REGEXP_SUBSTR(...)) 丢小数 bug：曾被算成 1×10 = 10K。
+        // T160 改精度时如果顺手动了乘法/取数顺序，就会在这里翻车 —— 所以单独钉一条。
+        assertParsed("1.5万/月", "15", "15", SalaryParser.Interval.MONTHLY);
+    }
+
+    @ParameterizedTest(name = "[{index}] {0} → scale=3")
+    @DisplayName("T160-5 所有解析结果的 BigDecimal scale 恒为 3（与列 DECIMAL(12,3) 对齐）")
+    @ValueSource(strings = {"15-30K", "200-350元/时", "15.5元/时", "150-200元/天",
+            "1.5万/月", "年薪20-40万", "25元/时", "15K"})
+    void t160ScaleIsThree(String raw) {
+        SalaryParser.Salary v = SalaryParser.parse(raw);
+        assertNotNull(v, raw);
+        assertEquals(3, v.minK().scale(), "下限 scale 应为 3: " + raw + " 实际=" + v.minK());
+        assertEquals(3, v.maxK().scale(), "上限 scale 应为 3: " + raw + " 实际=" + v.maxK());
+    }
+
+    @Test
+    @DisplayName("T160-6 精度提升不改变月薪档的数值（15-30K 仍是 15/30，不会变成 15.000/30.000 之外的东西）")
+    void t160MonthlyValuesUnchanged() {
+        // 用 compareTo 比"数值相等"，不依赖 scale —— 月薪档的边界判断只吃数值。
+        assertParsed("15-30K", "15", "30", SalaryParser.Interval.MONTHLY);
+        assertParsed("15-30K·14薪", "15", "30", SalaryParser.Interval.MONTHLY);
+        assertParsed("8000-12000元", "8", "12", SalaryParser.Interval.MONTHLY);
+        assertParsed("10-20k", "10", "20", SalaryParser.Interval.MONTHLY);
     }
 
     // ==================== 失败与边界 ====================

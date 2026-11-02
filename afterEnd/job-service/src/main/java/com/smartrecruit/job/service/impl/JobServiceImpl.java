@@ -125,6 +125,34 @@ public class JobServiceImpl implements JobService {
     @Value("${job.filter.salary-numeric.enabled:true}")
     private boolean salaryNumericFilterEnabled;
 
+    // ==================== T160：薪资"区间重叠判定" ====================
+
+    /**
+     * T160 开关：薪资五档是否改成"区间重叠判定"。<b>默认 false</b>。
+     *
+     * <p>false（默认）= 现状"按下限归桶"，与 T160 之前<b>逐字一致</b>：
+     * SQL 落到 {@code salaryTierNumeric}（或 {@code salaryTierLegacy}，取决于上面那个开关）。
+     *
+     * <p>true = 走 {@code salaryTierNumericOverlap}：档位 {@code [lo, hi)} 与岗位
+     * {@code [min_k, max_k]} 有交集就算命中：
+     * {@code min_k < hi AND (max_k >= lo OR max_k IS NULL)}。
+     * 语义差别只有一句话 —— 用户按"10-15K"筛时，8-13K 的岗位<b>确实可能</b>给到 10-13K，
+     * 按 min 归桶会把它藏起来。代价是同一岗位会同时出现在相邻两档（这才是"重叠"的意思）。
+     *
+     * <p><b>为什么默认关</b>：它会改变结果集（同一查询的条数变多），
+     * 属于"口径变更"，必须先能一键回到旧口径再上线。工单明确要求默认 false。
+     *
+     * <p><b>与 {@link #salaryNumericFilterEnabled} 的耦合</b>：overlap 分支读的就是
+     * {@code salary_min_k / salary_max_k} 两列，所以它隐含"数值列已回填"这个前提
+     * （与 numeric 分支同一前提）。XML 里 overlap 排在最前，两个开关都开时 overlap 优先，
+     * 只开 overlap 也能用 —— 配错只会"更宽"，不会报错。
+     *
+     * <p><b>为什么不放进请求参数</b>：与 salary-numeric 同理，它决定"这段 SQL 怎么写"，
+     * 是部署期配置。放进 query string 等于让任何人随时切换两套口径。
+     */
+    @Value("${job.filter.salary-overlap.enabled:false}")
+    private boolean salaryOverlapFilterEnabled;
+
     /** T146 任务2：列表缓存命中/未命中计数（INFO 日志按累计命中率输出，便于验收）。 */
     private final AtomicLong listCacheHits = new AtomicLong();
     private final AtomicLong listCacheMisses = new AtomicLong();
@@ -217,7 +245,7 @@ public class JobServiceImpl implements JobService {
             candidates = jobMapper.selectAllMatching(
                     request.getKeyword(), request.getCity(), districtParam,
                     request.getExperience(), request.getSalary(), request.getEducation(), request.getIndustry(),
-                    request.getCompanyScale(), request.getSource(), null, false, salaryNumericFilterEnabled);
+                    request.getCompanyScale(), request.getSource(), null, false, salaryNumericFilterEnabled, salaryOverlapFilterEnabled);
         } else {
             // 常用路径：只取聚合需要的 7 列；下推开启时带上 credibility_level 过滤，
             // 关闭时 credLevelForSql=null、filterByCredibilityLevel=false，与改前逐字一致。
@@ -225,7 +253,7 @@ public class JobServiceImpl implements JobService {
                     request.getKeyword(), request.getCity(), districtParam,
                     request.getExperience(), request.getSalary(), request.getEducation(), request.getIndustry(),
                     request.getCompanyScale(), request.getSource(), credLevelForSql, pushdownCredibility,
-                    salaryNumericFilterEnabled);
+                    salaryNumericFilterEnabled, salaryOverlapFilterEnabled);
         }
         long tFetch = System.currentTimeMillis() - tFetch0;
 
@@ -373,7 +401,7 @@ public class JobServiceImpl implements JobService {
                     request.getIndustry(),
                     request.getCompanyScale(),
                     request.getSource(),
-                    credLevelForSql, pushdownCredibility, salaryNumericFilterEnabled
+                    credLevelForSql, pushdownCredibility, salaryNumericFilterEnabled, salaryOverlapFilterEnabled
             );
             long tCount = System.currentTimeMillis() - tCount0;
 
@@ -392,7 +420,7 @@ public class JobServiceImpl implements JobService {
                     request.getIndustry(),
                     request.getCompanyScale(),
                     request.getSource(),
-                    credLevelForSql, pushdownCredibility, salaryNumericFilterEnabled
+                    credLevelForSql, pushdownCredibility, salaryNumericFilterEnabled, salaryOverlapFilterEnabled
             );
             long tMain = System.currentTimeMillis() - tMain0;
 
@@ -426,7 +454,7 @@ public class JobServiceImpl implements JobService {
                 request.getIndustry(),
                 request.getCompanyScale(),
                 request.getSource(),
-                null, false, salaryNumericFilterEnabled
+                null, false, salaryNumericFilterEnabled, salaryOverlapFilterEnabled
         );
         long tSql = System.currentTimeMillis() - t0;
         long tDec0 = System.currentTimeMillis();
@@ -1545,7 +1573,7 @@ public class JobServiceImpl implements JobService {
         // 逐条 parse/classify/evaluate —— 892 条实测 5354ms，比 T92 之前的 1142ms 还慢。
         // 统计真正要的只有"等级分布"和"信号命中数"，两列就够，description / raw_text 都不需要。
         List<Map<String, Object>> rows = jobMapper.selectCredibilityStatsRows(
-                null, null, null, null, null, null, null, null, null, salaryNumericFilterEnabled);
+                null, null, null, null, null, null, null, null, null, salaryNumericFilterEnabled, salaryOverlapFilterEnabled);
 
         // 没算过的岗位（level 或 signals 任一为 NULL）不能靠猜：直接按 L5 + 无信号处理
         // 会把"没回填"伪装成"这条岗位真的可疑"。所以这种时候整体退回实时计算分支 ——
@@ -1795,7 +1823,7 @@ public class JobServiceImpl implements JobService {
         String normalized = normalizeReason(reason);
         int max = limit <= 0 ? RefreshConstants.DEFAULT_BATCH : Math.min(limit, RefreshConstants.MAX_BATCH);
 
-        List<Job> all = jobMapper.selectAllMatching(null, null, null, null, null, null, null, null, null, null, false, salaryNumericFilterEnabled);
+        List<Job> all = jobMapper.selectAllMatching(null, null, null, null, null, null, null, null, null, null, false, salaryNumericFilterEnabled, salaryOverlapFilterEnabled);
         LocalDateTime now = LocalDateTime.now();
 
         List<Map<String, Object>> result = new ArrayList<>();
@@ -1947,7 +1975,7 @@ public class JobServiceImpl implements JobService {
 
     @Override
     public FreshnessStatsResponse freshnessStats() {
-        List<Job> all = jobMapper.selectAllMatching(null, null, null, null, null, null, null, null, null, null, false, salaryNumericFilterEnabled);
+        List<Job> all = jobMapper.selectAllMatching(null, null, null, null, null, null, null, null, null, null, false, salaryNumericFilterEnabled, salaryOverlapFilterEnabled);
         LocalDateTime now = LocalDateTime.now();
 
         FreshnessStatsResponse response = new FreshnessStatsResponse();
@@ -2020,7 +2048,7 @@ public class JobServiceImpl implements JobService {
 
     /** 取回全部在招岗位并补上计算字段（统计接口的公共前置步骤）。 */
     private List<Job> activeJobsWithComputedFields() {
-        List<Job> all = jobMapper.selectAllMatching(null, null, null, null, null, null, null, null, null, null, false, salaryNumericFilterEnabled);
+        List<Job> all = jobMapper.selectAllMatching(null, null, null, null, null, null, null, null, null, null, false, salaryNumericFilterEnabled, salaryOverlapFilterEnabled);
         decorate(all, buildContext());
         return all;
     }
@@ -2043,7 +2071,7 @@ public class JobServiceImpl implements JobService {
      * <p>回填完成后（pending=0）这条不会被触发。
      */
     private List<StatRow> legacyStatRows() {
-        List<Job> all = jobMapper.selectAllMatchingForStats(null, null, null, null, null, null, null, null, null, salaryNumericFilterEnabled);
+        List<Job> all = jobMapper.selectAllMatchingForStats(null, null, null, null, null, null, null, null, null, salaryNumericFilterEnabled, salaryOverlapFilterEnabled);
         decorate(all, buildContext());
         List<StatRow> rows = new ArrayList<>(all.size());
         for (Job job : all) {
