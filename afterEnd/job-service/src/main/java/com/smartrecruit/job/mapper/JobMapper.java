@@ -670,6 +670,49 @@ public interface JobMapper extends BaseMapper<Job> {
                        @Param("jdSource") String jdSource,
                        @Param("minLength") int minLength);
 
+    // ==================== T165：智联走「本地从 raw_text 提取」补 JD ====================
+
+    /**
+     * T165：只取一行的 {@code raw_text}（本地提取的原料）。
+     *
+     * <p><b>为什么单独一条查询，不并进 {@link #selectJdBackfillBySource}</b>：
+     * 那条 SQL 的注释里写着"不 SELECT raw_text（平均 2.6KB）"—— 一批 50 条
+     * 就是 130KB 白传，而且只有智联那一支用得上。智联这批本来<b>一条平台请求都不发</b>，
+     * 一次主键查询的代价（毫秒级、纯本地库）远比让每一批都多传 130KB 划算。
+     *
+     * @return 原始凭证；行不存在或该列为 NULL 时返回 null（调用方按"没有正文"处理）
+     */
+    @Select("SELECT raw_text FROM job WHERE id = #{id}")
+    String selectRawTextById(@Param("id") Long id);
+
+    /**
+     * T165：从 {@code raw_text} 提取出的正文落库（来源固定 {@code raw_fallback}）。
+     *
+     * <p>与 {@link #backfillJdById} 只差一个条件 —— 但它差的是本单验收第 5 条：
+     * <pre>
+     *   AND (jd_source IS NULL OR jd_source &lt;&gt; 'detail')
+     * </pre>
+     * 「更长的行不许被覆盖」由 {@code CHAR_LENGTH(jd_text) < minLength} 兜住；
+     * 「已是 detail 的行不许被覆盖」长度那条兜不住 —— 一条命中关键词、但只有 60 字的
+     * {@code detail} 正文（{@code isJdLike} 认关键词优先，不看长度）会被 {@code raw_fallback} 顶掉，
+     * 而 detail 是"采集端明确给的正文"，质量等级高于本地回退，不该被降级。
+     *
+     * <p>为什么不直接改 {@link #backfillJdById}：那条同时是 BOSS / 猎聘详情写入的落口，
+     * 加条件会改变它们的既有口径（本单只管智联）。要合并时应当单独开一单，
+     * 把"detail 不可被回退覆盖"当成全局规则来评。
+     *
+     * <p>返回值：1 = 真的写进去了；0 = 已有合并格 JD / 已是 detail / id 不存在，
+     * 全部是"正常的没写"（调用方记 skipped，不记 failed）。
+     */
+    @Update("UPDATE job SET jd_text = #{jdText}, jd_source = #{jdSource} "
+            + " WHERE id = #{id} "
+            + "   AND (jd_text IS NULL OR CHAR_LENGTH(jd_text) < #{minLength}) "
+            + "   AND (jd_source IS NULL OR jd_source <> 'detail')")
+    int backfillJdFromRawById(@Param("id") Long id,
+                              @Param("jdText") String jdText,
+                              @Param("jdSource") String jdSource,
+                              @Param("minLength") int minLength);
+
     /**
      * T163：给一行补写 BOSS 的 {@code security_id}，<b>只在原值为空时写</b>。
      *

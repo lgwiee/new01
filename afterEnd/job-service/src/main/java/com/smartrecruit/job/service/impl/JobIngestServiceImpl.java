@@ -144,6 +144,32 @@ public class JobIngestServiceImpl implements JobIngestService {
     /** JD 正文的标志词。命中任意一个基本就能确认"这是岗位职责/任职要求"。 */
     private static final String[] JD_KEYWORDS = {"岗位职责", "任职要求", "工作职责", "职位描述"};
 
+    /**
+     * T165：入库时追加正文用的分隔标记（与 {@link #mergeRawText} 写出去的<b>同一个字符串</b>）。
+     *
+     * <p>注意 {@link #mergeRawText} 里的字面量是 {@code "\n\n--- 职位描述正文（平台返回）---\n"}，
+     * 这里只取标记本体（不含前后换行）—— 提取时要能在任意上下文里定位它，
+     * 而换行属于排版、不属于语义。两边必须一起改，所以常量就放在这里，
+     * mergeRawText 也引用它，避免"写了一处、忘了另一处"。
+     */
+    private static final String PLATFORM_DESC_MARKER = "--- 职位描述正文（平台返回）---";
+
+    /**
+     * T165：智联检索响应里正文的真实键路径（<b>实测出来的，不是猜的</b>）。
+     *
+     * <p>2026-11-03 在库里那 3 条合法 JSON 的智联行上逐层 {@code JSON_KEYS()} 打过一遍：
+     * <pre>
+     *   JSON_KEYS(raw_text)                                  -> 122 个键，含 jobDetailData
+     *   JSON_KEYS($.jobDetailData)                           -> 20 个键，含 position
+     *   JSON_KEYS($.jobDetailData.position)                  -> 9 个键，含 desc
+     *   JSON_KEYS($.jobDetailData.position.desc)             -> 8 个键，含 description
+     *   JSON_TYPE($.jobDetailData.position.desc.description) -> STRING
+     * </pre>
+     * 与 {@code ZhilianPlatformScraper} 类注释里写的路径一致。
+     */
+    private static final String[] ZHILIAN_DESC_PATH =
+            {"jobDetailData", "position", "desc", "description"};
+
 
     /**
      * 从"非标准 JSON 文本"里抠 {@code "jd": "..."} 的兜底正则。
@@ -741,7 +767,9 @@ public class JobIngestServiceImpl implements JobIngestService {
         if (desc == null || desc.isBlank()) {
             return raw;
         }
-        String marker = "\n\n--- 职位描述正文（平台返回）---\n";
+        // T165：标记本体收成常量，提取侧（extractJdFromRawText）要按同一个字符串定位。
+        // 两边各写一份字面量的话，改一处不改另一处 = 提取静默失效（只返回 null，不报错）。
+        String marker = "\n\n" + PLATFORM_DESC_MARKER + "\n";
         return (raw == null ? "" : raw) + marker + desc;
     }
 
@@ -886,7 +914,8 @@ public class JobIngestServiceImpl implements JobIngestService {
      * <ol>
      *   <li>请求里明确的 JD 字段（{@code BossJobItem.description}，智联的检索响应自带）
      *       —— 先过一遍 {@link #isJdLike}，像 JD 才收，来源记 {@code detail}；</li>
-     *   <li>否则从 {@code raw_text.jd} 里挖（猎聘把正文塞在原始 JSON 里），
+     *   <li>否则从 {@code raw_text} 里挖（猎聘塞在 {@code jd} 字段、智联塞在
+     *       {@code jobDetailData.position.desc.description} 或尾部块标记之后），
      *       来源记 {@code raw_fallback} —— 它确实是"从原始凭证里回退出来的"，
      *       记成 detail 会让人以为采集端给了正经的 JD 字段。</li>
      * </ol>
@@ -911,8 +940,22 @@ public class JobIngestServiceImpl implements JobIngestService {
                     item.getTitle(), text.length());
         }
 
-        // 2) raw_text.jd 兜底
-        String jd = extractJdFromRawText(item.getRawText());
+        // 2) raw_text 兜底（猎聘用 jd 字段，智联用 jobDetailData / 尾部块标记）
+        return jdFromRawText(item.getRawText());
+    }
+
+    /**
+     * T165：把"一段 raw_text"判成一份可落库的正文（提取 + 截断 + 质量门）。
+     *
+     * <p>抽成独立方法只为一件事：<b>入库与回填必须用同一套判据</b>。
+     * 回填（{@link #runLocalRawExtraction}）手里没有 {@code BossJobItem}，
+     * 只有从库里查出来的 raw_text —— 如果那里再抄一份"提取 + isJdLike"，
+     * 两份判据迟早分叉，表现是"日常入库补不上的，批量也补不上"，而没有人能一眼看出来。
+     *
+     * @return 合格正文 + 来源 {@code raw_fallback}；取不到 / 不像 JD 时返回 {@link JdPayload#EMPTY}
+     */
+    private JdPayload jdFromRawText(String rawText) {
+        String jd = extractJdFromRawText(rawText);
         if (jd != null && !jd.isBlank()) {
             String text = truncate(jd, MAX_JD_TEXT_CHARS);
             if (isJdLike(text)) {
@@ -958,17 +1001,27 @@ public class JobIngestServiceImpl implements JobIngestService {
     }
 
     /**
-     * 从 raw_text 里取 JD 正文（T100）。
+     * 从 raw_text 里取 JD 正文（T100，T165 加智联口径）。
      *
-     * <p>两种形态都要兼容：
-     * <ul>
-     *   <li>猎聘：<b>单个对象</b> {@code {"jd": "...", "job": {...}}}；</li>
-     *   <li>BOSS：<b>数组</b> {@code [{...}, {...}]}，通常没有 jd —— 返回 null，原逻辑不受影响。</li>
-     * </ul>
+     * <p>四种形态都要兼容，<b>按"证据强度"从高到低</b>排：
+     * <ol>
+     *   <li>猎聘：<b>单个对象</b> {@code {"jd": "...", "job": {...}}} —— 顶层就有正文字段；</li>
+     *   <li>智联：<b>单个对象</b>，正文在 {@code jobDetailData.position.desc.description}
+     *       （键路径实测见 {@link #ZHILIAN_DESC_PATH}）；</li>
+     *   <li>非 JSON：{@link #mergeRawText} 在原始 JSON 末尾追加过
+     *       {@code --- 职位描述正文（平台返回）---} 一段纯文本，取标记<b>之后</b>的全部内容；</li>
+     *   <li>非 JSON 兜底：正则抠 {@code "jd": "..."}（被截断、但 jd 字段还在的猎聘老行）。</li>
+     * </ol>
      *
-     * <p>先按 JSON 解析、失败再走正则：{@link #mergeRawText} 会在原始 JSON 末尾追加
-     * "--- 职位描述正文 ---" 一段纯文本，那种 raw_text 已经不是合法 JSON，
-     * 但里面的 jd 字段仍然有效 —— 正则兜住这一种。
+     * <p><b>为什么标记分支排在正则之后</b>：猎聘的 raw_text 既有 {@code jd} 字段、
+     * 又可能被追加过标记（{@link #mergeRawText} 对任何带 description 的 item 都追加）。
+     * 把标记提到前面，会让猎聘的取值从"jd 字段"变成"追加的那段" —— 那是顺手改了别家平台的口径，
+     * 本单不干。实测智联这 448 行的 raw_text 里 {@code "jd":} 出现次数为 <b>0</b>
+     * （SQL 计数见 t165 报告），所以二者不会打架。
+     *
+     * <p><b>标记缺失一律返回 null，不许拿整条 raw_text 冒充</b>：raw_text 是原始 JSON，
+     * 整条塞进 jd_text 会同时污染"有没有 JD"的统计和 T19 的解析输入 —— 而且长度动辄 10KB，
+     * 一眼看过去"都有 JD"，实际全是报文。这条纪律由单测 T165-3 锁住。
      */
     private String extractJdFromRawText(String rawText) {
         if (rawText == null || rawText.isBlank()) {
@@ -977,23 +1030,42 @@ public class JobIngestServiceImpl implements JobIngestService {
         String text = rawText.trim();
         try {
             JsonNode root = objectMapper.readTree(text);
+            // ① 猎聘：顶层 jd
             JsonNode jd = root.path("jd");
             if (jd.isTextual() && !jd.asText().isBlank()) {
                 return jd.asText();
             }
+            // ② T165 智联：jobDetailData.position.desc.description
+            JsonNode zhilianDesc = root;
+            for (String key : ZHILIAN_DESC_PATH) {
+                zhilianDesc = zhilianDesc.path(key);
+            }
+            if (zhilianDesc.isTextual() && !zhilianDesc.asText().isBlank()) {
+                return zhilianDesc.asText();
+            }
         } catch (Exception ignore) {
-            // 不是合法 JSON（被追加过正文 / 被截断），交给下面的正则
+            // 不是合法 JSON（被追加过正文 / 被截断），交给下面的标记与正则
         }
         Matcher matcher = JD_FIELD_PATTERN.matcher(text);
-        if (!matcher.find()) {
-            return null;
+        if (matcher.find()) {
+            // JSON 里是字面 \n、\" 两个字符，还原成真实字符再入库，
+            // 否则用户看到的是 "岗位职责：\n1、…" 这种带转义符的原文。
+            String unescaped = matcher.group(1)
+                    .replace("\\r\\n", "\n").replace("\\n", "\n")
+                    .replace("\\t", "\t").replace("\\\"", "\"").replace("\\\\", "\\");
+            if (!unescaped.isBlank()) {
+                return unescaped;
+            }
         }
-        // JSON 里是字面 \n、\" 两个字符，还原成真实字符再入库，
-        // 否则用户看到的是 "岗位职责：\n1、…" 这种带转义符的原文。
-        String unescaped = matcher.group(1)
-                .replace("\\r\\n", "\n").replace("\\n", "\n")
-                .replace("\\t", "\t").replace("\\\"", "\"").replace("\\\\", "\\");
-        return unescaped.isBlank() ? null : unescaped;
+        // ③ T165 智联：尾部块标记之后的文本
+        int markerAt = text.indexOf(PLATFORM_DESC_MARKER);
+        if (markerAt >= 0) {
+            String after = text.substring(markerAt + PLATFORM_DESC_MARKER.length()).trim();
+            // 标记在、后面是空 → 返回 null（不是"返回空串"）。
+            // 空串会被上游当成"取到了但太短"，日志里看不出是标记后面没东西。
+            return after.isEmpty() ? null : after;
+        }
+        return null;
     }
 
     private void appendIfNotBlank(StringBuilder sb, String label, String value) {
@@ -1165,6 +1237,16 @@ public class JobIngestServiceImpl implements JobIngestService {
     private static final String DETAIL_MODE_DIRECT_SECURITY = "direct_security_id";
 
     /**
+     * T165：本批走"本地从 raw_text 提取"（智联）。
+     *
+     * <p>为什么不复用 {@link #DETAIL_MODE_NONE}：那个值是"检索响应自带正文"，
+     * 前提是<b>刚搜过</b>（searchCalls ≥ 1）。本单这一支是 searchCalls=0、detailCalls=0，
+     * 数据来自库里已有的 raw_text。用同一个值会让"这批到底出网了没有"这个问题
+     * 在报表上失去答案，而它正是本单的核心口径。
+     */
+    private static final String DETAIL_MODE_LOCAL_RAW = "local_raw_text";
+
+    /**
      * 回填任务的进度登记处（T113）。
      *
      * <p>字段声明放在这一段而不是类顶部：{@code @RequiredArgsConstructor} 按
@@ -1244,7 +1326,8 @@ public class JobIngestServiceImpl implements JobIngestService {
         JdBackfillTaskRegistry.TaskState state = taskRegistry.newTransient(targets.size());
         // T147：先预占再跑。同步入口跑在请求线程里，预占失败会直接抛到 Controller，
         // 由它翻成"今日详情页已用 132/150…"——任务根本不会启动，也就不存在"跑了一半没额度"。
-        runSafely(targets, state, reserveForBackfill(targets.size(), state.taskId()));
+        // T165：预占条数改成"预计真的会打平台详情页的条数"（见 platformBoundCount）。
+        runSafely(targets, state, reserveForBackfill(platformBoundCount(targets), state.taskId()));
         return toResponse(state);
     }
 
@@ -1260,7 +1343,8 @@ public class JobIngestServiceImpl implements JobIngestService {
         // 打开进度页能看到"额度不足，任务未启动：…"，而不是一个永远 running 的幽灵任务。
         ReserveResponse hold;
         try {
-            hold = reserveForBackfill(targets.size(), state.taskId());
+            // T165：与同步入口同一口径（本地提取的条目不占详情页额度）。
+            hold = reserveForBackfill(platformBoundCount(targets), state.taskId());
         } catch (RuntimeException e) {
             state.finish(JdBackfillTaskStatus.ABORTED, abbreviate("额度不足，任务未启动：" + e.getMessage(), 300));
             throw e;
@@ -1300,6 +1384,46 @@ public class JobIngestServiceImpl implements JobIngestService {
     // ---------- T147：每日额度 预占 / 结算 ----------
 
     /**
+     * T165：本批<b>预计真的会发一次平台详情请求</b>的条数（= 该预占的详情页数）。
+     *
+     * <p><b>为什么不能直接用 {@code targets.size()}</b>：T165 起回填里多了一支
+     * "一条请求都不发"的路径（智联：本地从 raw_text 提取）。按条数预占等于
+     * 让一次<b>零消耗</b>的任务先占掉 448 页额度 —— 今日详情页上限只有 150（配置项），
+     * 于是这类批次会被自己的预占拒掉，报"今日详情页已用 0/150，本次需要 448 页"。
+     * 这条文案本身没有错，但它描述的成本根本不存在。
+     *
+     * <p>两处排除，都是<b>确定性</b>的（不是估算）：
+     * <ul>
+     *   <li>已有合格 JD 的行 —— {@code runBatch} 的第一道闸就会 skipped，一次请求都不发；</li>
+     *   <li>平台没有详情端点的行 —— 走 {@link #runLocalRawExtraction}，一次请求都不发。</li>
+     * </ul>
+     *
+     * <p><b>为什么这里要 catch 住能力探测的异常</b>：本方法在预占之前跑，而
+     * {@code scraperRegistry.require()} 对未知平台会抛。那个异常以前发生在
+     * {@code runBatch} 里面（由 {@code runSafely} 收成 aborted + 明细），
+     * 挪到预占之前会让它变成"任务都没建就 500"，性质完全变了。
+     * 所以探测失败时<b>按"会花页数"计</b>（宁可多占，不可少占 —— 与结算的
+     * "宁可少干活，不可超支"同方向），异常仍留在原来的位置抛。
+     */
+    private int platformBoundCount(List<JdBackfillTarget> targets) {
+        int count = 0;
+        for (JdBackfillTarget target : targets) {
+            if (target.getJdLen() != null && target.getJdLen() >= JD_MIN_LENGTH) {
+                continue;
+            }
+            try {
+                if (hasNoDetailEndpoint(target)) {
+                    continue;
+                }
+            } catch (RuntimeException e) {
+                // 未知平台 / 适配器缺失：算作"要花页数"，让它在 runBatch 里照原样报错
+            }
+            count++;
+        }
+        return count;
+    }
+
+    /**
      * 回填任务的额度预占口径（工单「决策已定」）：
      * <pre>
      *   list_pages   = 0        # 回填没有列表页（定位用的搜索不计入，见下）
@@ -1312,9 +1436,10 @@ public class JobIngestServiceImpl implements JobIngestService {
      * "今天还能刷几页列表"这个数字变得不可预测 —— 而列表页额度是给**采集任务**用的。
      * 代价是回填的定位搜索不计费，这一点在报告里明确写出。
      *
-     * @param targetCount 本批目标条数（含后续会被"已有 JD"跳过的，结算时按实际退）
+     * @param targetCount 预计会打平台详情的条数（T165：{@link #platformBoundCount}，
+     *                    不是 {@code targets.size()} —— 见那个方法的注释）
      * @param taskRef     回填任务 id，仅用于让预占单能反查到任务
-     * @return null = 没有目标 / 额度服务不可用以外的正常空批，调用方按"无预占"处理
+     * @return null = 没有要花的页数（空批 / 全走本地提取），调用方按"无预占"处理
      */
     private ReserveResponse reserveForBackfill(int targetCount, String taskRef) {
         if (targetCount <= 0) {
@@ -1460,6 +1585,10 @@ public class JobIngestServiceImpl implements JobIngestService {
      * （T116 已 100% 回填）。所以对猎聘来说"标题 + 公司名各搜 1 页、找到同 URL 才算命中"
      * 这套定位逻辑是纯粹的浪费：一次搜索能顶 5 次详情，而且搜不到还会被误记成 notFound
      * （岗位明明还在，只是搜不出来）。
+     *
+     * <h3>T165：没有详情能力的平台（智联）不进任何采集路径，走本地提取</h3>
+     * 见 {@link #runLocalRawExtraction} —— 它的入参是"库里已经有的 raw_text"，
+     * 一条平台请求都不发。
      */
     private void runBatch(List<JdBackfillTarget> targets, JdBackfillTaskRegistry.TaskState state) {
         List<JdBackfillTarget> pending = new ArrayList<>();
@@ -1468,6 +1597,8 @@ public class JobIngestServiceImpl implements JobIngestService {
         // T163：库里已经有 security_id 的（BOSS）。同样不参与分组、不发搜索 ——
         // 这是本单要修的那 13%：以前它们必须先"标题/公司各搜一页"才拿得到这个键。
         List<JdBackfillTarget> securityIdTargets = new ArrayList<>();
+        // T165：没有详情能力的平台（智联）。只读库里的 raw_text，不发任何请求。
+        List<JdBackfillTarget> localExtractTargets = new ArrayList<>();
         for (JdBackfillTarget target : targets) {
             // 幂等第一道闸：库里已有合格 JD 就根本不去采集。
             // 既省额度，也让"重复调用不覆盖已有 JD"这条承诺在代码层成立，
@@ -1475,6 +1606,15 @@ public class JobIngestServiceImpl implements JobIngestService {
             if (target.getJdLen() != null && target.getJdLen() >= JD_MIN_LENGTH) {
                 state.add(JdBackfillResponse.Detail.skipped(target.getId(), target.getJdLen(),
                         "已有 JD（" + target.getJdLen() + " 字符），不覆盖"));
+                continue;
+            }
+            // T165：没有详情能力的平台（智联）在**任何采集分支之前**就分流走。
+            // 位置很关键：它必须在 isDirectDetailPlatform / hasStoredSecurityId 之后判吗？
+            // 不用 —— 那两个条件对智联恒为假（detailCapability=NONE），
+            // 所以放前放后等价；放在这里是因为"这个平台压根不去采集"这件事比"怎么采集"更靠前。
+            // 反过来，如果漏了这一支，智联会掉进下面的重搜分组 —— 那才是一次真实的平台请求。
+            if (hasNoDetailEndpoint(target)) {
+                localExtractTargets.add(target);
                 continue;
             }
             // T120：直取平台的门槛比"重搜平台"低一档 —— 它不需要 title（不搜）、
@@ -1531,6 +1671,12 @@ public class JobIngestServiceImpl implements JobIngestService {
         // requested=10、done=0，看起来像"任务卡住了"。
         if (!securityIdTargets.isEmpty()) {
             runSecurityIdDetails(securityIdTargets, state);
+        }
+        // T165：没有详情能力的平台（智联）—— 读库里的 raw_text 就地提取，一个请求都不发。
+        // 位置与上面两支同理：必须在 pending 判空之前跑完，否则"一批全是智联"时
+        // pending 为空直接 return，这 448 条一条都不会被处理，而响应显示 done=0。
+        if (!localExtractTargets.isEmpty()) {
+            runLocalRawExtraction(localExtractTargets, state);
         }
         if (pending.isEmpty()) {
             return;
@@ -1779,6 +1925,112 @@ public class JobIngestServiceImpl implements JobIngestService {
     }
 
     /**
+     * T165：本批"平台没有详情端点"的岗位（智联）—— <b>只读库里的 {@code raw_text}，
+     * 一个平台请求都不发</b>。
+     *
+     * <h3>为什么这条路成立</h3>
+     * 智联的正文在入库时就跟着原始报文一起存下来了（两个落点）：
+     * <ul>
+     *   <li>合法 JSON 的行：{@code jobDetailData.position.desc.description}（3 行）；</li>
+     *   <li>被 {@link #mergeRawText} 追加过正文的行：{@code --- 职位描述正文（平台返回）---}
+     *       标记之后的文本（445 行）。</li>
+     * </ul>
+     * 实测这 448 行<b>全部</b>含 {@code jobDetailData}，也就是说正文一直在库里，
+     * 缺的只是"把它从报文里取出来写进 {@code jd_text}"这一步 —— 而这一步不需要网络。
+     *
+     * <h3>为什么绝不能改走平台</h3>
+     * 智联的 {@code /api/c/jobs/{id}/info} 已 404，求职者侧需要 {@code x-zp-fe-sign} 签名。
+     * 把它接进 {@code runDirectDetails} / {@code DetailCapability#BY_PLATFORM_ID} 会踩两件事：
+     * <ol>
+     *   <li>那条路挂 {@link ExpiredOfflineGuard}：连续的 404 会被当作"岗位已下架"的硬证据，
+     *       把 448 条<b>正常在招</b>的岗位标成 {@code status=0}，而且没有"改回上线"的业务语义
+     *       —— 不可逆；</li>
+     *   <li>即使不标下架，也只是把"库里已有的正文"换成"一次注定失败的请求"。</li>
+     * </ol>
+     *
+     * <h3>口径</h3>
+     * <ul>
+     *   <li>{@code updated} —— 真的写进了 {@code jd_text} + {@code jd_source='raw_fallback'}；</li>
+     *   <li>{@code skipped} —— 写入 0 行：处理期间别的路径补过了，或这行是 {@code detail}
+     *       （质量等级高于本地回退，不许被顶掉，见 {@code backfillJdFromRawById} 的 WHERE）；</li>
+     *   <li>{@code failed} —— 这条 raw_text 里取不出<b>能当正文用</b>的内容：标记缺失 / 不像 JD /
+     *       不足 {@link #JD_MIN_LENGTH} 字。
+     *       <b>不是 notFound</b>：notFound 的含义是"平台说这条岗位没了"，
+     *       而这里一条请求都没发，平台什么也没说。3 条 JSON 行的正文分别只有 68/40/78 字，
+     *       被 {@code isJdLike} 挡下时记的就是 failed（原因里写清是"正文不足"，不是"岗位没了"）。</li>
+     * </ul>
+     *
+     * <p>{@code detailCalls} 与 {@code searchCalls} <b>恒为 0</b>：本方法不碰 scraper，
+     * 也不碰 {@code bossApiClient}。这条断言由单测 T165-1 锁住（verify never）。
+     *
+     * @param group 已通过幂等闸、且平台无详情端点的目标（非空，调用方判过）
+     */
+    private void runLocalRawExtraction(List<JdBackfillTarget> group, JdBackfillTaskRegistry.TaskState state) {
+        state.setDetailMode(DETAIL_MODE_LOCAL_RAW);
+        log.info("[T165] 本批 {} 条 {} 走本地 raw_text 提取（不发平台请求，detailCalls=0）",
+                group.size(), platformOf(group.get(0)));
+
+        for (JdBackfillTarget target : group) {
+            String rawText;
+            try {
+                // 一条一次主键查询：这批最多 50 条，全是本机库的毫秒级读。
+                // 为什么不批量取：只有这一支需要 raw_text，其他平台取了就是白传（见 Mapper 注释）。
+                rawText = jobMapper.selectRawTextById(target.getId());
+            } catch (RuntimeException e) {
+                // 读库失败是故障，不是"这条没正文" —— 记 failed 并继续下一条，
+                // 但**不**中止整批：单条 SQL 出错通常是个例（行被删/连接抖动），
+                // 中止会让前面已经写好的 JD 看起来像白写了。
+                state.add(JdBackfillResponse.Detail.failed(target.getId(),
+                        abbreviate("读取 raw_text 失败：" + e.getMessage(), 200)));
+                continue;
+            }
+            JdPayload jd = jdFromRawText(rawText);
+            if (jd.text() == null) {
+                // 两种子原因分开写，因为它们的处置完全不同：
+                // ① 标记/键都没有 → 这条本来就没存正文，重跑一百次也一样；
+                // ② 有正文但不像 JD → 平台给的正文就 40 字，属于数据质量，不是故障。
+                String reason;
+                if (rawText == null || rawText.isBlank()) {
+                    reason = "raw_text 为空，取不出正文（未发任何请求）";
+                } else if (rawText.contains(PLATFORM_DESC_MARKER) || rawText.contains("jobDetailData")) {
+                    reason = "raw_text 里有报文，但正文不合格（不足 " + JD_MIN_LENGTH
+                            + " 字或不像 JD），按规则不拿整条 raw_text 冒充正文（未发任何请求）";
+                } else {
+                    reason = "raw_text 里没有「" + PLATFORM_DESC_MARKER + "」标记，也没有 "
+                            + "jobDetailData.position.desc.description，按规则返回 null"
+                            + "（不拿整条 raw_text 冒充正文，未发任何请求）";
+                }
+                state.add(JdBackfillResponse.Detail.failed(target.getId(), abbreviate(reason, 300)));
+                continue;
+            }
+            // 长度闸：与 applyJd 逐字同一口径（那里是 "length < JD_MIN_LENGTH → failed"）。
+            //
+            // 为什么必须在这里再判一次，而不是只靠 isJdLike：isJdLike 是"像不像 JD"，
+            // 命中关键词（岗位职责/任职要求/工作职责/职位描述）时**不看长度**。
+            // 于是"职位描述：兼职，小时工……"这种 62 字的短句会被判合格并写库，
+            // 而下一批的取数条件是 CHAR_LENGTH(jd_text) < 80 —— 它又会被选中、又被重写。
+            // 实测踩到：id=333 的 62 字正文导致每批都 updated=1，"第二次 updated=0" 永远不成立。
+            // 回填的口径是"补一份能当正文用的 JD"，不是"写上任何长度大于 0 的字"。
+            if (jd.text().length() < JD_MIN_LENGTH) {
+                state.add(JdBackfillResponse.Detail.failed(target.getId(),
+                        "正文只有 " + jd.text().length() + " 字（门槛 " + JD_MIN_LENGTH
+                                + " 字），不写入；否则它永远不满足'已有 JD'，每批都会被重写一遍（未发任何请求）"));
+                continue;
+            }
+            int rows = jobMapper.backfillJdFromRawById(target.getId(), jd.text(), jd.source(), JD_MIN_LENGTH);
+            if (rows == 0) {
+                state.add(JdBackfillResponse.Detail.skipped(target.getId(),
+                        target.getJdLen() == null ? 0 : target.getJdLen(),
+                        "写入 0 行：处理期间该行已被补过 JD，或它已是 detail 正文（本地回退不降级覆盖）"));
+                continue;
+            }
+            log.info("[T165] 岗位 {} 本地提取补 JD 成功：{} 字符，来源 {}",
+                    target.getId(), jd.text().length(), jd.source());
+            state.add(JdBackfillResponse.Detail.updated(target.getId(), jd.text().length()));
+        }
+    }
+
+    /**
      * T123：把本批攒下的"已过期"候选一次性落库，并逐条记账。
      *
      * <h3>为什么记账要在写库之后</h3>
@@ -1899,6 +2151,23 @@ public class JobIngestServiceImpl implements JobIngestService {
     }
 
     /**
+     * T165：这条目标的平台<b>根本没有可用的详情端点</b>（{@link DetailCapability#NONE}，即智联）。
+     *
+     * <p>判据同样是<b>能力</b>而不是平台名 —— T151 立的规矩，这里照办：
+     * 将来再出现一个"检索响应自带正文、没有详情页"的平台，它会自动走进本地提取这条路，
+     * 编排层不用再加一行 {@code equals("xxx")}。
+     *
+     * <p>它决定了 {@link #runLocalRawExtraction}，也就是"这条会不会发出平台请求"：
+     * 智联的 {@code /api/c/jobs/{id}/info} 已 404，求职者侧详情还要 {@code x-zp-fe-sign} 签名，
+     * 所以对这个平台，<b>任何"去平台上补"的尝试都只有两种结果</b>：
+     * 稳定 404（被当成岗位下架，且可能触发不可逆的下架标记），或者一个字都拿不到。
+     * 正文本来就在库里的 raw_text 里，没必要出网。
+     */
+    private boolean hasNoDetailEndpoint(JdBackfillTarget target) {
+        return scraperFor(target).detailCapability() == DetailCapability.NONE;
+    }
+
+    /**
      * T163：这条目标能不能"凭库里的 {@code security_id} 直接取详情"。
      *
      * <p>两个条件都要满足：
@@ -1973,7 +2242,11 @@ public class JobIngestServiceImpl implements JobIngestService {
      *
      * <p>T120 起猎聘<b>不会出现在这里</b> —— 它在 {@code runBatch} 里就被分流到
      * {@link #runDirectDetails} 了（按库里的 job_id 直取，不搜索）。这个方法留在
-     * "走到这里说明已经搜过了"的语义上，所以非 BOSS 分支只剩智联那种"检索响应自带正文"的情形。
+     * "走到这里说明已经搜过了"的语义上。
+     *
+     * <p>T165 起连智联也不该出现在这里了（{@link #hasNoDetailEndpoint} 那一支会先把它分走，
+     * 一条搜索都不发）。下面的 {@code NONE} 分支因此变成**防御性兜底**：留着是为了
+     * "分流条件哪天被改坏时，智联不至于掉进重搜 + 详情"，而不是因为它还有正路可走。
      */
     private void applyForQuery(GroupKey key, String query, List<Match> matches,
                                JdBackfillTaskRegistry.TaskState state) {
