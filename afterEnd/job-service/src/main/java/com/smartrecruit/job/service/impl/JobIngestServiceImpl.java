@@ -61,6 +61,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -179,6 +180,101 @@ public class JobIngestServiceImpl implements JobIngestService {
      */
     private static final Pattern JD_FIELD_PATTERN =
             Pattern.compile("\"jd\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"");
+
+    // ==================== T166：JD 正文 HTML → 纯文本 ====================
+    //
+    // 背景（实测，2026-11-03）：全站有 JD 903 条，其中 144 条的 jd_text 里带真标签
+    // （含 "<div>" 的 127 条：raw_fallback 112 + detail 15），前端是 {{ job.jdText }}
+    // 插值 + pre-wrap，所以用户看到的是字面 "<div> 岗位职责:</div>"。
+    //
+    // 清洗只做一次、只在一个地方做（入库/回填共用的 prepareJdText），前后端不各洗一遍 ——
+    // 两边各洗一版，迟早出现"后端洗过的再被前端洗一次"的二义性（&amp;amp; 这类）。
+
+    /**
+     * T166：**块级**标签（含开关标签，分组 1 是斜杠）。
+     *
+     * <p>为什么不止 {@code br/p/div}：实测那 144 行里 17 行是 {@code <ol><li>…</li></ol>}
+     * （智联详情整段是富文本列表）。{@code <li>} 只剥不留的话，
+     * "…负责质检。负责记录数据。参与评审…" 会粘成一坨 —— 标签是删干净了，
+     * 但用户要读的**条目边界**没了，那是比标签更糟的正文损失。
+     */
+    private static final Pattern JD_BLOCK_TAG_PATTERN = Pattern.compile(
+            "(?i)<(/?)(br|p|div|li|ul|ol|dl|dt|dd|tr|td|th|table|thead|tbody|h[1-6]"
+                    + "|section|article|header|footer|blockquote|pre|figure|hr)(?:\\s[^<>]*)?/?>");
+
+    /** T166：段落级标签 —— 关闭时留一个空行，正文读起来才分段（{@code <p>}、标题、引用）。 */
+    private static final Set<String> JD_PARAGRAPH_TAGS =
+            Set.of("p", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote", "pre", "figure");
+
+    /** T166：只留一个换行的标签 —— 开标签断行、闭标签不再断（相邻条目之间不会多出空行）。 */
+    private static final Set<String> JD_LINE_TAGS = Set.of("li", "tr", "dt", "dd");
+
+    /**
+     * T166：块级边界的两个内部标记（换行先不直接写成 {@code \n}）。
+     *
+     * <p>为什么要用标记中转：{@code <div>a</div><div>b</div>} 如果每个标签都写 {@code \n}，
+     * 会得到 {@code a\n\nb}（凭空多一个空行）；而如果只在一侧写，又会把
+     * {@code 扫地机器人一类<div>试用期…} 里标签前那半句并进下一段的行首 ——
+     * 实测真实样本两种形态都有。用"行级/段落级"两种标记先记下边界，
+     * 再把**相邻的标记串**折叠成一个（{@link #JD_TAG_BREAK_RUN_PATTERN}），
+     * 就能做到"标签只断一次、段落还能空一行"。
+     *
+     * <p>正文本身里的真实换行不参与这套折叠 —— 它们是人写进去的段落，不是标签噪声。
+     */
+    private static final char JD_LINE_BREAK = '\u0002';
+    private static final char JD_PARA_BREAK = '\u0001';
+
+    /**
+     * T166：相邻块级标记串（中间只夹空白）→ 合成一个边界。
+     *
+     * <p>命中的那一段如果含段落级标记，就升级成空行；否则就是一个换行。
+     */
+    private static final Pattern JD_TAG_BREAK_RUN_PATTERN = Pattern.compile(
+            "(?:[\u0001\u0002][ \\t\\r\\n]*){2,}");
+
+    /**
+     * T166：剩余标签（行内标签 + 任何带属性的标签）整体剥掉。
+     *
+     * <p>必须以字母开头才算标签 —— {@code 1<2} / {@code 年龄<35} 这种正文里的
+     * 半角尖括号不能被当成标签吃掉（实测 JD 里确实有"小于"写成 {@code <} 的行情）。
+     * 单字母标签只认小写（{@code <b>/<i>/<p>}）：{@code 熟悉模板 <T>} 里的 {@code <T>}
+     * 是泛型写法，不是标签，吃掉它就是在删正文。
+     */
+    private static final Pattern JD_ANY_TAG_PATTERN = Pattern.compile(
+            "</?(?:[a-zA-Z][a-zA-Z0-9:._-]+|[a-z])(?:\\s[^<>]*)?/?>");
+
+    /** T166：HTML 注释整段删（注释里的文字不是正文）。 */
+    private static final Pattern JD_HTML_COMMENT_PATTERN =
+            Pattern.compile("(?s)<!--.*?-->");
+
+    /**
+     * T166：常见实体反转义。
+     *
+     * <p><b>单轮只解一层</b>（不在正则里递归）：递归解会把 {@code &amp;lt;} 直接解成 {@code <}，
+     * 中途没有任何"停下来"的机会。真正决定解几层的是外层
+     * {@link #htmlToPlainText} 的固定点循环 —— 它跑的是"解一层 → 看是否还有可解的"，
+     * 所以最多三层，且结果一定稳定（{@code f(f(x)) == f(x)}）。
+     */
+    private static final Pattern JD_ENTITY_PATTERN = Pattern.compile(
+            "&(nbsp|amp|lt|gt|quot|apos|emsp|ensp|thinsp|ldquo|rdquo|lsquo|rsquo"
+                    + "|mdash|ndash|hellip|middot|bull|copy|reg|#\\d+|#[xX][0-9a-fA-F]+);");
+
+    private static final Map<String, String> JD_NAMED_ENTITIES = Map.ofEntries(
+            Map.entry("nbsp", " "), Map.entry("amp", "&"), Map.entry("lt", "<"),
+            Map.entry("gt", ">"), Map.entry("quot", "\""), Map.entry("apos", "'"),
+            Map.entry("emsp", "\u2003"), Map.entry("ensp", "\u2002"),
+            Map.entry("thinsp", "\u2009"), Map.entry("ldquo", "\u201c"),
+            Map.entry("rdquo", "\u201d"), Map.entry("lsquo", "\u2018"),
+            Map.entry("rsquo", "\u2019"), Map.entry("mdash", "\u2014"),
+            Map.entry("ndash", "\u2013"), Map.entry("hellip", "\u2026"),
+            Map.entry("middot", "\u00b7"), Map.entry("bull", "\u2022"),
+            Map.entry("copy", "\u00a9"), Map.entry("reg", "\u00ae"));
+
+    /** T166：连续空行折叠上限 —— 最多保留 1 个空行（即最多 2 个连续换行）。 */
+    private static final Pattern JD_BLANK_LINES_PATTERN = Pattern.compile("\\n{3,}");
+
+    /** T166：行内空白（空格/制表/&nbsp;解出来的全角空格）折叠成单个空格。 */
+    private static final Pattern JD_INLINE_SPACE_PATTERN = Pattern.compile("[ \\t\\u00a0\\u3000]{2,}");
 
     private final BossApiClient bossApiClient;
     private final JobMapper jobMapper;
@@ -927,10 +1023,10 @@ public class JobIngestServiceImpl implements JobIngestService {
      * 前端详情页对 null 不渲染"职位描述"区块，与之前没有正文时的行为一致。
      */
     private JdPayload resolveJdText(BossJobItem item) {
-        // 1) 采集端明确给的正文
+        // 1) 采集端明确给的正文（T166：与 raw_fallback 共用 prepareJdText 这一层）
         String fromField = item.getDescription();
         if (fromField != null && !fromField.isBlank()) {
-            String text = truncate(fromField, MAX_JD_TEXT_CHARS);
+            String text = prepareJdText(fromField);
             if (isJdLike(text)) {
                 return new JdPayload(text, "detail");
             }
@@ -957,7 +1053,8 @@ public class JobIngestServiceImpl implements JobIngestService {
     private JdPayload jdFromRawText(String rawText) {
         String jd = extractJdFromRawText(rawText);
         if (jd != null && !jd.isBlank()) {
-            String text = truncate(jd, MAX_JD_TEXT_CHARS);
+            // T166：智联/猎聘塞在 raw_text 里的是富文本，入库前与 detail 走同一个净化层
+            String text = prepareJdText(jd);
             if (isJdLike(text)) {
                 return new JdPayload(text, "raw_fallback");
             }
@@ -1066,6 +1163,159 @@ public class JobIngestServiceImpl implements JobIngestService {
             return after.isEmpty() ? null : after;
         }
         return null;
+    }
+
+    /**
+     * T166：JD 正文入库前的<b>唯一</b>净化入口（detail 与 raw_fallback 共用这一层）。
+     *
+     * <p>调用点只有两处 —— {@link #resolveJdText} 的 description 分支与
+     * {@link #jdFromRawText}（后者同时被日常入库和 T165 的本地提取回填复用），
+     * 所以"入库洗过、回填没洗"这种分叉在结构上就不成立。
+     *
+     * <p>顺序是<b>先洗标签再截断</b>：反过来会按"带标签的长度"截到 16000，
+     * 把一条 15500 字带 6000 字标签的正文多切掉一截正文。
+     */
+    private String prepareJdText(String raw) {
+        return truncate(htmlToPlainText(raw), MAX_JD_TEXT_CHARS);
+    }
+
+    /**
+     * T166：把一段可能带 HTML 的 JD 洗成纯文本。
+     *
+     * <p>口径：块级标签 → 换行，其余标签剥掉，常见实体反转义，行内空白折叠，
+     * 连续空行 ≤2 个换行。**只删标签与排版噪声，不动正文文字**。
+     *
+     * <p><b>为什么外层是一个"跑到不动点"的循环</b>：实体反转义可能再造出标签或实体
+     * （{@code &lt;div&gt;} 一轮后是真的 {@code <div>}，{@code &amp;nbsp;} 一轮后是
+     * {@code &nbsp;}）。只跑一轮，则"洗一次"与"洗两次"结果不同 —— 一次性回填的
+     * "跑第二次 updated=0"就变成了运气，而不是性质。这里最多三轮收敛，实测一轮即稳定，
+     * 三轮是给"实体套实体"留的余量，不是常态开销。
+     *
+     * <p>包级可见（不是 private）：一次性回填 {@code T166JdHtmlBackfillTest} 与单测
+     * 必须调用**同一个实现**，否则回填洗的和入库洗的是两份逻辑，验收等于没验。
+     */
+    static String htmlToPlainText(String raw) {
+        if (raw == null || raw.isEmpty()) {
+            return raw;
+        }
+        String current = raw;
+        for (int round = 0; round < 3; round++) {
+            String next = htmlToPlainTextOnce(current);
+            if (next.equals(current)) {
+                return next;
+            }
+            current = next;
+        }
+        return current;
+    }
+
+    /** {@link #htmlToPlainText} 的单轮实现（保证 {@code f(f(x)) == f(x)} 由外层收敛负责）。 */
+    private static String htmlToPlainTextOnce(String text) {
+        // 标记字符是内部用的，正文里真的有就先去干净，免得和边界标记混淆
+        String s = text.replace(String.valueOf(JD_LINE_BREAK), "")
+                .replace(String.valueOf(JD_PARA_BREAK), "");
+        s = JD_HTML_COMMENT_PATTERN.matcher(s).replaceAll("");
+        // ① 块级标签 → 边界标记（先不写死 \n，见 JD_LINE_BREAK 注释）
+        s = replaceBlockTags(s);
+        // ② 相邻边界合成一个（段落级优先）
+        Matcher run = JD_TAG_BREAK_RUN_PATTERN.matcher(s);
+        StringBuilder merged = new StringBuilder(s.length());
+        while (run.find()) {
+            String hit = run.group();
+            run.appendReplacement(merged, Matcher.quoteReplacement(
+                    hit.indexOf(JD_PARA_BREAK) >= 0 ? "\n\n" : "\n"));
+        }
+        run.appendTail(merged);
+        s = merged.toString();
+        // ③ 其余标签整体剥掉（含属性），标签内的文字保留
+        s = JD_ANY_TAG_PATTERN.matcher(s).replaceAll("");
+        // ④ 单个边界标记落地
+        s = s.replace(String.valueOf(JD_PARA_BREAK), "\n\n")
+                .replace(String.valueOf(JD_LINE_BREAK), "\n");
+        // ⑤ 实体反转义
+        s = decodeHtmlEntities(s);
+        // ⑥ 换行归一 + 逐行去首尾空白、行内多空格折叠
+        s = s.replace("\r\n", "\n").replace('\r', '\n');
+        String[] lines = s.split("\n", -1);
+        StringBuilder sb = new StringBuilder(s.length());
+        for (String line : lines) {
+            String cleaned = JD_INLINE_SPACE_PATTERN.matcher(line).replaceAll(" ").trim();
+            if (sb.length() > 0) {
+                sb.append('\n');
+            }
+            sb.append(cleaned);
+        }
+        // ⑦ 连续空行折叠到最多 1 个空行（≤2 个换行），再去掉整体首尾空白
+        s = JD_BLANK_LINES_PATTERN.matcher(sb.toString()).replaceAll("\n\n");
+        return s.trim();
+    }
+
+    /**
+     * T166：块级标签按"它是哪种边界"打标记。
+     *
+     * <p>三档语义：{@code td/th} 是行内单元格（换成空格，别把一行表格拆散）；
+     * {@code div/li/tr} 是行边界；{@code p/标题/引用} 是段落边界（留一个空行）。
+     * {@code br} 是最硬的换行，直接写 {@code \n}。
+     */
+    private static String replaceBlockTags(String text) {
+        Matcher matcher = JD_BLOCK_TAG_PATTERN.matcher(text);
+        StringBuilder out = new StringBuilder(text.length());
+        while (matcher.find()) {
+            boolean closing = !matcher.group(1).isEmpty();
+            String tag = matcher.group(2).toLowerCase(Locale.ROOT);
+            String replacement;
+            if ("br".equals(tag) || "hr".equals(tag)) {
+                replacement = "\n";
+            } else if ("td".equals(tag) || "th".equals(tag)) {
+                replacement = " ";
+            } else if (JD_PARAGRAPH_TAGS.contains(tag)) {
+                replacement = String.valueOf(JD_PARA_BREAK);
+            } else if (JD_LINE_TAGS.contains(tag)) {
+                // 条目类：开标签断行、闭标签不断 —— 相邻条目之间正好一个换行
+                replacement = closing ? "" : String.valueOf(JD_LINE_BREAK);
+            } else {
+                // div / ul / ol / table / section / …：容器两侧都算边界，靠合并兜住重复
+                replacement = String.valueOf(JD_LINE_BREAK);
+            }
+            matcher.appendReplacement(out, Matcher.quoteReplacement(replacement));
+        }
+        matcher.appendTail(out);
+        return out.toString();
+    }
+
+    /** T166：单遍实体反转义；不认识的实体<b>原样保留</b>（宁可留着让人看见，也不要悄悄吃掉）。 */
+    private static String decodeHtmlEntities(String text) {
+        Matcher matcher = JD_ENTITY_PATTERN.matcher(text);
+        StringBuilder out = new StringBuilder(text.length());
+        while (matcher.find()) {
+            String body = matcher.group(1);
+            String replacement = JD_NAMED_ENTITIES.get(body.toLowerCase(Locale.ROOT));
+            if (replacement == null && body.startsWith("#")) {
+                replacement = decodeNumericEntity(body);
+            }
+            matcher.appendReplacement(out,
+                    Matcher.quoteReplacement(replacement == null ? matcher.group(0) : replacement));
+        }
+        matcher.appendTail(out);
+        return out.toString();
+    }
+
+    /** 数字实体（{@code &#160;} / {@code &#xA0;}）；越界或代理区返回 null（保持原样）。 */
+    private static String decodeNumericEntity(String body) {
+        try {
+            boolean hex = body.length() > 2
+                    && (body.charAt(1) == 'x' || body.charAt(1) == 'X');
+            int codePoint = hex
+                    ? Integer.parseInt(body.substring(2), 16)
+                    : Integer.parseInt(body.substring(1));
+            if (codePoint <= 0 || codePoint > Character.MAX_CODE_POINT
+                    || (codePoint >= Character.MIN_SURROGATE && codePoint <= Character.MAX_SURROGATE)) {
+                return null;
+            }
+            return new String(Character.toChars(codePoint));
+        } catch (NumberFormatException e) {
+            return null;
+        }
     }
 
     private void appendIfNotBlank(StringBuilder sb, String label, String value) {
