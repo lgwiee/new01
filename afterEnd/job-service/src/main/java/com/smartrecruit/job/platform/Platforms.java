@@ -51,6 +51,22 @@ public final class Platforms {
             "zhilian", ZHILIAN
     );
 
+    /**
+     * 规范 key → 给人看的平台名（T168）。
+     *
+     * <p>只有<b>展示</b>用（额度超限文案"今日【猎聘】详情页已用 300/300"、
+     * 管理端额度条）。<b>不要</b>拿它去写库或比对 —— 库里存的是 {@link #BOSS} 这类规范 key，
+     * 两者混用就会变成"按 '猎聘' 查不到 platform='liepin' 的行"。
+     *
+     * <p>放这里而不是各调用点自己写一份：额度文案、前端额度条、日志三处都要显示平台名，
+     * 抄三份就会出现"BOSS" / "BOSS直聘" / "boss" 三种写法同时出现在同一个页面上。
+     */
+    private static final Map<String, String> DISPLAY_NAMES = Map.of(
+            BOSS, "BOSS直聘",
+            LIEPIN, "猎聘",
+            ZHILIAN, "智联招聘"
+    );
+
     private Platforms() {
     }
 
@@ -71,5 +87,16 @@ public final class Platforms {
     /** 是否是我们认识（已登记）的平台名。用于"要不要报错"的判断，不用于查表。 */
     public static boolean isKnown(String platform) {
         return ALIASES.containsKey(platform == null ? "" : platform.trim().toLowerCase(Locale.ROOT));
+    }
+
+    /**
+     * 平台显示名（BOSS直聘 / 猎聘 / 智联招聘），仅用于展示。
+     *
+     * <p>未登记的平台原样返回（小写规范化后）—— <b>不要</b>回落到"BOSS直聘"：
+     * 那会让一个配置写错的第四平台在额度文案里冒充 BOSS，排查时彻底找不到方向。
+     */
+    public static String displayName(String platform) {
+        String key = normalize(platform);
+        return DISPLAY_NAMES.getOrDefault(key, key);
     }
 }

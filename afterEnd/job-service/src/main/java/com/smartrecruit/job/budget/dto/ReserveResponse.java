@@ -12,6 +12,15 @@ public class ReserveResponse {
 
     private LocalDate budgetDate;
 
+    /**
+     * 这笔额度记在哪个平台上（T168）。
+     *
+     * <p>回显给调用方，是因为调用方可能传的是别名（{@code zhipin}），
+     * 而账上记的是规范名（{@code boss}）。让"我传的"和"实际记的"能对上看，
+     * 排查"额度到底记到哪去了"时不用再去翻库。
+     */
+    private String platform;
+
     private int listPagesReserved;
 
     private int detailPagesReserved;

@@ -7,11 +7,13 @@ import com.smartrecruit.job.budget.CrawlDailyBudget;
 import com.smartrecruit.job.budget.CrawlDailyBudgetMapper;
 import com.smartrecruit.job.budget.CrawlPageReservation;
 import com.smartrecruit.job.budget.CrawlPageReservationMapper;
+import com.smartrecruit.job.budget.dto.BudgetOverview;
 import com.smartrecruit.job.budget.dto.BudgetReconcileMismatch;
 import com.smartrecruit.job.budget.dto.BudgetSnapshot;
 import com.smartrecruit.job.budget.dto.ReserveRequest;
 import com.smartrecruit.job.budget.dto.ReserveResponse;
 import com.smartrecruit.job.budget.dto.SettleResponse;
+import com.smartrecruit.job.platform.Platforms;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -27,7 +29,7 @@ import java.util.UUID;
 import java.util.stream.Collectors;
 
 /**
- * 每日采集页数额度实现（T147）。
+ * 每日采集页数额度实现（T147；T168 起<b>按平台分账</b>）。
  *
  * <h3>为什么两个方法都是 {@code REQUIRES_NEW}</h3>
  * <b>预占必须立刻提交</b>：调用它的是"提交采集任务"的请求线程，
@@ -42,15 +44,31 @@ import java.util.stream.Collectors;
  * 以后有人把它改成受检异常的那一天 —— 那天额度就会"扣了但没记"）。
  *
  * <h3>并发为什么不会超支</h3>
- * 三句话：① 先 {@code ensureRow} 保证当天那行一定存在；② {@code SELECT ... FOR UPDATE}
+ * 三句话：① 先 {@code ensureRow} 保证当天那一行一定存在；② {@code SELECT ... FOR UPDATE}
  * 锁住它；③ 在锁内做"余额够不够"的判断与扣减。第二个线程会阻塞在第 ②，
  * 等第一个提交后才读到扣减后的数 —— 于是"只剩 1 页、两个线程各要 1 页"
  * 必然是"一个成功、一个拿到 0/150 的余额被拒"。
+ *
+ * <h3>T168：锁的是"某平台那一行"，不是"这一天"</h3>
+ * 锁粒度从 (user, date) 变成 (user, date, platform)。这既是"三平台互不影响"的
+ * 实现细节，也是它的<b>定义</b>：如果还锁在 (user, date) 上，BOSS 的预占会挡住
+ * 智联的预占 —— 页面上看起来是两本账，实际行为还是共用一把锁。
  */
 @Slf4j
 @Service
 @RequiredArgsConstructor
 public class CrawlBudgetServiceImpl implements CrawlBudgetService {
+
+    /**
+     * 管理端额度条要展示的平台，<b>顺序固定</b>。
+     *
+     * <p>只有这三个：它们是 {@code Platforms} 里登记过的全部平台。
+     * 库里若出现第四种 platform（配置写错、手工插入），不会被这里列出来 ——
+     * 刻意的，因为"额度条上突然多一行未知平台"会让管理员以为系统出了新功能。
+     * 那种行会在 {@link #reconcile} 里照常核对，不静默丢。
+     */
+    private static final List<String> DISPLAY_PLATFORMS =
+            List.of(Platforms.BOSS, Platforms.LIEPIN, Platforms.ZHILIAN);
 
     private final CrawlDailyBudgetMapper budgetMapper;
     private final CrawlPageReservationMapper reservationMapper;
@@ -68,32 +86,38 @@ public class CrawlBudgetServiceImpl implements CrawlBudgetService {
         }
 
         Long userId = request.getUserId() == null ? 0L : request.getUserId();
+        // T168：平台先归一（zhipin → boss），再进 key。整条链路（账本/预占单/文案/日志）
+        // 只用这一个值，不在中途再转换一次 —— 转两次必然有一次忘了转。
+        String platform = Platforms.normalize(request.getPlatform());
         LocalDate today = LocalDate.now(properties.zoneId());
 
-        // ① 保证当天那行存在 —— 没有行就没有东西可锁（见 Mapper#ensureRow 的说明）。
-        budgetMapper.ensureRow(userId, today);
-        // ② 锁住这一天。事务提交/回滚前，别的预占线程会阻塞在这一句上。
-        CrawlDailyBudget row = budgetMapper.selectForUpdate(userId, today);
+        // ① 保证当天那一行存在 —— 没有行就没有东西可锁（见 Mapper#ensureRow 的说明）。
+        budgetMapper.ensureRow(userId, today, platform);
+        // ② 锁住这一天的这个平台。事务提交/回滚前，别的预占线程会阻塞在这一句上。
+        CrawlDailyBudget row = budgetMapper.selectForUpdate(userId, today, platform);
         if (row == null) {
             // 理论上不可达：ensureRow 刚插入过。真到了这里说明有更强的问题（表被清空/权限），
             // 宁可报错也不要"当作 0 已用"继续 —— 那等于额度校验失效。
-            throw new IllegalStateException("额度账本行不存在（user=" + userId + ", date=" + today + "），拒绝在无账本状态下预占");
+            throw new IllegalStateException("额度账本行不存在（user=" + userId + ", date=" + today
+                    + ", platform=" + platform + "），拒绝在无账本状态下预占");
         }
 
-        int listLimit = properties.getListPagesPerDay();
-        int detailLimit = properties.getDetailPagesPerDay();
+        int listLimit = properties.listLimitOf(platform);
+        int detailLimit = properties.detailLimitOf(platform);
         int listUsed = nz(row.getListPagesUsed());
         int detailUsed = nz(row.getDetailPagesUsed());
 
-        // ③ 锁内判断：不足就直接拒绝，文案必须带数字（工单要求"拒绝文案必须带数字"）。
+        // ③ 锁内判断：不足就直接拒绝，文案必须带数字（工单要求"拒绝文案必须带数字"）
+        //    且带平台名（T168：三本账分开了，不写平台名就不知道是哪个平台满了 ——
+        //    "今日详情页已用 150/150"在分平台之后是一句歧义话）。
         if (properties.isEnabled()) {
             if (listUsed + needList > listLimit) {
                 throw new BudgetRefusedException(BudgetRefusedException.DAILY_LIMIT,
-                        refusal("列表页", listUsed, listLimit, needList));
+                        refusal(platform, "列表页", listUsed, listLimit, needList));
             }
             if (detailUsed + needDetail > detailLimit) {
                 throw new BudgetRefusedException(BudgetRefusedException.DAILY_LIMIT,
-                        refusal("详情页", detailUsed, detailLimit, needDetail));
+                        refusal(platform, "详情页", detailUsed, detailLimit, needDetail));
             }
         }
 
@@ -104,6 +128,7 @@ public class CrawlBudgetServiceImpl implements CrawlBudgetService {
         reservation.setReservationId(UUID.randomUUID().toString().replace("-", ""));
         reservation.setUserId(userId);
         reservation.setBudgetDate(today);
+        reservation.setPlatform(platform);
         reservation.setListPagesReserved(needList);
         reservation.setDetailPagesReserved(needDetail);
         reservation.setListPagesUsed(0);
@@ -117,6 +142,7 @@ public class CrawlBudgetServiceImpl implements CrawlBudgetService {
         ReserveResponse response = new ReserveResponse();
         response.setReservationId(reservation.getReservationId());
         response.setBudgetDate(today);
+        response.setPlatform(platform);
         response.setListPagesReserved(needList);
         response.setDetailPagesReserved(needDetail);
         response.setListPagesLimit(listLimit);
@@ -125,8 +151,10 @@ public class CrawlBudgetServiceImpl implements CrawlBudgetService {
         response.setDetailPagesRemaining(Math.max(0, detailLimit - (detailUsed + needDetail)));
         response.setEnforcementEnabled(properties.isEnabled());
 
-        log.info("[T147] 预占成功：user={}, date={}, 列表 {}/{}（剩 {}）, 详情 {}/{}（剩 {}）, purpose={}, ref={}, id={}",
-                userId, today, needList, listLimit, response.getListPagesRemaining(),
+        log.info("[T168] 预占成功：user={}, date={}, 平台={}（{}）, 列表 {}/{}（剩 {}）, 详情 {}/{}（剩 {}）, "
+                        + "purpose={}, ref={}, id={}",
+                userId, today, platform, Platforms.displayName(platform),
+                needList, listLimit, response.getListPagesRemaining(),
                 needDetail, detailLimit, response.getDetailPagesRemaining(),
                 reservation.getPurpose(), reservation.getTaskRef(), reservation.getReservationId());
         return response;
@@ -149,6 +177,11 @@ public class CrawlBudgetServiceImpl implements CrawlBudgetService {
                     "预占单不存在：" + reservationId + "（可能已被清理，或调用方拿错了单号）");
         }
 
+        // T168：结算的账本行由**预占单自己**决定，不由调用方传 —— 调用方传平台就意味着
+        // 它有机会把一张猎聘单结算到 boss 那一行（退错账），而这里没有校验能发现它。
+        // 预占单在 reserve 时就把平台记下了，那是唯一可信的来源。
+        String platform = Platforms.normalize(reservation.getPlatform());
+
         // ② 幂等：已结算/已标记未上报的单，直接返回当前事实，绝不二次退款。
         if (!Integer.valueOf(CrawlPageReservation.STATUS_RESERVED).equals(reservation.getStatus())) {
             SettleResponse idempotent = view(reservation);
@@ -156,8 +189,9 @@ public class CrawlBudgetServiceImpl implements CrawlBudgetService {
             // remaining 必须按**当前账本**回填，不能留 0：
             // 前端拿这份响应渲染"今天还剩 N 页"，留 0 会显示成"额度用光了"，
             // 而真相是"这张单早就结完了，额度可能还有一大半"。
-            fillRemaining(idempotent, reservation.getUserId(), reservation.getBudgetDate());
-            log.info("[T147] 重复结算被忽略：id={}, 当前状态={}", reservationId, reservation.getStatus());
+            fillRemaining(idempotent, reservation.getUserId(), reservation.getBudgetDate(), platform);
+            log.info("[T168] 重复结算被忽略：id={}, 平台={}, 当前状态={}",
+                    reservationId, platform, reservation.getStatus());
             return idempotent;
         }
 
@@ -178,7 +212,7 @@ public class CrawlBudgetServiceImpl implements CrawlBudgetService {
         //    要么采集端上报口径变了，要么有人在手改上报数据。两种都必须人工看一眼。
         if (actualList > reservedList || actualDetail > reservedDetail) {
             throw new BudgetRefusedException(BudgetRefusedException.BROWSER_REPORT_INVALID,
-                    "上报页数超过预占：列表 " + actualList + "/" + reservedList
+                    "上报页数超过预占（平台 " + Platforms.displayName(platform) + "）：列表 " + actualList + "/" + reservedList
                             + "，详情 " + actualDetail + "/" + reservedDetail
                             + "。拒绝结算且不退回额度（按预占全额计），请检查采集端上报口径");
         }
@@ -186,10 +220,11 @@ public class CrawlBudgetServiceImpl implements CrawlBudgetService {
         int refundList = reservedList - actualList;
         int refundDetail = reservedDetail - actualDetail;
 
-        // ⑤ 退回差额（行锁仍在预算行上 —— 这里按 (user, date) 重新锁一次，
+        // ⑤ 退回差额（行锁仍在预算行上 —— 这里按 (user, date, platform) 重新锁一次，
         //    因为 finish 的事务与 reserve 不是同一个，不能假设自己已经持有那把锁）。
-        budgetMapper.ensureRow(reservation.getUserId(), reservation.getBudgetDate());
-        CrawlDailyBudget row = budgetMapper.selectForUpdate(reservation.getUserId(), reservation.getBudgetDate());
+        budgetMapper.ensureRow(reservation.getUserId(), reservation.getBudgetDate(), platform);
+        CrawlDailyBudget row = budgetMapper.selectForUpdate(
+                reservation.getUserId(), reservation.getBudgetDate(), platform);
         if (row != null && (refundList > 0 || refundDetail > 0)) {
             budgetMapper.decrease(row.getId(), refundList, refundDetail);
         }
@@ -208,41 +243,73 @@ public class CrawlBudgetServiceImpl implements CrawlBudgetService {
         SettleResponse response = view(reservation);
         response.setListPagesRefunded(refundList);
         response.setDetailPagesRefunded(refundDetail);
-        response.setListPagesRemaining(Math.max(0, properties.getListPagesPerDay() - listUsedAfter));
-        response.setDetailPagesRemaining(Math.max(0, properties.getDetailPagesPerDay() - detailUsedAfter));
+        response.setListPagesRemaining(Math.max(0, properties.listLimitOf(platform) - listUsedAfter));
+        response.setDetailPagesRemaining(Math.max(0, properties.detailLimitOf(platform) - detailUsedAfter));
 
-        log.info("[T147] 结算完成：id={}, 列表 {}/{}（退 {}）, 详情 {}/{}（退 {}）, 剩余 列表 {} / 详情 {}",
-                reservationId, actualList, reservedList, refundList, actualDetail, reservedDetail, refundDetail,
+        log.info("[T168] 结算完成：id={}, 平台={}, 列表 {}/{}（退 {}）, 详情 {}/{}（退 {}）, 剩余 列表 {} / 详情 {}",
+                reservationId, platform, actualList, reservedList, refundList, actualDetail, reservedDetail, refundDetail,
                 response.getListPagesRemaining(), response.getDetailPagesRemaining());
         return response;
     }
 
     @Override
-    public BudgetSnapshot snapshot(Long userId) {
+    public BudgetSnapshot snapshot(Long userId, String platform) {
         Long uid = userId == null ? 0L : userId;
+        String key = Platforms.normalize(platform);
         LocalDate today = LocalDate.now(properties.zoneId());
-        CrawlDailyBudget row = budgetMapper.selectByUserAndDate(uid, today);
+        CrawlDailyBudget row = budgetMapper.selectByUserAndDate(uid, today, key);
 
         int listUsed = row == null ? 0 : nz(row.getListPagesUsed());
         int detailUsed = row == null ? 0 : nz(row.getDetailPagesUsed());
-        int listLimit = properties.getListPagesPerDay();
-        int detailLimit = properties.getDetailPagesPerDay();
+        int listLimit = properties.listLimitOf(key);
+        int detailLimit = properties.detailLimitOf(key);
 
         BudgetSnapshot snapshot = new BudgetSnapshot();
         snapshot.setUserId(uid);
         snapshot.setBudgetDate(today);
+        snapshot.setPlatform(key);
+        snapshot.setPlatformLabel(Platforms.displayName(key));
         snapshot.setListPagesLimit(listLimit);
         snapshot.setDetailPagesLimit(detailLimit);
         snapshot.setListPagesUsed(listUsed);
         snapshot.setDetailPagesUsed(detailUsed);
         snapshot.setListPagesRemaining(Math.max(0, listLimit - listUsed));
         snapshot.setDetailPagesRemaining(Math.max(0, detailLimit - detailUsed));
-        snapshot.setReservingCount(reservationMapper.countByUserAndDate(uid, today,
+        snapshot.setReservingCount(reservationMapper.countByUserAndDate(uid, today, key,
                 CrawlPageReservation.STATUS_RESERVED));
-        snapshot.setUnreportedCount(reservationMapper.countByUserAndDate(uid, today,
+        snapshot.setUnreportedCount(reservationMapper.countByUserAndDate(uid, today, key,
                 CrawlPageReservation.STATUS_UNREPORTED));
         snapshot.setEnforcementEnabled(properties.isEnabled());
         return snapshot;
+    }
+
+    @Override
+    public BudgetOverview overview(Long userId) {
+        Long uid = userId == null ? 0L : userId;
+
+        List<BudgetSnapshot> platforms = DISPLAY_PLATFORMS.stream()
+                .map(p -> snapshot(uid, p))
+                .collect(Collectors.toList());
+
+        // 顶层旧字段取 boss：改造前那一本账主要就是 BOSS 在花（BOSS 也是唯一有风控红线的平台），
+        // 所以"旧接口看到的值 = 改造前那个池子的值"，前端不改也不会显示成 0。
+        BudgetSnapshot boss = platforms.get(0);
+
+        BudgetOverview overview = new BudgetOverview();
+        overview.setUserId(uid);
+        overview.setBudgetDate(boss.getBudgetDate());
+        overview.setPlatform(boss.getPlatform());
+        overview.setListPagesLimit(boss.getListPagesLimit());
+        overview.setDetailPagesLimit(boss.getDetailPagesLimit());
+        overview.setListPagesUsed(boss.getListPagesUsed());
+        overview.setDetailPagesUsed(boss.getDetailPagesUsed());
+        overview.setListPagesRemaining(boss.getListPagesRemaining());
+        overview.setDetailPagesRemaining(boss.getDetailPagesRemaining());
+        overview.setReservingCount(boss.getReservingCount());
+        overview.setUnreportedCount(boss.getUnreportedCount());
+        overview.setEnforcementEnabled(boss.isEnforcementEnabled());
+        overview.setPlatforms(platforms);
+        return overview;
     }
 
     @Override
@@ -254,7 +321,7 @@ public class CrawlBudgetServiceImpl implements CrawlBudgetService {
         if (rows > 0) {
             // 刻意用 info 而不是 warn：这是"清扫"不是"故障"。
             // 但它一定意味着**额度被真实消耗掉了**，所以要打出来，方便和"今天怎么少了 15 页"对上账。
-            log.info("[T147] 标记 {} 张超时未上报的预占单（超过 {} 分钟），额度不退回", rows, minutes);
+            log.info("[T168] 标记 {} 张超时未上报的预占单（超过 {} 分钟），额度不退回", rows, minutes);
         }
         return rows;
     }
@@ -274,6 +341,10 @@ public class CrawlBudgetServiceImpl implements CrawlBudgetService {
      * </pre>
      * 后者涵盖"预占中"与"未上报"两种状态——它们的额度都冻结在预占单上，
      * 账本 used 本来就记全额（这是刻意的反绕过设计，不是 bug）。
+     *
+     * <p>T168：上式<b>按 (user, date, platform) 逐本账各算一遍</b>。
+     * 把三个平台加总后再比是错的 —— 加总恰好会掩盖"猎聘的单结算到了 boss 那一行"
+     * 这种最需要被发现的错账（总额对得上，两本账各错一半）。
      *
      * <h3>两种漂移</h3>
      * <ul>
@@ -297,16 +368,20 @@ public class CrawlBudgetServiceImpl implements CrawlBudgetService {
         List<CrawlDailyBudget> rows = budgetMapper.selectByDate(date);
         List<CrawlPageReservation> reservations = reservationMapper.selectByBudgetDate(date);
 
-        // 按 user 聚合当天的预占单（budgetDate 已过滤为 date，按 userId 分组即可）。
-        Map<Long, List<CrawlPageReservation>> byUser = reservations.stream()
-                .collect(Collectors.groupingBy(r -> r.getUserId() == null ? 0L : r.getUserId()));
+        // 按 (user, platform) 聚合当天的预占单 —— 与账本的唯一键同一个维度。
+        // key 用字符串拼接而不是自定义 record：这个 Map 只在方法内活着，
+        // 为它引入一个只为对账存在的类型，不如让 key 一眼能看懂。
+        Map<String, List<CrawlPageReservation>> byUserPlatform = reservations.stream()
+                .collect(Collectors.groupingBy(r -> ledgerKey(r.getUserId(), r.getPlatform())));
 
         LocalDateTime now = LocalDateTime.now(properties.zoneId());
         List<BudgetReconcileMismatch> mismatches = new ArrayList<>();
 
         for (CrawlDailyBudget row : rows) {
             Long userId = row.getUserId() == null ? 0L : row.getUserId();
-            List<CrawlPageReservation> userRes = byUser.getOrDefault(userId, List.of());
+            String platform = Platforms.normalize(row.getPlatform());
+            List<CrawlPageReservation> userRes = byUserPlatform.getOrDefault(
+                    ledgerKey(userId, platform), List.of());
 
             int expectedList = 0;
             int expectedDetail = 0;
@@ -339,6 +414,7 @@ public class CrawlBudgetServiceImpl implements CrawlBudgetService {
                 BudgetReconcileMismatch m = new BudgetReconcileMismatch();
                 m.setUserId(userId);
                 m.setBudgetDate(date);
+                m.setPlatform(platform);
                 m.setListPagesExpected(expectedList);
                 m.setListPagesActual(actualList);
                 m.setDetailPagesExpected(expectedDetail);
@@ -360,15 +436,16 @@ public class CrawlBudgetServiceImpl implements CrawlBudgetService {
 
                 mismatches.add(m);
                 // 核心产物：发现差集必须打 WARN，额度账本最怕慢慢漂。
-                log.warn("[T147][对账] 额度账本漂移：user={}, date={} → {}", userId, date, m.getReason());
+                log.warn("[T168][对账] 额度账本漂移：user={}, date={}, platform={} → {}",
+                        userId, date, platform, m.getReason());
             }
         }
 
         if (mismatches.isEmpty()) {
-            log.info("[T147][对账] date={} 额度账本一致，无漂移（共核对 {} 行账本 / {} 张预占单）",
+            log.info("[T168][对账] date={} 额度账本一致，无漂移（共核对 {} 行账本 / {} 张预占单）",
                     date, rows.size(), reservations.size());
         } else {
-            log.warn("[T147][对账] date={} 发现 {} 处漂移", date, mismatches.size());
+            log.warn("[T168][对账] date={} 发现 {} 处漂移", date, mismatches.size());
         }
         return mismatches;
     }
@@ -376,36 +453,46 @@ public class CrawlBudgetServiceImpl implements CrawlBudgetService {
     // ---------- 内部 ----------
 
     /**
-     * 拒绝文案：必须带数字（工单原文示例）。
+     * 拒绝文案：必须带数字<b>和平台名</b>（工单原文示例：{@code 今日【猎聘】详情页已用 300/300，本次需要 10 页…}）。
      *
-     * <p>格式刻意写成 {@code 今日详情页已用 132/150，本次需要 15 页，请明天再试或减少条数}：
-     * ① "已用/上限"让人一眼知道差多少；② "本次需要"让人知道砍到多少条能过；
-     * ③ 给出下一步动作，而不是让用户自己猜。
+     * <p>格式的四个要素，每一个都在解决一个具体问题：
+     * ① <b>平台名</b>——分平台之后"今日详情页已用 150/150"是歧义话，是哪个平台满了？
+     *    不加这一项，用户只会去调另一个平台的参数；
+     * ② "已用/上限"——一眼看出差多少；
+     * ③ "本次需要"——知道砍到多少条能过；
+     * ④ 下一步动作——而不是让用户自己猜。
      */
-    private static String refusal(String label, int used, int limit, int need) {
+    private static String refusal(String platform, String label, int used, int limit, int need) {
         int remaining = Math.max(0, limit - used);
-        return "今日" + label + "已用 " + used + "/" + limit
+        return "今日【" + Platforms.displayName(platform) + "】" + label + "已用 " + used + "/" + limit
                 + "，本次需要 " + need + " 页，请明天再试或减少条数"
                 + "（当前剩余 " + remaining + " 页）";
     }
 
     /**
-     * 把某一日的"剩余额度"填进响应（只读，不加锁）。
+     * 把某一日某平台的"剩余额度"填进响应（只读，不加锁）。
      *
      * <p>只用于「幂等重放」这种不需要精确一致性的场景：真正的结算路径是在持有行锁的
      * 事务里算的，这里再锁一次没有意义，反而会拉长事务。
      */
-    private void fillRemaining(SettleResponse response, Long userId, LocalDate date) {
-        CrawlDailyBudget row = budgetMapper.selectByUserAndDate(userId == null ? 0L : userId, date);
+    private void fillRemaining(SettleResponse response, Long userId, LocalDate date, String platform) {
+        CrawlDailyBudget row = budgetMapper.selectByUserAndDate(userId == null ? 0L : userId, date, platform);
         int listUsed = row == null ? 0 : nz(row.getListPagesUsed());
         int detailUsed = row == null ? 0 : nz(row.getDetailPagesUsed());
-        response.setListPagesRemaining(Math.max(0, properties.getListPagesPerDay() - listUsed));
-        response.setDetailPagesRemaining(Math.max(0, properties.getDetailPagesPerDay() - detailUsed));
+        response.setListPagesRemaining(Math.max(0, properties.listLimitOf(platform) - listUsed));
+        response.setDetailPagesRemaining(Math.max(0, properties.detailLimitOf(platform) - detailUsed));
     }
 
-    private SettleResponse view(CrawlPageReservation reservation) {        SettleResponse response = new SettleResponse();
+    /** 账本与预占单共用的聚合 key：user + platform（date 已在查询里过滤过）。 */
+    private static String ledgerKey(Long userId, String platform) {
+        return (userId == null ? 0L : userId) + "|" + Platforms.normalize(platform);
+    }
+
+    private SettleResponse view(CrawlPageReservation reservation) {
+        SettleResponse response = new SettleResponse();
         response.setReservationId(reservation.getReservationId());
-        response.setStatus(reservation.getStatus());
+        response.setPlatform(Platforms.normalize(reservation.getPlatform()));
+        response.setStatus(nz(reservation.getStatus()));
         response.setListPagesReserved(nz(reservation.getListPagesReserved()));
         response.setDetailPagesReserved(nz(reservation.getDetailPagesReserved()));
         response.setListPagesUsed(nz(reservation.getListPagesUsed()));

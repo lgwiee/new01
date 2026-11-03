@@ -1577,6 +1577,7 @@ public class JobIngestServiceImpl implements JobIngestService {
         // T147：先预占再跑。同步入口跑在请求线程里，预占失败会直接抛到 Controller，
         // 由它翻成"今日详情页已用 132/150…"——任务根本不会启动，也就不存在"跑了一半没额度"。
         // T165：预占条数改成"预计真的会打平台详情页的条数"（见 platformBoundCount）。
+        // T168：并且按平台分组 —— 一个批次可以跨平台，一本账装不下三种上限。
         runSafely(targets, state, reserveForBackfill(platformBoundCount(targets), state.taskId()));
         return toResponse(state);
     }
@@ -1591,9 +1592,10 @@ public class JobIngestServiceImpl implements JobIngestService {
         // T147：预占同样在**请求线程**里做，且在建任务之后 —— 预占单要能反查到 taskId。
         // 失败时把这个刚建的状态标成 aborted 再抛：前端如果已经在轮询，
         // 打开进度页能看到"额度不足，任务未启动：…"，而不是一个永远 running 的幽灵任务。
-        ReserveResponse hold;
+        List<ReserveResponse> hold;
         try {
             // T165：与同步入口同一口径（本地提取的条目不占详情页额度）。
+            // T168：按平台分开预占（智联那一组通常直接是空 map —— 它一条详情都不打）。
             hold = reserveForBackfill(platformBoundCount(targets), state.taskId());
         } catch (RuntimeException e) {
             state.finish(JdBackfillTaskStatus.ABORTED, abbreviate("额度不足，任务未启动：" + e.getMessage(), 300));
@@ -1634,12 +1636,12 @@ public class JobIngestServiceImpl implements JobIngestService {
     // ---------- T147：每日额度 预占 / 结算 ----------
 
     /**
-     * T165：本批<b>预计真的会发一次平台详情请求</b>的条数（= 该预占的详情页数）。
+     * T165：本批<b>预计真的会发一次平台详情请求</b>的条数，<b>按平台分开</b>（= 每个平台该预占的详情页数）。
      *
      * <p><b>为什么不能直接用 {@code targets.size()}</b>：T165 起回填里多了一支
      * "一条请求都不发"的路径（智联：本地从 raw_text 提取）。按条数预占等于
-     * 让一次<b>零消耗</b>的任务先占掉 448 页额度 —— 今日详情页上限只有 150（配置项），
-     * 于是这类批次会被自己的预占拒掉，报"今日详情页已用 0/150，本次需要 448 页"。
+     * 让一次<b>零消耗</b>的任务先占掉 448 页额度 —— 详情页上限只有 150（配置项），
+     * 于是这类批次会被自己的预占拒掉，报"今日【BOSS直聘】详情页已用 0/150，本次需要 448 页"。
      * 这条文案本身没有错，但它描述的成本根本不存在。
      *
      * <p>两处排除，都是<b>确定性</b>的（不是估算）：
@@ -1648,6 +1650,16 @@ public class JobIngestServiceImpl implements JobIngestService {
      *   <li>平台没有详情端点的行 —— 走 {@link #runLocalRawExtraction}，一次请求都不发。</li>
      * </ul>
      *
+     * <p><b>T168：为什么必须按平台分组，而不是只给一个总数</b>：
+     * 一个回填批次<b>可以跨平台</b>（{@code jobIds} 直接指定时，库里 boss/猎聘/智联的行会混在一批）。
+     * 只算总数就只能预占一本账 —— 一本账装不下三种上限（60/150、120/300、120/150），
+     * 而且会把"智联那一批 0 成本的 JD"算成猎聘的开销。分组之后：
+     * 智联那组根本不会被预占（它一条详情都不打），boss 组按 boss 的额度卡，
+     * 猎聘组按猎聘的额度卡 —— 三本账各管各的。
+     *
+     * <p>返回 {@link LinkedHashMap}：顺序稳定（按目标出现顺序），
+     * 结算时"多平台批次依次冲抵"要依赖这个顺序才能可复现。
+     *
      * <p><b>为什么这里要 catch 住能力探测的异常</b>：本方法在预占之前跑，而
      * {@code scraperRegistry.require()} 对未知平台会抛。那个异常以前发生在
      * {@code runBatch} 里面（由 {@code runSafely} 收成 aborted + 明细），
@@ -1655,8 +1667,8 @@ public class JobIngestServiceImpl implements JobIngestService {
      * 所以探测失败时<b>按"会花页数"计</b>（宁可多占，不可少占 —— 与结算的
      * "宁可少干活，不可超支"同方向），异常仍留在原来的位置抛。
      */
-    private int platformBoundCount(List<JdBackfillTarget> targets) {
-        int count = 0;
+    private Map<String, Integer> platformBoundCount(List<JdBackfillTarget> targets) {
+        Map<String, Integer> counts = new LinkedHashMap<>();
         for (JdBackfillTarget target : targets) {
             if (target.getJdLen() != null && target.getJdLen() >= JD_MIN_LENGTH) {
                 continue;
@@ -1668,9 +1680,11 @@ public class JobIngestServiceImpl implements JobIngestService {
             } catch (RuntimeException e) {
                 // 未知平台 / 适配器缺失：算作"要花页数"，让它在 runBatch 里照原样报错
             }
-            count++;
+            // 归一到规范名再计数：目标行的 source 可能是 zhipin 这种别名，
+            // 而额度账本按 boss 记 —— 不归一就会预占到一个永远对不上的平台名上。
+            counts.merge(Platforms.normalize(target.getSource()), 1, Integer::sum);
         }
-        return count;
+        return counts;
     }
 
     /**
@@ -1686,24 +1700,69 @@ public class JobIngestServiceImpl implements JobIngestService {
      * "今天还能刷几页列表"这个数字变得不可预测 —— 而列表页额度是给**采集任务**用的。
      * 代价是回填的定位搜索不计费，这一点在报告里明确写出。
      *
-     * @param targetCount 预计会打平台详情的条数（T165：{@link #platformBoundCount}，
-     *                    不是 {@code targets.size()} —— 见那个方法的注释）
-     * @param taskRef     回填任务 id，仅用于让预占单能反查到任务
-     * @return null = 没有要花的页数（空批 / 全走本地提取），调用方按"无预占"处理
+     * @param counts  每个平台预计会打平台详情的条数（T165/T168：{@link #platformBoundCount}，
+     *                不是 {@code targets.size()} —— 见那个方法的注释）。key 是规范平台名。
+     * @param taskRef 回填任务 id，仅用于让预占单能反查到任务
+     * @return 空列表 = 没有要花的页数（空批 / 全走本地提取），调用方按"无预占"处理
      */
-    private ReserveResponse reserveForBackfill(int targetCount, String taskRef) {
-        if (targetCount <= 0) {
+    private List<ReserveResponse> reserveForBackfill(Map<String, Integer> counts, String taskRef) {
+        if (counts == null || counts.isEmpty()) {
             // 空批：没有要花的页数。**不要**在这里发一张 0 页的预占单 ——
             // 服务端会拒绝（预占页数不能都为 0），而且空单只会让账本变脏。
-            return null;
+            return List.of();
         }
-        ReserveRequest request = new ReserveRequest();
-        request.setListPages(0);
-        request.setDetailPages(targetCount);
-        request.setPurpose("backfill");
-        request.setTaskRef(taskRef);
-        request.setUserId(currentUserId());
-        return crawlBudgetService.reserve(request);
+        List<ReserveResponse> holds = new ArrayList<>();
+        Long userId = currentUserId();
+        try {
+            for (Map.Entry<String, Integer> entry : counts.entrySet()) {
+                int detailPages = entry.getValue() == null ? 0 : entry.getValue();
+                if (detailPages <= 0) {
+                    continue;
+                }
+                ReserveRequest request = new ReserveRequest();
+                // T168：每个平台一张预占单。一张单只能对一个平台结算，
+                // 混在一张单里就没有"退回哪个平台"的答案了。
+                request.setPlatform(entry.getKey());
+                request.setListPages(0);
+                request.setDetailPages(detailPages);
+                request.setPurpose("backfill");
+                request.setTaskRef(taskRef);
+                request.setUserId(userId);
+                ReserveResponse hold = crawlBudgetService.reserve(request);
+                if (hold != null) {
+                    // 单测里 crawlBudgetService 是 mock，默认返回 null —— 这里跳过而不是塞 null，
+                    // 免得结算时对 null 解引用（那会变成"测试里全是 NPE"的噪声）。
+                    holds.add(hold);
+                }
+            }
+        } catch (RuntimeException e) {
+            // 多平台批次的中途失败：前面几个平台已经预占成功、额度已经扣了，
+            // 而整批**一条都不会跑**（异常会一路抛到 Controller，任务不启动）。
+            // 不退回去的话，这些额度会一直扣到明天零点 —— 用户只看到"今天额度莫名其妙少了一截"。
+            releaseQuietly(holds, taskRef);
+            throw e;
+        }
+        return holds;
+    }
+
+    /**
+     * 把已预占但决定不跑的单原样退回（失败只记日志，不掩盖原始异常）。
+     *
+     * <p>用 {@code finish(id, 0, 0)} 而不是"删单"：预占单是审计痕迹，
+     * 删掉就查不出"这笔额度曾经被占用过又退回来了"。结算成 0 页 = 全额退回且留痕。
+     */
+    private void releaseQuietly(List<ReserveResponse> holds, String taskRef) {
+        for (ReserveResponse hold : holds) {
+            try {
+                crawlBudgetService.finish(hold.getReservationId(), 0, 0);
+                log.info("[T168] 回填未启动，已退回预占额度：taskId={}, 平台={}, 详情 {} 页, 预占单={}",
+                        taskRef, hold.getPlatform(), hold.getDetailPagesReserved(), hold.getReservationId());
+            } catch (RuntimeException e) {
+                log.warn("[T168] 回填未启动，但退回预占失败（额度按预占全额计，不退回）："
+                                + "taskId={}, 平台={}, 预占单={}, 原因={}",
+                        taskRef, hold.getPlatform(), hold.getReservationId(), e.getMessage());
+            }
+        }
     }
 
     /**
@@ -1719,25 +1778,51 @@ public class JobIngestServiceImpl implements JobIngestService {
      * {@code BROWSER_REPORT_INVALID}（实际 > 预占），而那本该是"有人在改上报数据"的告警 ——
      * 不能让它被一条正常的降级路径常态化污染。所以这里封顶到预占数，
      * 并**在日志里如实写出**"内部计数超了"，不掩盖。
+     *
+     * <p><b>T168：多平台批次怎么把"总实际用量"分摊到几张单上</b>：
+     * 状态里只有<b>一个</b>总数（{@code detailCalls}），没有"这一条是哪个平台的详情"。
+     * 所以按预占单的顺序依次冲抵：每张单最多结到自己的预占数，剩下的给下一张。
+     * 这样做的三条性质：
+     * <ul>
+     *   <li><b>总额守恒</b>：Σ 本次结算 = min(总数, Σ 预占)，一分不多一分不少；</li>
+     *   <li><b>不越界</b>：单平台结算不超过自己的预占（否则会被服务端判成"上报超过预占"）；</li>
+     *   <li><b>可复现</b>：顺序由 {@code platformBoundCount} 的 LinkedHashMap 决定，
+     *       同样的输入永远得到同样的分摊结果。</li>
+     * </ul>
+     * 已知的局限：单平台批次之外，"谁多花了几条"无法精确归因（可能把猎聘的
+     * 第 11 条算到了智联头上）。这不会造成超支，只影响"退款退到哪个平台"的精度；
+     * 要做到精确归因得让采集端按平台回报详情次数，那是另一件事（记在报告里）。
      */
-    private void settleQuietly(JdBackfillTaskRegistry.TaskState state, ReserveResponse hold) {
-        if (hold == null) {
+    private void settleQuietly(JdBackfillTaskRegistry.TaskState state, List<ReserveResponse> holds) {
+        if (holds == null || holds.isEmpty()) {
             return;
         }
         JdBackfillTaskStatus snapshot = state.snapshot();
         int counted = snapshot.getDetailCalls();
-        int reserved = hold.getDetailPagesReserved();
-        int actual = Math.min(counted, reserved);
-        if (counted > reserved) {
-            log.warn("[T147] 回填内部详情计数 {} 超过预占 {}（降级路径会一次多取几条），"
-                            + "按预占全额结算、不退款：taskId={}, reservationId={}",
-                    counted, reserved, state.taskId(), hold.getReservationId());
+        int totalReserved = holds.stream().mapToInt(ReserveResponse::getDetailPagesReserved).sum();
+        if (counted > totalReserved) {
+            StringBuilder detail = new StringBuilder();
+            for (ReserveResponse hold : holds) {
+                if (detail.length() > 0) {
+                    detail.append(',');
+                }
+                detail.append(hold.getPlatform()).append(':').append(hold.getDetailPagesReserved());
+            }
+            log.warn("[T168] 回填内部详情计数 {} 超过预占合计 {}（降级路径会一次多取几条），"
+                            + "按预占全额结算、不退款：taskId={}, 各平台预占={}",
+                    counted, totalReserved, state.taskId(), detail);
         }
-        try {
-            crawlBudgetService.finish(hold.getReservationId(), 0, actual);
-        } catch (RuntimeException e) {
-            log.warn("[T147] 结算失败，额度按预占全额计（不退回）：taskId={}, reservationId={}, 原因={}",
-                    state.taskId(), hold.getReservationId(), e.getMessage());
+        int remaining = Math.min(counted, totalReserved);
+        for (ReserveResponse hold : holds) {
+            int reserved = hold.getDetailPagesReserved();
+            int actual = Math.min(reserved, Math.max(0, remaining));
+            remaining -= actual;
+            try {
+                crawlBudgetService.finish(hold.getReservationId(), 0, actual);
+            } catch (RuntimeException e) {
+                log.warn("[T168] 结算失败，额度按预占全额计（不退回）：taskId={}, 平台={}, 预占单={}, 原因={}",
+                        state.taskId(), hold.getPlatform(), hold.getReservationId(), e.getMessage());
+            }
         }
     }
 
@@ -1773,7 +1858,7 @@ public class JobIngestServiceImpl implements JobIngestService {
      * 中断原因"，而且已写进库的 JD 有效（每条独立提交），重跑幂等。
      */
     private void runSafely(List<JdBackfillTarget> targets, JdBackfillTaskRegistry.TaskState state,
-                          ReserveResponse hold) {
+                          List<ReserveResponse> holds) {
         long startedAt = System.currentTimeMillis();
         try {
             runBatch(targets, state);
@@ -1785,7 +1870,7 @@ public class JobIngestServiceImpl implements JobIngestService {
             // T147：**无论成功、中断还是异常**都要结算。
             // 放在 finally 的理由很直接：漏结算 = 预占的额度永远退不回来，
             // 而"额度用光了"这种事用户只会觉得是系统坏了，不会想到"上次任务崩了没退钱"。
-            settleQuietly(state, hold);
+            settleQuietly(state, holds);
         }
         JdBackfillTaskStatus snapshot = state.snapshot();
         log.info("[T113] 回填结束 task={} 状态={} 完成={}/{} 成功={} 跳过={} 未找到={} 失败={} 搜索={}次 详情={}条 耗时={}s",

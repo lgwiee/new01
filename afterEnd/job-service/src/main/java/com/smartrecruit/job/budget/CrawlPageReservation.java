@@ -41,6 +41,20 @@ public class CrawlPageReservation {
     /** 预占所属日。跨日不可复用同一张预占单。 */
     private LocalDate budgetDate;
 
+    /**
+     * 这张单占的是<b>哪个平台</b>的额度（T168）。
+     *
+     * <p><b>为什么结算要靠它</b>：结算的语义是"把差额退回<b>原来扣的那一行</b>"。
+     * 额度账本已经是 (user, date, platform) 三列唯一，如果预占单不记平台，
+     * 一张猎聘单结算时只能退回……哪儿？回落到 boss 就等于"把猎聘的额度退给了 BOSS"，
+     * 退得越多，两边账错得越离谱，而且错法是"一个平台越来越宽、另一个越来越紧"，
+     * 恰好是最难从日志里看出来的那种。
+     *
+     * <p>默认 {@code boss}：改造前的单子（存量行）都属于那个共用池，
+     * 而那个池子的上限本来就是按 BOSS 定的，记在 boss 头上语义正确。
+     */
+    private String platform;
+
     private Integer listPagesReserved;
 
     private Integer detailPagesReserved;

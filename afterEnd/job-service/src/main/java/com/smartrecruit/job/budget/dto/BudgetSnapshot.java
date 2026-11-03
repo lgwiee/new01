@@ -4,13 +4,24 @@ import lombok.Data;
 
 import java.time.LocalDate;
 
-/** 当日额度快照（T147）：给管理端显示"今天还能采多少"。 */
+/** 当日额度快照（T147）：给管理端显示"这个平台今天还能采多少"。 */
 @Data
 public class BudgetSnapshot {
 
     private Long userId;
 
     private LocalDate budgetDate;
+
+    /**
+     * 这份快照属于哪个平台（T168）。
+     *
+     * <p>没有它的话，前端拿到一个数组根本分不清哪一条是猎聘、哪一条是智联 ——
+     * 而"哪个平台还剩多少"恰恰是这个接口唯一要回答的问题。
+     */
+    private String platform;
+
+    /** 平台显示名（BOSS直聘 / 猎聘 / 智联招聘），给前端直接渲染，避免前端再抄一份映射。 */
+    private String platformLabel;
 
     private int listPagesLimit;
 

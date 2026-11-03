@@ -3,7 +3,7 @@ package com.smartrecruit.job.budget.dto;
 import lombok.Data;
 
 /**
- * 预占请求（T147）。
+ * 预占请求（T147；T168 起带平台）。
  *
  * <p>页数由**调用方**换算好再传，服务端不再从"条数"推算：
  * 列表页与详情页的换算口径绑定平台（BOSS 15/页、智联 20/页、猎聘 40/页），
@@ -11,6 +11,16 @@ import lombok.Data;
  */
 @Data
 public class ReserveRequest {
+
+    /**
+     * 平台（T168）：{@code boss} / {@code liepin} / {@code zhilian}（写成 {@code zhipin} 也认，会被归一）。
+     *
+     * <p><b>这个字段决定这笔额度记到哪本账上，所以不能省</b>：
+     * 三个平台的上限不同（BOSS 60/150 是风控红线，猎聘 120/300，智联 120/150），
+     * 而且必须互不占用。缺省（null/空白）按 {@code Platforms.DEFAULT}（boss）处理 ——
+     * 那是改造前的唯一口径，兜底到它不会凭空放宽任何人的额度。
+     */
+    private String platform;
 
     /** 本次要预占的列表页数（可为 0：回填任务没有列表页）。 */
     private int listPages;

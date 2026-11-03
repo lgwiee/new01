@@ -38,13 +38,20 @@ public interface CrawlPageReservationMapper extends BaseMapper<CrawlPageReservat
             + "WHERE status = 0 AND created_at < #{before}")
     int markUnreported(@Param("before") LocalDateTime before, @Param("now") LocalDateTime now);
 
-    /** 当天该用户的预占单数量（按状态过滤；status 为 null 时不过滤）。 */
+    /**
+     * 当天该用户<b>某平台</b>的预占单数量（按状态过滤；status 为 null 时不过滤）。
+     *
+     * <p>T168 起必须带 platform：三个平台各自"预占中几张单"，是额度条上
+     * "这 150 里有 120 是正在跑的"那句解释的来源。跨平台加总只会给出
+     * 一个"看起来很多但不知道是谁花的"数字。
+     */
     @Select("<script>SELECT COUNT(*) FROM crawl_page_reservation "
-            + "WHERE user_id = #{userId} AND budget_date = #{budgetDate} "
+            + "WHERE user_id = #{userId} AND budget_date = #{budgetDate} AND platform = #{platform} "
             + "<if test='status != null'>AND status = #{status}</if>"
             + "</script>")
     int countByUserAndDate(@Param("userId") Long userId,
                            @Param("budgetDate") LocalDate budgetDate,
+                           @Param("platform") String platform,
                            @Param("status") Integer status);
 
     /** 对账用：读取某一天的全部预占单（只读，不加锁）。 */

@@ -20,6 +20,15 @@ public class BudgetReconcileMismatch {
     private LocalDate budgetDate;
 
     /**
+     * 漂移发生在哪个平台的账上（T168）。
+     *
+     * <p>对账的最小单位是 (user, date, platform) 三元组。只报 user+date 的话，
+     * "BOSS 少记了 3 页、猎聘多记了 3 页"会被报成"没有漂移"（合计相等）——
+     * 而那正是最该被抓住的错账。
+     */
+    private String platform;
+
+    /**
      * 按不变量算出"账本 should be 的已用量"：
      * 已结算单记实际用量，未结算单（预占中/未上报）记全额预占量。
      */

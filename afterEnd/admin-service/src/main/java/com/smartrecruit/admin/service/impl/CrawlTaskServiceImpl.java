@@ -258,10 +258,15 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
         // T147：先预占额度，再建任务。
         // 顺序不能反 —— 反过来就是"任务已建、额度不足"时留一条永远跑不动的任务行，
         // 而且用户看到的是一个"运行中"却什么都不干的任务。预占失败直接抛，
-        // AdminController 会把它翻成 400 + 那句带数字的文案（"今日详情页已用 132/150…"）。
+        // AdminController 会把它翻成 400 + 那句带数字的文案（"今日【BOSS直聘】详情页已用 132/150…"）。
+        //
+        // T168：平台必须一起传 —— 三个平台是**三本账**（BOSS 60/150、猎聘 120/300、智联 120/150），
+        // 不传就会被记到 boss 那本上，于是"抓猎聘"会消耗 BOSS 的风控额度，
+        // 昨晚正是这么把 BOSS 挤到一条都跑不了的。
+        // 这里传的是采集端的叫法（zhipin/zhilian/liepin），job-service 侧统一归一成规范名。
         int listPagesToReserve = pages;
         int detailPagesToReserve = withDetail ? targetCount : 0;
-        BudgetHold hold = reserveBudget(listPagesToReserve, detailPagesToReserve, authorization);
+        BudgetHold hold = reserveBudget(listPagesToReserve, detailPagesToReserve, platform, authorization);
 
         CrawlTask task = new CrawlTask();
         task.setQuery(request.getQuery().trim());
@@ -1004,12 +1009,17 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
      *
      * <p><b>额度服务不可达时直接拒绝启动任务</b>，不"先跑起来再说"：
      * 闸门连不上就放行，等于没有闸门 —— 而这一批会真实消耗平台风控额度。
+     *
+     * @param platform 采集平台（zhipin/zhilian/liepin）。<b>T168 起必传</b>：
+     *                 三个平台是三本账，不传就等于把猎聘的开销记到 BOSS 头上。
+     *                 归一（zhipin→boss）由 job-service 侧做，本服务不自带第二套映射表。
      */
-    private BudgetHold reserveBudget(int listPages, int detailPages, String authorization) {
+    private BudgetHold reserveBudget(int listPages, int detailPages, String platform, String authorization) {
         if (listPages <= 0 && detailPages <= 0) {
             return null;
         }
         Map<String, Object> body = new HashMap<>();
+        body.put("platform", platform);
         body.put("listPages", listPages);
         body.put("detailPages", detailPages);
         body.put("purpose", "crawl");
@@ -1032,8 +1042,8 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
         String reservationId = String.valueOf(data.getOrDefault("reservationId", ""));
         int listReserved = intOf(data, "listPagesReserved");
         int detailReserved = intOf(data, "detailPagesReserved");
-        log.info("[T147] 采集任务已预占额度：列表 {} 页（今日剩 {}），详情 {} 页（今日剩 {}），预占单={}",
-                listReserved, intOf(data, "listPagesRemaining"),
+        log.info("[T168] 采集任务已预占额度：平台={}, 列表 {} 页（该平台今日剩 {}），详情 {} 页（该平台今日剩 {}），预占单={}",
+                platform, listReserved, intOf(data, "listPagesRemaining"),
                 detailReserved, intOf(data, "detailPagesRemaining"), reservationId);
         return new BudgetHold(reservationId, listReserved, detailReserved);
     }

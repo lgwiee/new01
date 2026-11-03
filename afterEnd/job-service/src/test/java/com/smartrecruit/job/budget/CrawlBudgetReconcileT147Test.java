@@ -143,6 +143,7 @@ class CrawlBudgetReconcileT147Test {
         row.setId(id);
         row.setUserId(userId);
         row.setBudgetDate(date);
+        row.setPlatform("boss");
         row.setListPagesUsed(listUsed);
         row.setDetailPagesUsed(detailUsed);
         return row;
@@ -156,6 +157,7 @@ class CrawlBudgetReconcileT147Test {
         r.setReservationId(id);
         r.setUserId(userId);
         r.setBudgetDate(date);
+        r.setPlatform("boss");
         r.setListPagesReserved(listReserved);
         r.setDetailPagesReserved(detailReserved);
         r.setListPagesUsed(listUsed);

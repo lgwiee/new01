@@ -14,6 +14,9 @@ public class SettleResponse {
 
     private String reservationId;
 
+    /** 这张单属于哪个平台（T168）：差额退的是这个平台的那一行账本。 */
+    private String platform;
+
     /** 1=已结算；2=已标为未上报（此时不会有本次调用，只用于展示）。 */
     private int status;
 

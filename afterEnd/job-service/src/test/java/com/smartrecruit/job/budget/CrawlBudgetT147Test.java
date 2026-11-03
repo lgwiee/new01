@@ -66,14 +66,14 @@ class CrawlBudgetT147Test {
     @Test
     @DisplayName("用例1 超限拒绝：今日详情已用 140/150，再要 15 页 → DAILY_LIMIT，且文案带数字")
     void reserve_refused_when_exceeding_daily_limit() {
-        when(budgetMapper.selectForUpdate(7L, TODAY)).thenReturn(budgetRow(10L, 7L, TODAY, 0, 140));
+        when(budgetMapper.selectForUpdate(7L, TODAY, "boss")).thenReturn(budgetRow(10L, 7L, TODAY, 0, 140));
 
         ReserveRequest request = reserveRequest(7L, 0, 15);
         BudgetRefusedException e = assertThrows(BudgetRefusedException.class, () -> service.reserve(request));
 
         assertEquals(BudgetRefusedException.DAILY_LIMIT, e.getCode());
         // 工单原文要求的文案形状：已用 + 上限 + 本次需要 + 下一步动作
-        assertTrue(e.getMessage().contains("今日详情页已用 140/150"), "实际文案：" + e.getMessage());
+        assertTrue(e.getMessage().contains("今日【BOSS直聘】详情页已用 140/150"), "实际文案：" + e.getMessage());
         assertTrue(e.getMessage().contains("本次需要 15 页"), "实际文案：" + e.getMessage());
         assertTrue(e.getMessage().contains("请明天再试或减少条数"), "实际文案：" + e.getMessage());
 
@@ -85,7 +85,7 @@ class CrawlBudgetT147Test {
     @Test
     @DisplayName("用例1b 列表页与详情页是两个独立计数器：详情满不影响列表")
     void reserve_uses_separate_counters() {
-        when(budgetMapper.selectForUpdate(7L, TODAY)).thenReturn(budgetRow(10L, 7L, TODAY, 0, 150));
+        when(budgetMapper.selectForUpdate(7L, TODAY, "boss")).thenReturn(budgetRow(10L, 7L, TODAY, 0, 150));
 
         ReserveResponse ok = service.reserve(reserveRequest(7L, 2, 0));
 
@@ -99,7 +99,7 @@ class CrawlBudgetT147Test {
     @DisplayName("用例1c 0 页预占直接拒绝（不留空单）")
     void reserve_rejects_zero_pages() {
         assertThrows(IllegalArgumentException.class, () -> service.reserve(reserveRequest(7L, 0, 0)));
-        verify(budgetMapper, never()).ensureRow(anyLong(), any());
+        verify(budgetMapper, never()).ensureRow(anyLong(), any(), any());
     }
 
     // ---------- 用例 2：跨日拒绝 ----------
@@ -163,7 +163,7 @@ class CrawlBudgetT147Test {
     void finish_refunds_difference() {
         CrawlPageReservation reservation = reservation("r-ok", TODAY, 2, 10);
         when(reservationMapper.selectForUpdate("r-ok")).thenReturn(reservation);
-        when(budgetMapper.selectForUpdate(7L, TODAY)).thenReturn(budgetRow(10L, 7L, TODAY, 1, 6));
+        when(budgetMapper.selectForUpdate(7L, TODAY, "boss")).thenReturn(budgetRow(10L, 7L, TODAY, 1, 6));
 
         SettleResponse response = service.finish("r-ok", 1, 6);
 
@@ -213,7 +213,7 @@ class CrawlBudgetT147Test {
     @DisplayName("用例5d 总开关关闭：照记账但不拦（enforcementEnabled=false）")
     void disabled_enforcement_still_books_but_never_refuses() {
         properties.setEnabled(false);
-        when(budgetMapper.selectForUpdate(7L, TODAY)).thenReturn(budgetRow(10L, 7L, TODAY, 60, 150));
+        when(budgetMapper.selectForUpdate(7L, TODAY, "boss")).thenReturn(budgetRow(10L, 7L, TODAY, 60, 150));
 
         ReserveResponse ok = service.reserve(reserveRequest(7L, 5, 20));
 
@@ -237,6 +237,7 @@ class CrawlBudgetT147Test {
         row.setId(id);
         row.setUserId(userId);
         row.setBudgetDate(date);
+        row.setPlatform("boss");
         row.setListPagesUsed(listUsed);
         row.setDetailPagesUsed(detailUsed);
         return row;
@@ -247,6 +248,7 @@ class CrawlBudgetT147Test {
         r.setReservationId(id);
         r.setUserId(7L);
         r.setBudgetDate(date);
+        r.setPlatform("boss");
         r.setListPagesReserved(listReserved);
         r.setDetailPagesReserved(detailReserved);
         r.setListPagesUsed(0);

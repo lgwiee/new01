@@ -136,7 +136,7 @@ class CrawlBudgetConcurrencyT147Test {
         System.out.println("[T147并发2] 结果=" + outcome);
         assertEquals(0, outcome.successes(), "15 > 剩余 5，两个都必须失败");
         assertEquals(2, outcome.refusals());
-        assertTrue(outcome.messages().stream().allMatch(m -> m.contains("今日详情页已用 145/150")),
+        assertTrue(outcome.messages().stream().allMatch(m -> m.contains("今日【BOSS直聘】详情页已用 145/150")),
                 "拒绝文案必须带数字，实际：" + outcome.messages());
         assertEquals(145, usedDetailPages(), "两次都失败时账本一分不扣");
         assertEquals(0, reservationCount(), "失败不应留下预占单");
@@ -234,8 +234,11 @@ class CrawlBudgetConcurrencyT147Test {
     private void seed(int listUsed, int detailUsed) throws SQLException {
         try (Connection connection = DriverManager.getConnection(URL, USER, PASSWORD);
              PreparedStatement ps = connection.prepareStatement(
-                     "INSERT INTO crawl_daily_budget (user_id, budget_date, list_pages_used, detail_pages_used) "
-                             + "VALUES (?, ?, ?, ?) "
+                     // T168：唯一键含 platform，造数必须显式写 'boss'；
+                     // 不写也能跑（列默认就是 boss），但显式写出来才能证明
+                     // "这次的 150 就是 BOSS 那一本账上的"。
+                     "INSERT INTO crawl_daily_budget (user_id, budget_date, platform, list_pages_used, detail_pages_used) "
+                             + "VALUES (?, ?, 'boss', ?, ?) "
                              + "ON DUPLICATE KEY UPDATE list_pages_used = ?, detail_pages_used = ?")) {
             ps.setLong(1, TEST_USER);
             ps.setDate(2, java.sql.Date.valueOf(TODAY));
@@ -250,7 +253,7 @@ class CrawlBudgetConcurrencyT147Test {
     private int usedDetailPages() throws SQLException {
         try (Connection connection = DriverManager.getConnection(URL, USER, PASSWORD);
              PreparedStatement ps = connection.prepareStatement(
-                     "SELECT detail_pages_used FROM crawl_daily_budget WHERE user_id = ? AND budget_date = ?")) {
+                     "SELECT detail_pages_used FROM crawl_daily_budget WHERE user_id = ? AND budget_date = ? AND platform = 'boss'")) {
             ps.setLong(1, TEST_USER);
             ps.setDate(2, java.sql.Date.valueOf(TODAY));
             try (ResultSet rs = ps.executeQuery()) {
@@ -289,6 +292,8 @@ class CrawlBudgetConcurrencyT147Test {
     private static ReserveRequest reserveRequest(String purpose, int listPages, int detailPages, String taskRef) {
         ReserveRequest request = new ReserveRequest();
         request.setUserId(TEST_USER);
+        // T168：并发用例全部跑在 BOSS 那一本账上（"只剩 N 页"说的是 boss 的上限 150）。
+        request.setPlatform("boss");
         request.setListPages(listPages);
         request.setDetailPages(detailPages);
         request.setPurpose(purpose);

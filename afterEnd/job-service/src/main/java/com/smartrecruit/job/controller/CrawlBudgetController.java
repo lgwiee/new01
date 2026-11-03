@@ -5,7 +5,7 @@ import com.smartrecruit.common.result.ResultCode;
 import com.smartrecruit.common.security.TokenAuth;
 import com.smartrecruit.job.budget.BudgetRefusedException;
 import com.smartrecruit.job.budget.CrawlBudgetService;
-import com.smartrecruit.job.budget.dto.BudgetSnapshot;
+import com.smartrecruit.job.budget.dto.BudgetOverview;
 import com.smartrecruit.job.budget.dto.FinishRequest;
 import com.smartrecruit.job.budget.dto.ReserveRequest;
 import com.smartrecruit.job.budget.dto.ReserveResponse;
@@ -31,7 +31,7 @@ import org.springframework.web.bind.annotation.RestController;
  *
  * <h3>为什么拒绝也回 HTTP 200</h3>
  * 本项目主口径：前端 {@code request.js} 只在 HTTP ≥ 400 时 reject，
- * 走主口径才能把 body.message 原样显示出来（"今日详情页已用 132/150…"）。
+ * 走主口径才能把 body.message 原样显示出来（"今日【猎聘】详情页已用 300/300…"）。
  * 若回 429，前端拿到的是一个异常对象，文案还得再拼一次 —— 而拼出来的东西
  * 一定不如后端那句准。业务码仍用 429/400 区分"额度不足"与"参数错"。
  */
@@ -43,11 +43,21 @@ public class CrawlBudgetController {
 
     private final CrawlBudgetService crawlBudgetService;
 
-    /** 今天还剩多少（列表页 / 详情页两套）。 */
+    /**
+     * 今天还剩多少 —— <b>按平台各一份</b>（T168）。
+     *
+     * <h3>为什么不是直接返回数组</h3>
+     * 旧前端读的是 {@code data.listPagesRemaining} 这种扁平字段。把 data 换成数组，
+     * 旧页面上的额度条会立刻变成 {@code undefined/undefined} —— 比不显示更糟，
+     * 因为它看起来像"额度是 0"。所以返回 {@link BudgetOverview}：顶层旧字段照旧
+     * （值取 boss），数组放在 {@code platforms} 里。见该 DTO 的注释。
+     *
+     * <p>平台顺序由服务端定死（boss → liepin → zhilian），前端按数组渲染即可。
+     */
     @GetMapping
-    public Result<BudgetSnapshot> snapshot(
+    public Result<BudgetOverview> snapshot(
             @RequestHeader(value = "Authorization", required = false) String authorization) {
-        return Result.success(crawlBudgetService.snapshot(userIdOf(authorization)));
+        return Result.success(crawlBudgetService.overview(userIdOf(authorization)));
     }
 
     /** 预占。额度不足时回 body.code=429 + 带数字的文案。 */

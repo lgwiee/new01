@@ -210,13 +210,41 @@ const loadTasks = async () => {
 }
 
 /**
- * T147：今日额度（列表页 / 详情页两套）。
+ * 今日额度（T147；T168 起<b>按平台各一份</b>）。
  *
  * <p>为什么要显示：额度是<b>预占制</b> —— 提交那一刻就扣掉了，跑完才退差额。
- * 不显示的话，用户只会看到"提交被拒：今日详情页已用 132/150"，
+ * 不显示的话，用户只会看到"提交被拒：今日【BOSS直聘】详情页已用 132/150"，
  * 却不知道这 132 是怎么来的（大部分是正在跑的任务预占的）。
+ *
+ * <p>T168 为什么必须拆成三条：上限是<b>平台属性</b>（BOSS 60/150 是风控红线、
+ * 猎聘 120/300、智联 120/150），三本账互不占用。只显示一条总数的话，
+ * 用户看到"详情 150/150"会以为三个平台都不能采了 —— 而实际上可能只是 BOSS 满了，
+ * 猎聘和智联还有大把额度。
  */
 const budget = ref(null)
+
+/**
+ * 要渲染的额度条目。
+ *
+ * <p>兼容两种响应形状：新后端给 {@code platforms[]}（T168），老后端只有顶层扁平字段。
+ * 老形状时合成一条 boss —— 这与后端的兼容口径一致（顶层字段本来就取 boss），
+ * 于是"前端先上线、后端还没重启"这种中间状态不会白屏。
+ */
+const budgetPlatforms = computed(() => {
+  const data = budget.value
+  if (!data) return []
+  if (Array.isArray(data.platforms) && data.platforms.length) return data.platforms
+  return [{
+    platform: 'boss',
+    platformLabel: 'BOSS直聘',
+    listPagesLimit: data.listPagesLimit,
+    detailPagesLimit: data.detailPagesLimit,
+    listPagesUsed: data.listPagesUsed,
+    detailPagesUsed: data.detailPagesUsed,
+    listPagesRemaining: data.listPagesRemaining,
+    detailPagesRemaining: data.detailPagesRemaining
+  }]
+})
 
 const loadBudget = async () => {
   try {
@@ -252,8 +280,14 @@ const handleStart = async () => {
     if (res.code === 200) {
       ElMessage.success('采集任务已启动')
       await loadTasks()
+      // T168：启动会立刻预占额度，额度条必须跟着变 ——
+      // 否则用户看到的是"还剩 150"，点两下又被告知"已用 90/150"，两句话互相打脸。
+      loadBudget()
     } else {
       ElMessage.error(res.message || '启动采集失败')
+      // 被拒（额度不足/参数错）也刷一次：这次拒绝恰恰说明账变了（或者本来就快满了），
+      // 不刷新的话额度条会继续显示一个"看起来还能跑"的数字。
+      loadBudget()
     }
   } catch (e) {
     ElMessage.error(pickError(e, '启动采集失败'))
@@ -278,6 +312,8 @@ const handleStop = async (task) => {
     if (res.code === 200) {
       ElMessage.success('已请求停止，当前页处理完即结束')
       await loadTasks()
+      // T168：停止后任务会结算并退回差额，额度条要能看到"额度回来了"。
+      loadBudget()
     } else {
       ElMessage.error(res.message || '停止失败')
     }
@@ -855,11 +891,25 @@ onBeforeUnmount(() => {
       <div class="spider-control__cardTitle">
         采集记录
         <!-- T147：今日额度。两个数字必须分开显示 —— 列表页与详情页的风控风险差一个量级，
-             合成一个"今天还剩 40 页"会让人以为再打 40 条详情也没事。 -->
-        <span v-if="budget" class="spider-control__budget">
-          今日额度：列表 {{ budget.listPagesRemaining }}/{{ budget.listPagesLimit }}
-          · 详情 {{ budget.detailPagesRemaining }}/{{ budget.detailPagesLimit }}
-          <span v-if="budget.enforcementEnabled === false" class="spider-control__budget--off">（额度校验已关闭）</span>
+             合成一个"今天还剩 40 页"会让人以为再打 40 条详情也没事。
+             T168：再按平台分成三条 —— 上限是平台属性（BOSS 60/150 是风控红线、
+             猎聘 120/300、智联 120/150），三本账互不占用。只显示一条总数的话，
+             "详情 150/150"会让人以为三个平台都停了，实际可能只是 BOSS 满了。 -->
+        <span v-if="budgetPlatforms.length" class="spider-control__budget">
+          <span class="spider-control__budgetTitle">今日额度</span>
+          <span
+            v-for="p in budgetPlatforms"
+            :key="p.platform"
+            class="spider-control__budgetChip"
+            :class="{ 'spider-control__budgetChip--tight': p.detailPagesRemaining <= 0 || p.listPagesRemaining <= 0 }"
+            :title="`${p.platformLabel}：列表已用 ${p.listPagesUsed}/${p.listPagesLimit}，详情已用 ${p.detailPagesUsed}/${p.detailPagesLimit}`"
+          >
+            <span class="spider-control__budgetChipName">{{ p.platformLabel }}</span>
+            列表 {{ p.listPagesUsed }}/{{ p.listPagesLimit }}
+            · 详情 {{ p.detailPagesUsed }}/{{ p.detailPagesLimit }}
+            <span class="spider-control__budgetChipLeft">剩 {{ p.listPagesRemaining }}/{{ p.detailPagesRemaining }}</span>
+          </span>
+          <span v-if="budget && budget.enforcementEnabled === false" class="spider-control__budget--off">（额度校验已关闭）</span>
         </span>
         <el-button text :icon="RefreshRight" class="spider-control__refresh" @click="loadTasks">刷新</el-button>
       </div>
@@ -1246,6 +1296,9 @@ onBeforeUnmount(() => {
 
 .spider-control__cardTitle {
   display: flex;
+  /* T168：额度条从一条变成三条（boss/liepin/zhilian），窄屏时必须能换行，
+     否则 chip 会被挤出卡片、或者把"刷新"按钮顶到看不见的地方。 */
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   font-size: 15px;
@@ -1264,12 +1317,56 @@ onBeforeUnmount(() => {
 }
 
 /* T147：今日额度提示。放在卡片标题里而不是新开一张卡 —— 它是一句状态说明，
-   不值得占一整块版面；但也不能省，否则"提交被拒"时用户不知道额度去哪了。 */
+   不值得占一整块版面；但也不能省，否则"提交被拒"时用户不知道额度去哪了。
+   T168：一条变三条（boss/liepin/zhilian），用 chip 排开；标题栏是 flex，会自动换行。 */
 .spider-control__budget {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
   margin-left: 12px;
   font-size: 12px;
   font-weight: 400;
   color: #78716c;
+}
+
+.spider-control__budgetTitle {
+  color: #a8a29e;
+}
+
+/* 每个平台一枚 chip。"已用/上限"是给人算的，"剩"是给人直接用的 ——
+   两者都给，是因为"150/150"要脑子转一下才知道是没额度了，而"剩 0"不用。 */
+.spider-control__budgetChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: #f5f5f4;
+  border: 1px solid #e7e5e4;
+  white-space: nowrap;
+}
+
+.spider-control__budgetChipName {
+  font-weight: 600;
+  color: #57534e;
+}
+
+.spider-control__budgetChipLeft {
+  color: #a8a29e;
+}
+
+/* 触顶（任一计数器剩 0）：标红 —— 红色只给"这个平台现在一条都跑不了"，
+   不做成"用了 80% 就变黄"的渐进色，那种告警看久了会麻木。 */
+.spider-control__budgetChip--tight {
+  background: #fef2f2;
+  border-color: #fecaca;
+  color: #b91c1c;
+}
+
+.spider-control__budgetChip--tight .spider-control__budgetChipName,
+.spider-control__budgetChip--tight .spider-control__budgetChipLeft {
+  color: #b91c1c;
 }
 
 .spider-control__budget--off {
