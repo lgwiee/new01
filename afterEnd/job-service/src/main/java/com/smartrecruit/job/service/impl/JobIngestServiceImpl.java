@@ -113,6 +113,17 @@ public class JobIngestServiceImpl implements JobIngestService {
     private static final int JD_MIN_LENGTH = 80;
 
     /**
+     * {@code job.security_id} 的列宽上限（T163）。
+     *
+     * <p>实测 270 条真实 item：min 224 / 中位 328 / max 332 —— <b>工单原写的 255
+     * 只装得下 9.6%</b>，所以列定 varchar(512)，这个常量必须与 DDL 字节级对齐
+     * （改一处不改另一处，超长的值会落进"截断"分支或直接 1406）。
+     *
+     * <p>它只用于"超长就写 NULL"这个判断，<b>不用于截断</b>。
+     */
+    private static final int SECURITY_ID_MAX_LENGTH = 512;
+
+    /**
      * JD 正文的截断上限（按字符）。
      *
      * <p>jd_text 是 MEDIUMTEXT（16MB），装得下任何真实的 JD；16000 只是防御性上限，
@@ -274,6 +285,10 @@ public class JobIngestServiceImpl implements JobIngestService {
                 // "按 source='boss' 插入、按 source='BOSS' 查重"这种永远命中不了的组合。
                 String itemSource = resolveItemSource(item, resolvedSource);
                 String sourceJobId = SourceJobIdExtractor.extract(url);
+                // T163：本次这条能不能提供一个 security_id（只有 boss 有）。
+                // 判重命中时要用它补写老行 —— 存量 519 条 boss 岗位这一列全是 NULL，
+                // 只写"新插入"的话，13% → 100% 的收益对它们一条都不成立。
+                String securityId = securityIdOf(item, itemSource);
 
                 // ---- 第一优先级：平台岗位 ID（T116）----
                 Long hitId = (sourceJobId == null)
@@ -292,6 +307,9 @@ public class JobIngestServiceImpl implements JobIngestService {
                     } else {
                         duplicated++;
                     }
+                    // T163：顺手把 security_id 补进这一行（只在原值为空时写）。
+                    // 放在补 JD 之后：补 JD 成功与否与它无关，两者都是"幂等补写"。
+                    fillSecurityIdById(hitId, securityId);
                     seenHitIds.add(hitId);
                     continue;
                 }
@@ -319,6 +337,9 @@ public class JobIngestServiceImpl implements JobIngestService {
                     } else {
                         duplicated++;
                     }
+                    // T163：与上面按 id 命中的分支同理 —— 这一路也能顺手把 security_id 补上。
+                    // 定位用 URL：这一路本来就只知道 URL（ID 是能抽出来才走了上面那一支）。
+                    fillSecurityIdBySourceUrl(url, securityId);
                     continue;
                 }
 
@@ -513,6 +534,111 @@ public class JobIngestServiceImpl implements JobIngestService {
     }
 
     /**
+     * T163：这条采集结果能提供的 {@code security_id}，<b>只对 boss 生效</b>。
+     *
+     * <p>为什么在这里判平台而不是在写入点判：写入点有三处（新插入、按 id 命中、
+     * 按 URL 命中），每处都判一次就是三份可能漂移的规则。这里判一次，
+     * 三处拿到的要么是"可写的值"要么是 {@code null}（= 没得写）。
+     *
+     * <p>为什么猎聘/智联必须返回 null：它们不返回这个字段，而
+     * {@code PlatformJobItem#toBossJobItem} 是<b>双向</b>转换 —— 万一哪天有人在
+     * 某个适配器里顺手把 {@code sourceJobId} 塞进了 {@code securityId}，
+     * 这一行就是"用错键调详情"的源头。判平台能把这种误用挡在库外。
+     *
+     * <h3>超长时返回 null，<b>绝不截断</b>（T163 实测后的决定）</h3>
+     * 实测 270 条真实 item：min 224 / 中位 328 / max 332，而工单原写的 255
+     * 会吃掉 90.4%（见 {@code afterEnd/sql/t163_job_security_id.sql} 的文件头）。
+     * 列最终定 varchar(512)。
+     *
+     * <p>对超过 512 的值，截断是<b>最坏</b>的处理：截出来的是一个"看起来对但错"的键，
+     * 拿它调详情可能拉到<b>别的岗位</b>，也可能 404 —— 而后者的现象与"岗位真的没了"
+     * 完全一样，会把 notFound 这个口径污染掉（那是本单用来衡量收益的指标）。
+     * 所以超长一律写 NULL 并 WARN，让"这一条没有键"保持可见、可解释。
+     */
+    private String securityIdOf(BossJobItem item, String itemSource) {
+        if (item == null || itemSource == null || !Platforms.BOSS.equalsIgnoreCase(itemSource.trim())) {
+            return null;
+        }
+        String raw = item.getSecurityId();
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        String value = raw.trim();
+        if (value.length() > SECURITY_ID_MAX_LENGTH) {
+            log.warn("[T163] security_id 超长，按 NULL 入库（截断会得到错键，比没有更糟）："
+                            + "length={}（列宽上限 {}），title={}，url={}",
+                    value.length(), SECURITY_ID_MAX_LENGTH,
+                    item.getTitle(), item.getSourceUrl());
+            return null;
+        }
+        return value;
+    }
+
+    /**
+     * T163：把 {@code security_id} 补进<b>已被判重命中</b>的那一行（只在原值为空时写）。
+     *
+     * <h3>为什么命中的行也要写</h3>
+     * 存量 519 条 boss 行的这一列全是 NULL（T163 之前根本没这一列）。
+     * 只写"新插入"的话，本单的核心收益（补 JD 不再重搜）对存量一条都不成立 ——
+     * 而存量恰恰是补 JD 的全部对象（新插入的行本来就带 JD 或刚采过）。
+     *
+     * <h3>为什么"只在空时写"</h3>
+     * 与 T112 补 JD 同一条纪律：能刷新的字段才刷新，不能确认的不要覆盖。
+     * 同一行的 security_id 在平台上是不是会变，我们<b>没有</b>实测证据；
+     * 而无条件覆盖的代价是"一条本来能用的键被一次异常采集换成坏键"，
+     * 那是静默失效。SQL 里 {@code AND (security_id IS NULL OR security_id = '')} 就是这个闸。
+     *
+     * <h3>失败为什么不抛</h3>
+     * 与 {@code tryBackfillJdById} 一致：补写是"顺带变好"，失败不该让一条本来
+     * 判重成功的记录变成 failed。记 WARN，下一次采集还会再试（幂等、零成本）。
+     *
+     * @param jobId      命中的行 id
+     * @param securityId 本次可用的值；{@code null} = 没什么可写（非 boss / 采集端没给）
+     * @return true = 真的写了 1 行
+     */
+    private boolean fillSecurityIdById(Long jobId, String securityId) {
+        if (jobId == null || jobId <= 0 || securityId == null) {
+            return false;
+        }
+        try {
+            int rows = jobMapper.updateSecurityIdIfAbsent(jobId, securityId);
+            if (rows > 0) {
+                log.info("[T163] 命中岗位 {} 补写 security_id（{} 字符，用于后续补 JD 直连）",
+                        jobId, securityId.length());
+            }
+            return rows > 0;
+        } catch (Exception e) {
+            log.warn("[T163] 按 id 补写 security_id 失败（不影响本条判重结论，下次采集会重试）：{} -> {}",
+                    jobId, e.getMessage());
+            return false;
+        }
+    }
+
+    /**
+     * T163：{@code spider_log} 命中（按 URL 判重）时补写 {@code security_id}。
+     *
+     * <p>这一路没有行 id —— 它只证明了"这个 URL 采过"。所以定位用 URL，
+     * 与 T116 的自愈逻辑（{@code updateSourceJobIdBySourceUrl}）是同一套思路：
+     * 能免得下次再走一遍旧路。失败同样只 WARN。
+     */
+    private boolean fillSecurityIdBySourceUrl(String sourceUrl, String securityId) {
+        if (sourceUrl == null || sourceUrl.isBlank() || securityId == null) {
+            return false;
+        }
+        try {
+            int rows = jobMapper.updateSecurityIdBySourceUrl(sourceUrl, securityId);
+            if (rows > 0) {
+                log.info("[T163] 按 URL 补写 security_id：{}（{} 字符）", sourceUrl, securityId.length());
+            }
+            return rows > 0;
+        } catch (Exception e) {
+            log.warn("[T163] 按 URL 补写 security_id 失败（不影响本条判重结论，下次采集会重试）：{} -> {}",
+                    sourceUrl, e.getMessage());
+            return false;
+        }
+    }
+
+    /**
      * 这条记录最终会被写成哪个 source（T116 抽出来的，供判重与写库共用同一份）。
      *
      * <p>规则与 {@link #convertToJob} 完全一致：单条 item 自带 source 时以它为准，
@@ -662,6 +788,11 @@ public class JobIngestServiceImpl implements JobIngestService {
         // T116：判重键的另一半。抽不出就是 null（该行退回 URL hash 判重，
         // 唯一索引对 NULL 放行，不会挡住它）。
         job.setSourceJobId(SourceJobIdExtractor.extract(item.getSourceUrl()));
+        // T163：BOSS 的 security_id 一并落库 —— 它是详情接口唯一认的引用键，
+        // 存下来之后补 JD 不必再"按标题重搜定位"（那一步的命中率实测只有 13%）。
+        // 只对 boss 写：猎聘/智联根本不返回这个字段，写别的值进来等于拿错的键
+        // 去调详情（详见 Job#securityId 的注释）。
+        job.setSecurityId(securityIdOf(item, job.getSource()));
         job.setTitle(truncate(item.getTitle(), 100));
         job.setCompanyName(truncate(item.getCompany(), 50));
         job.setCity(truncate(buildCity(item), 20));
@@ -1021,6 +1152,19 @@ public class JobIngestServiceImpl implements JobIngestService {
     private static final String DETAIL_MODE_DIRECT = "direct_platform_id";
 
     /**
+     * T163：按<b>库里存的 {@code security_id}</b> 直取详情，<b>一次搜索都不发</b>。
+     *
+     * <p>为什么不复用 {@code per_id}：那个模式的历史含义是"搜过一次、从结果里拿到了键"，
+     * 所以它对账口径是"每批 ≤2 次搜索 + N 次详情"。本模式是 0 次搜索 —— 混成一个值，
+     * 管理员看到 {@code per_id} 会以为又搜了，然后按 2 次搜索去核对，怎么都对不上。
+     *
+     * <p>也不复用 {@code direct_platform_id}：那个是猎聘"按平台岗位 ID 点开"，
+     * 键在 {@code source_job_id}；这里是 BOSS"按加密引用换详情"，键在 {@code security_id}。
+     * 两种键、两种限流档位（3~5s vs 15~25s），显示成同一个值等于把排障信息抹掉。
+     */
+    private static final String DETAIL_MODE_DIRECT_SECURITY = "direct_security_id";
+
+    /**
      * 回填任务的进度登记处（T113）。
      *
      * <p>字段声明放在这一段而不是类顶部：{@code @RequiredArgsConstructor} 按
@@ -1321,6 +1465,9 @@ public class JobIngestServiceImpl implements JobIngestService {
         List<JdBackfillTarget> pending = new ArrayList<>();
         // T120：能按库里 ID 直取的（猎聘）。单独成列，不参与分组，也不发搜索。
         List<JdBackfillTarget> directTargets = new ArrayList<>();
+        // T163：库里已经有 security_id 的（BOSS）。同样不参与分组、不发搜索 ——
+        // 这是本单要修的那 13%：以前它们必须先"标题/公司各搜一页"才拿得到这个键。
+        List<JdBackfillTarget> securityIdTargets = new ArrayList<>();
         for (JdBackfillTarget target : targets) {
             // 幂等第一道闸：库里已有合格 JD 就根本不去采集。
             // 既省额度，也让"重复调用不覆盖已有 JD"这条承诺在代码层成立，
@@ -1335,6 +1482,13 @@ public class JobIngestServiceImpl implements JobIngestService {
             // 判早了会把一条"其实补得动"的猎聘岗位记成 failed。
             if (isDirectDetailPlatform(target)) {
                 directTargets.add(target);
+                continue;
+            }
+            // T163：同上，门槛也低一档 —— 有 security_id 就不需要 title/source_url 了
+            // （不搜索，也不拿 URL 对暗号）。这一步必须放在下面两道 failed 闸<b>之前</b>：
+            // 否则一条"标题被清空但键还在"的行会被记成 failed，而它明明补得动。
+            if (hasStoredSecurityId(target)) {
+                securityIdTargets.add(target);
                 continue;
             }
             if (target.getSourceUrl() == null || target.getSourceUrl().isBlank()) {
@@ -1371,10 +1525,16 @@ public class JobIngestServiceImpl implements JobIngestService {
                 drainGuardAsNotFound(offlineGuard, state);
             }
         }
+        // T163：有 security_id 的那批**在这里就该跑完**，与分组无关、一条搜索都不发。
+        // 位置刻意放在 pending 判空之前：如果一批 10 条全都有 security_id，
+        // pending 是空的 —— 若先 return，这 10 条会一条都不处理，而响应里显示
+        // requested=10、done=0，看起来像"任务卡住了"。
+        if (!securityIdTargets.isEmpty()) {
+            runSecurityIdDetails(securityIdTargets, state);
+        }
         if (pending.isEmpty()) {
             return;
         }
-
         Map<GroupKey, List<JdBackfillTarget>> groups = new LinkedHashMap<>();
         for (JdBackfillTarget target : pending) {
             groups.computeIfAbsent(
@@ -1534,6 +1694,91 @@ public class JobIngestServiceImpl implements JobIngestService {
     }
 
     /**
+     * T163：本批"库里已经有 security_id"的岗位 —— <b>一条搜索都不发</b>，逐条取详情。
+     *
+     * <h3>它替掉了什么</h3>
+     * 改造前 BOSS 的补 JD 是"标题搜一页 → 公司名搜一页 → 在结果里按 URL 找到它 →
+     * 取 item.security_id → 调详情"。前两步的成败取决于平台还搜不搜得到这个岗位：
+     * 实测三批 updated 4/1/0、notFound 15/18/19（约 13% 命中），而失败里绝大多数是
+     * <b>搜不到</b>，不是"详情打不开"。security_id 本就是采集端返回里的字段，
+     * T163 把它存进库之后，这条路只剩"调详情"一步。
+     *
+     * <h3>为什么不复用 {@link #runDirectDetails}</h3>
+     * 形似而神不同：
+     * <ul>
+     *   <li>引用键不同（security_id vs source_job_id）—— 前者由 {@code detailKey} 判定，
+     *       这里由 {@link #detailCommandOf} 传进去，所以不需要"先问能不能直取"；</li>
+     *   <li><b>不接 T123 的过期下架闸</b>。那个闸的对照探测固定打猎聘（最便宜的一条），
+     *       把 BOSS 的 404 混进去，"连续 2 条 NOT_FOUND"就变成了跨平台信号 ——
+     *       而两个平台的 404 含义未必相同。BOSS 的 404 到这里仍只记 notFound，
+     *       不改 status（保守方向：宁可留着一条死岗，也不误标一条在招的）。</li>
+     * </ul>
+     *
+     * <h3>口径（与 runDirectDetails 逐条对齐）</h3>
+     * <ul>
+     *   <li>{@code updated} —— 真写进了 JD；</li>
+     *   <li>{@code notFound} —— 平台明确说这条没了（{@link PlatformFailures#isJobGone}）；
+     *       <b>不是</b> failed：岗位下架是数据损耗，不是故障；</li>
+     *   <li>{@code failed} —— 请求失败 / 适配器给了空结果；</li>
+     *   <li>{@code skipped} —— <b>这里不会出现</b>。skipped 只表示"已有 JD / 处理期间被别人补过"。
+     *       本方法的入参已经过 {@code hasStoredSecurityId} 判过，键一定非空；
+     *       若真的为空（调用方改坏了），记 failed 而不是 skipped —— 那是代码缺陷，
+     *       让它响，不要用 skipped 把它藏进"正常"里。</li>
+     * </ul>
+     *
+     * @param group 已确认"有 security_id 且没有合格 JD"的目标（非空，调用方判过）
+     */
+    private void runSecurityIdDetails(List<JdBackfillTarget> group, JdBackfillTaskRegistry.TaskState state) {
+        state.setDetailMode(DETAIL_MODE_DIRECT_SECURITY);
+        log.info("[T163] 本批 {} 条 {} 走 security_id 直连（不搜索、不消耗翻页额度）",
+                group.size(), platformOf(group.get(0)));
+
+        int calls = 0;
+        for (JdBackfillTarget target : group) {
+            String securityId = target.getSecurityId();
+            if (securityId == null || securityId.isBlank()) {
+                // 走不到：runBatch 已经判过。留着是为了"分流条件一旦被改坏，这里是响的"。
+                state.add(JdBackfillResponse.Detail.failed(target.getId(),
+                        "分流错误：目标没有 security_id 却进了直连路径（未发任何请求）"));
+                continue;
+            }
+            PlatformScraper scraper = scraperFor(target);
+            // 第一条不等：等的意义是"和上一条拉开间隔"，第一条前面没有上一条。
+            // 间隔档位由适配器决定（BOSS 15~25s），不在编排层写死 —— 与 runDirectDetails 同口径。
+            if (calls > 0) {
+                scraper.pauseBeforeDetail("detail:job=" + target.getId());
+            }
+            calls++;
+            state.noteDetailCall(1);
+            try {
+                Optional<PlatformJobItem> got = scraper.detail(detailCommandOf(target, securityId));
+                if (got.isEmpty()) {
+                    state.add(JdBackfillResponse.Detail.failed(target.getId(),
+                            "平台适配器未返回详情（platform=" + scraper.platform() + "，未写入任何数据）"));
+                    continue;
+                }
+                state.add(applyJd(target, got.get().toBossJobItem()));
+            } catch (Exception e) {
+                if (isRiskControl(e)) {
+                    // 风控之下继续发只会加重（铁律：已封禁状态不再请求）。
+                    // 记下这一条，然后整批中止 —— 由 runSafely 收成 aborted。
+                    state.add(JdBackfillResponse.Detail.failed(target.getId(),
+                            abbreviate("采集端限流/风控，已停止本批：" + e.getMessage(), 200)));
+                    throw new IllegalStateException("采集端限流/风控（已停止本批，未继续请求）：" + e.getMessage(), e);
+                }
+                if (isJobGone(e)) {
+                    // T163：只记 notFound，**不改 status**（不接 T123 的下架闸，理由见方法注释）。
+                    state.add(JdBackfillResponse.Detail.notFound(target.getId(),
+                            abbreviate("平台已无此岗位：" + e.getMessage(), 200)));
+                    continue;
+                }
+                state.add(JdBackfillResponse.Detail.failed(target.getId(),
+                        abbreviate("详情请求失败：" + e.getMessage(), 200)));
+            }
+        }
+    }
+
+    /**
      * T123：把本批攒下的"已过期"候选一次性落库，并逐条记账。
      *
      * <h3>为什么记账要在写库之后</h3>
@@ -1651,6 +1896,27 @@ public class JobIngestServiceImpl implements JobIngestService {
      */
     private boolean isDirectDetailPlatform(JdBackfillTarget target) {
         return scraperFor(target).detailCapability() == DetailCapability.BY_PLATFORM_ID;
+    }
+
+    /**
+     * T163：这条目标能不能"凭库里的 {@code security_id} 直接取详情"。
+     *
+     * <p>两个条件都要满足：
+     * <ol>
+     *   <li>库里有值 —— 存量行（T163 之前入库的）全是 NULL，它们只能走老路，
+     *       等下一次采集被"命中"时补上（见 {@code fillSecurityIdById}）；</li>
+     *   <li>这个平台的详情<b>就是按 security_id 换的</b>（{@link DetailCapability#BY_SECURITY_ID}）。
+     *       猎聘/智联即便某天被塞了值也不该走这里 —— 它们的详情不认这个键，
+     *       走进去就是"拿错键发请求"，而结果只是 notFound（静默失败）。</li>
+     * </ol>
+     *
+     * <p>问能力而不是问平台名：与 T151 的约定一致（{@code DetailCapability} 的类注释）。
+     */
+    private boolean hasStoredSecurityId(JdBackfillTarget target) {
+        if (target.getSecurityId() == null || target.getSecurityId().isBlank()) {
+            return false;
+        }
+        return scraperFor(target).detailCapability() == DetailCapability.BY_SECURITY_ID;
     }
 
     /**

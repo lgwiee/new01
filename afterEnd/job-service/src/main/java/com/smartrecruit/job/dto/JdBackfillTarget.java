@@ -45,6 +45,21 @@ public class JdBackfillTarget {
      */
     private String sourceJobId;
 
+    /**
+     * BOSS 的加密岗位引用（T163 的 {@code job.security_id}，实测 224~332 字符，列 varchar(512)）。
+     *
+     * <p><b>为什么回填需要它</b>：BOSS 的详情接口只认这一串（不是 {@code source_job_id}，
+     * 也不是 URL 里那串）。T163 之前它<b>只能从搜索结果里拿到</b>，所以 BOSS 必须先搜
+     * （一次搜索 = 一次翻页额度）—— 而"搜不搜得到"是平台决定的：
+     * 实测三批 updated 4/1/0、notFound 15/18/19，命中率约 13%。
+     * 现在入库时把它存进 {@code job.security_id}，有值的行就可以<b>一条搜索都不发</b>。
+     *
+     * <p><b>为 NULL 是常态，不是脏数据</b>：猎聘/智联没有这个字段；boss 的存量行
+     * （T163 之前入库的）也全是 NULL —— 它们要等下一次采集被"命中"时才补上。
+     * 所以编排层必须两条路都留着：有值走直连，没值走老路（标题/公司重搜）。
+     */
+    private String securityId;
+
     /** 库里现有 {@code jd_text} 的字符数；0 = 没有。 */
     private Integer jdLen;
 }

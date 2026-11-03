@@ -38,6 +38,14 @@ import java.util.Map;
  * <h3>为什么不做成 admin-only 的 /api/job/** 端点</h3>
  * 管理员 token 只有 7 天，写进定时任务的配置里就要考虑续期；
  * 而这个端点的语义本来就是"服务间的内部动作"，不该绑到某个人身上。
+ *
+ * <h3>T163：{@code days} 的默认值 7 → 30</h3>
+ * 与 admin-service 侧同为 30，四个入口（本类两个 + {@code AdminJobOfflineSweepController}
+ * 两个）一起改 —— 原来 yaml 里定时任务用 30、手动调用用 7，同一天两个答案。
+ *
+ * <p>理由一句话：<b>一天只能刷 ~120 条僵尸岗，7 天必然误伤</b>。只拉列表确实能刷新
+ * {@code last_seen_at}，但每页 15 条只命中 1~3 条僵尸岗，60 列表页/天 ≈ 覆盖 ~120 条，
+ * 清完 1500+ 条要 13 天 —— "7 天没被看到"里绝大多数是<b>还没轮到</b>，不是"岗位没了"。
  */
 @Slf4j
 @RestController
@@ -63,14 +71,17 @@ public class InternalJobController {
      * Feign 会先抛 {@code FeignException} 再谈 body，调用方拿不到那份数字 ——
      * 而"被拒绝"最需要的恰恰是数字。真 HTTP 409 由管理端入口那一层翻出去。
      *
-     * @param days    天数阈值，默认 7（与 offline_reason 的 {@code not_in_list_7d} 同义）
+     * @param days    天数阈值，默认 30（T163：原为 7；理由见类注释末节 —— 一天只能刷
+     *                ~120 条僵尸岗，7 天阈值必然误伤）。{@code offline_reason} 的取值
+     *                {@code not_in_list_7d} 是**历史命名**，不随阈值改（改它等于让
+     *                已下架的 1565 条历史行失去可解释性）
      * @param force   true = 越过比例护栏。默认 false：默认行为必须是"安全的那一个"
      * @param trigger 触发方式（{@code cron} / {@code manual}），只进审计日志
      * @return {@code {days, candidates, totalActive, ratio, offline, force, trigger, batchLimit, remaining}}
      */
     @PostMapping("/offline-stale")
     public Result<Map<String, Object>> offlineStale(
-            @RequestParam(name = "days", required = false, defaultValue = "7") int days,
+            @RequestParam(name = "days", required = false, defaultValue = "30") int days,
             @RequestParam(name = "force", required = false, defaultValue = "false") boolean force,
             @RequestParam(name = "trigger", required = false, defaultValue = "manual") String trigger) {
         try {
@@ -109,7 +120,7 @@ public class InternalJobController {
      */
     @PostMapping("/offline-stale/preview")
     public Result<Map<String, Object>> previewOfflineStale(
-            @RequestParam(name = "days", required = false, defaultValue = "7") int days) {
+            @RequestParam(name = "days", required = false, defaultValue = "30") int days) {
         Map<String, Object> data = jobService.previewOfflineSweep(days);
         log.info("[internal] 下架扫描预览（只读）：{}", data);
         return Result.success(data);

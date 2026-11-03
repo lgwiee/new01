@@ -53,7 +53,18 @@ public class JobOfflineSweeper {
     @Value("${app.job.offline-sweep.enabled:true}")
     private boolean enabled;
 
-    @Value("${app.job.offline-sweep.days:7}")
+    /**
+     * 天数阈值。T163：兜底值 7 → 30，与 yaml 的 {@code app.job.offline-sweep.days} 和
+     * 两个 Controller 的 {@code defaultValue} 保持同一套默认。
+     *
+     * <p>为什么要动这个"只是兜底"的值：yaml 缺失时定时任务会退回 7，而手动入口是 30 ——
+     * 那正是 T163 要消掉的"同一天两个答案"。兜底值不是"不会用到"，它是"出事时才用到"，
+     * 而出事的时候恰恰最不该给出另一个答案。
+     *
+     * <p>取 30 的理由（与 yaml 注释同一句）：实测一天只能刷 ~120 条僵尸岗
+     * （每页 15 条只命中 1~3 条），清完 1500+ 条要 13 天，7 天阈值必然误伤在招岗位。
+     */
+    @Value("${app.job.offline-sweep.days:30}")
     private int days;
 
     /**

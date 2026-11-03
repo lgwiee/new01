@@ -40,6 +40,17 @@ import java.util.Map;
  * 在 <b>job-service</b>（{@code JobServiceImpl#offlineStaleJobs}），不在本类 ——
  * 因为 cron 与 manual 两条路都要留痕，而它们唯一的公共点是那一个方法。
  * 本类若也打一条，同一件事就会在日志里出现两遍，排查时反而要先去重。
+ *
+ * <h3>T163：{@code days} 的默认值 7 → 30（四个入口一起改，只留一套默认）</h3>
+ * 同一层的默认值原来有两套：{@code application.yaml} 的
+ * {@code app.job.offline-sweep.days}（定时任务用）与这里的
+ * {@code defaultValue = "7"}（手动调用用）。于是"同一天、同一件事，定时任务和手动点一下
+ * 得到两个答案"，而人只会记住自己看到的那个。
+ *
+ * <p>取 30 的理由（与 yaml 里那三行同一句）：<b>一天只能刷 ~120 条僵尸岗，7 天必然误伤</b>。
+ * 实测只拉列表确实能刷新 {@code last_seen_at}，但每页 15 条只命中 1~3 条僵尸岗，
+ * 60 列表页/天 ≈ 一天覆盖 ~120 条，清完 1500+ 条要 13 天 —— 在这种采集强度下，
+ * "7 天没被看到"里绝大多数是<b>还没轮到</b>，不是"岗位没了"。
  */
 @Slf4j
 @RestController
@@ -60,7 +71,7 @@ public class AdminJobOfflineSweepController {
      */
     @PostMapping("/offline-sweep/preview")
     public Result<Map<String, Object>> preview(
-            @RequestParam(name = "days", required = false, defaultValue = "7") int days) {
+            @RequestParam(name = "days", required = false, defaultValue = "30") int days) {
         return jobFeignClient.offlineStalePreview(days);
     }
 
@@ -81,7 +92,7 @@ public class AdminJobOfflineSweepController {
      */
     @PostMapping("/offline-sweep")
     public ResponseEntity<Result<Map<String, Object>>> sweep(
-            @RequestParam(name = "days", required = false, defaultValue = "7") int days,
+            @RequestParam(name = "days", required = false, defaultValue = "30") int days,
             @RequestParam(name = "force", required = false, defaultValue = "false") boolean force) {
         // trigger 固定 manual：能从 HTTP 打进来的只有人（cron 走 JobOfflineSweeper，那边传 cron）。
         Result<Map<String, Object>> result = jobFeignClient.offlineStale(days, force, "manual");

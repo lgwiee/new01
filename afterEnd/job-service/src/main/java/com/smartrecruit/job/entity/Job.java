@@ -44,6 +44,44 @@ public class Job {
     @TableField("source_job_id")
     private String sourceJobId;
 
+    /**
+     * <b>BOSS 的加密岗位引用</b>（T163）—— 采集端的 {@code security_id}，
+     * <b>不是</b> {@code source_url} 里那串 job_id（见 {@code api_server.py:181}）。
+     *
+     * <h3>为什么要单独存一列</h3>
+     * 它是 BOSS 详情接口唯一认的引用键。T163 之前它只存在于<b>搜索结果</b>里，
+     * 所以补 JD 必须先"按标题/公司重搜 → 在结果里找到这一条 → 取它的 security_id"，
+     * 命中率被"平台还搜不搜得到"卡死 —— 实测三批 updated 4/1/0、notFound 15/18/19，
+     * 约 13%。存下来之后，有这一行的目标可以直接 {@code fetchDetail}，不再发搜索。
+     *
+     * <h3>长度：实测 224~332，列是 varchar(512)</h3>
+     * 工单原写"约 200 字符 / varchar(255)"，实测（采集端本地缓存 270 条 search item）
+     * min 224 / 中位 328 / max 332，<b>90.4% 超过 255</b> —— 本机 sql_mode 是
+     * {@code STRICT_TRANS_TABLES}，255 会让九成的 boss 行入库直接 1406。
+     * 所以列定 512（见 {@code afterEnd/sql/t163_job_security_id.sql} 的文件头）。
+     *
+     * <p><b>超长（>512）一律写 NULL + WARN，绝不截断</b>：截断得到的是"看起来对但错"的键，
+     * 拿它调详情可能拉到别的岗位、也可能 404 —— 而后者的现象与"岗位真的没了"一模一样，
+     * 会把 notFound 这个用来衡量收益的口径污染掉。判定在
+     * {@code JobIngestServiceImpl#securityIdOf}。
+     *
+     * <h3>为什么只有 boss 有值</h3>
+     * 猎聘/智联的检索响应里根本没有这个字段。它们的行保持 {@code NULL} ——
+     * <b>绝不允许</b>拿 {@code source_job_id} 或 URL 里那串 id 兜底填进来：
+     * 采集端的详情接口只认 security_id，塞错的值会让"直连"全部失败，
+     * 而且是静默失败（看起来像"岗位没了"）。
+     *
+     * <h3>为什么既不进 {@code jobListColumns}、也不进详情 VO</h3>
+     * 它不是展示字段，是补 JD 的执行参数（DSH 2026-11-03 明确：两处都不要带）。
+     * 一页 20 条 × 平均 328 字符 ≈ 6.5KB 的白传，且对前端零价值（T91/T92 瘦身口径）。
+     * 只有<b>按 id 取单条</b>（MyBatis-Plus 的 {@code selectById}，按本实体的注解列清单
+     * 生成 SQL）与<b>回填目标查询</b>（{@code selectJdBackfillBySource/ByIds}）需要它。
+     *
+     * <p>列定义见 {@code afterEnd/sql/t163_job_security_id.sql}（varchar(512) NULL，不建索引）。
+     */
+    @TableField("security_id")
+    private String securityId;
+
     @TableField("title")
     private String title;
 

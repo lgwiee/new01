@@ -671,6 +671,37 @@ public interface JobMapper extends BaseMapper<Job> {
                        @Param("minLength") int minLength);
 
     /**
+     * T163：给一行补写 BOSS 的 {@code security_id}，<b>只在原值为空时写</b>。
+     *
+     * <p>为什么带 {@code AND (security_id IS NULL OR security_id = '')}：
+     * 与 T112 补 JD 同一条纪律 —— "只在原来没有时写"，重复采集不会反复覆盖同一列，
+     * diff 干净、且"这个值是哪一次采集进来的"仍然可追。返回值 0 表示
+     * ①这行已经有值了（正常，不是失败），或 ②id 不存在。
+     *
+     * <p>为什么不写 {@code updated_at}：这不是"岗位信息变了"，只是补了一个
+     * 回填用的引用键。刷 updated_at 会让管理端列表的"最近更新"出现一批
+     * 什么都没变的行（与 T112 按 id 补 JD 不写 last_seen_at 是同一个判断）。
+     */
+    @Update("UPDATE job SET security_id = #{securityId} "
+            + " WHERE id = #{id} "
+            + "   AND (security_id IS NULL OR security_id = '')")
+    int updateSecurityIdIfAbsent(@Param("id") Long id,
+                                 @Param("securityId") String securityId);
+
+    /**
+     * T163：{@code spider_log} 判重命中时按 URL 补写 {@code security_id}。
+     *
+     * <p>这一路只知道 URL（{@code source_job_id} 抽出来了的话早就走了按 id 那支），
+     * 所以定位键只能是 {@code source_url} —— 与 T116 的
+     * {@link #updateSourceJobIdBySourceUrl} 完全同构，包括"只在空时写"这条闸。
+     */
+    @Update("UPDATE job SET security_id = #{securityId} "
+            + " WHERE source_url = #{sourceUrl} "
+            + "   AND (security_id IS NULL OR security_id = '')")
+    int updateSecurityIdBySourceUrl(@Param("sourceUrl") String sourceUrl,
+                                    @Param("securityId") String securityId);
+
+    /**
      * T112/B：按来源取一批待补 JD 的岗位（{@code ORDER BY id}，顺序稳定 ⇒ 可复跑）。
      *
      * <p><b>只取回填要用的列</b>：回填只需要 id / source / title / city / company_name /
@@ -683,6 +714,10 @@ public interface JobMapper extends BaseMapper<Job> {
      *
      * <p>T120 加了 {@code source_job_id}：猎聘那条路<b>不重搜</b>，直接拿这个 ID 点开详情页。
      * 它是 varchar(64) 的短列，取回成本可以忽略，却决定了"要不要花 1~2 次搜索"。
+     *
+     * <p>T163 加 {@code security_id}：BOSS 那条路从此也能<b>不重搜</b>（前提是这行有值）。
+     * 列宽 255、值约 200 字符，一批 10~50 条最多多取 ~10KB —— 换来的是
+     * "每批最多 2 次搜索"变成"0 次"，这笔账没有犹豫的余地。
      */
     @Select({
             "<script>",
@@ -690,6 +725,7 @@ public interface JobMapper extends BaseMapper<Job> {
             "       company_name AS companyName,",
             "       source_url   AS sourceUrl,",
             "       source_job_id AS sourceJobId,",
+            "       security_id  AS securityId,",
             "       CHAR_LENGTH(IFNULL(jd_text, '')) AS jdLen",
             "  FROM job",
             " WHERE source = #{source}",
@@ -720,6 +756,7 @@ public interface JobMapper extends BaseMapper<Job> {
             "       company_name AS companyName,",
             "       source_url   AS sourceUrl,",
             "       source_job_id AS sourceJobId,",
+            "       security_id  AS securityId,",
             "       CHAR_LENGTH(IFNULL(jd_text, '')) AS jdLen",
             "  FROM job",
             " WHERE id IN",
