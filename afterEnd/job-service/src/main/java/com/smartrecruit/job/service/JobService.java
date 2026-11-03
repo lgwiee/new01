@@ -100,10 +100,38 @@ public interface JobService {
      * <p>只改 {@code status=1} 的行，原因固定 {@code not_in_list_7d}。
      * 可重复执行：已经下架的不会再命中。
      *
-     * @param days 天数阈值（默认 7）
-     * @return {@code {candidates, offline, days}}；candidates 是这一轮命中的候选数
+     * <p><b>T162 起带比例护栏</b>：候选占在招比例超过
+     * {@code app.job.offline-sweep.max-ratio}（默认 0.3）时<b>拒绝执行</b>并抛
+     * {@code OfflineSweepGuardException}，{@code force=true} 才越过。
+     * 沿用 T16 的一条原则 —— <b>破坏性动作的闸门只能有一道</b>：
+     * 所以原来那个一参版本的签名<b>直接删掉</b>了，而不是留着做重载，
+     * 否则它就是一条"能绕过护栏"的公开入口。
+     *
+     * <p><b>关于 candidates 与 offline 不相等</b>：{@code candidates} 是全量候选数（护栏分子），
+     * 而单轮最多处理 {@code STALE_BATCH_LIMIT} 条，差额体现在返回值的 {@code remaining} 上 ——
+     * 多轮才能扫完，这是刻意保留的上限（一次锁太多行会拖慢列表查询）。
+     *
+     * @param days    天数阈值（默认 7）
+     * @param force   true = 越过比例护栏（只在确认"采集停了而岗位其实还在"时使用）
+     * @param trigger 触发方式，写进审计日志：{@code cron} / {@code manual}
+     * @return {@code {days, candidates, totalActive, ratio, offline, force, trigger, batchLimit, remaining}}
+     * @throws com.smartrecruit.job.exception.OfflineSweepGuardException 比例越线且未 force
      */
-    Map<String, Object> offlineStaleJobs(int days);
+    Map<String, Object> offlineStaleJobs(int days, boolean force, String trigger);
+
+    /**
+     * T162：下架扫描的<b>只读预览</b>（dry-run）。
+     *
+     * <p>返回 {@code {days, candidates, totalActive, ratio, bySource, sample, maxRatio, wouldBeRejected}}，
+     * 与真正执行用的是<b>同一组 SQL</b> —— 预览说 1565，真跑就一定是 1565。
+     *
+     * <p><b>不写库，也不动缓存</b>：连 {@code evictOnJobChange} 都不调。
+     * 预览被设计成"随时可以按"的按钮，如果它会清缓存，按一次就等于让全站列表重建一次，
+     * 那它就不再是无副作用的观察手段了。
+     *
+     * @param days 天数阈值（默认 7）
+     */
+    Map<String, Object> previewOfflineSweep(int days);
 
     /** 岗位类型分布（饼图数据）。 */
     List<Map<String, Object>> typeDistribution();

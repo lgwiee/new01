@@ -3,6 +3,7 @@ package com.smartrecruit.job.controller;
 import com.smartrecruit.common.result.Result;
 import com.smartrecruit.job.budget.CrawlBudgetService;
 import com.smartrecruit.job.budget.dto.BudgetReconcileMismatch;
+import com.smartrecruit.job.exception.OfflineSweepGuardException;
 import com.smartrecruit.job.service.JobService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -13,6 +14,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 import java.time.LocalDate;
 import java.time.ZoneId;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -51,14 +53,65 @@ public class InternalJobController {
      *
      * <p>幂等：只处理 {@code status=1} 的行，重复调用不会重复计数。
      *
-     * @param days 天数阈值，默认 7（与 offline_reason 的 {@code not_in_list_7d} 同义）
-     * @return {@code {days, candidates, offline}}
+     * <p><b>T162：本端点现在带比例护栏</b>。候选占在招比例超过
+     * {@code app.job.offline-sweep.max-ratio} 时返回 <b>body.code=409</b>：
+     * 文案里写明「候选 X / 在招 Y = Z%，超过阈值 W%」，{@code data} 里同时给出这组原始数字
+     * （调用方要落审计日志，只有一句人话是不够取的）。
+     *
+     * <p><b>HTTP 仍是 200 而不是 409</b>：项目主口径是「HTTP 200 + body.code」
+     * （见 {@code OfflineReportException} 的注释）。这里若回真 409，
+     * Feign 会先抛 {@code FeignException} 再谈 body，调用方拿不到那份数字 ——
+     * 而"被拒绝"最需要的恰恰是数字。真 HTTP 409 由管理端入口那一层翻出去。
+     *
+     * @param days    天数阈值，默认 7（与 offline_reason 的 {@code not_in_list_7d} 同义）
+     * @param force   true = 越过比例护栏。默认 false：默认行为必须是"安全的那一个"
+     * @param trigger 触发方式（{@code cron} / {@code manual}），只进审计日志
+     * @return {@code {days, candidates, totalActive, ratio, offline, force, trigger, batchLimit, remaining}}
      */
     @PostMapping("/offline-stale")
     public Result<Map<String, Object>> offlineStale(
+            @RequestParam(name = "days", required = false, defaultValue = "7") int days,
+            @RequestParam(name = "force", required = false, defaultValue = "false") boolean force,
+            @RequestParam(name = "trigger", required = false, defaultValue = "manual") String trigger) {
+        try {
+            Map<String, Object> data = jobService.offlineStaleJobs(days, force, trigger);
+            return Result.success(data);
+        } catch (OfflineSweepGuardException e) {
+            // data 带全，便于调用方把同一组数字写进自己的审计日志。
+            Map<String, Object> detail = new LinkedHashMap<>();
+            detail.put("days", e.getDays());
+            detail.put("candidates", e.getCandidates());
+            detail.put("totalActive", e.getTotalActive());
+            detail.put("ratio", e.getRatio());
+            detail.put("maxRatio", e.getThreshold());
+            detail.put("offline", 0);
+            detail.put("force", force);
+            detail.put("trigger", trigger);
+            detail.put("rejected", true);
+            Result<Map<String, Object>> rejected = new Result<>(409, e.getMessage(), detail);
+            log.warn("[internal] 下架扫描被护栏拒绝：{}", e.getMessage());
+            return rejected;
+        }
+    }
+
+    /**
+     * T162：下架扫描<b>只读预览</b>（dry-run）。
+     *
+     * <p>返回 {@code {days, candidates, totalActive, ratio, bySource, sample, maxRatio, wouldBeRejected}}。
+     * <b>不写库、不动缓存</b> —— 它存在的全部意义是"让人先看一眼再决定要不要真跑"。
+     *
+     * <p>对外路径是管理端的 {@code POST /api/admin/jobs/offline-sweep/preview}；
+     * 本端点不直接暴露（{@code /internal/**} 不在网关路由表、job-service 只监听 127.0.0.1）。
+     *
+     * <p>注意 <b>POST 而不是 GET</b>：不是因为会写，而是它与真跑共用同一段请求形态，
+     * 前端把 {@code /offline-sweep} 改成 {@code /offline-sweep/preview} 就能预览，
+     * 不会出现"预览用 GET、执行用 POST"两套参数解析。
+     */
+    @PostMapping("/offline-stale/preview")
+    public Result<Map<String, Object>> previewOfflineStale(
             @RequestParam(name = "days", required = false, defaultValue = "7") int days) {
-        Map<String, Object> data = jobService.offlineStaleJobs(days);
-        log.info("[internal] 下架扫描完成：{}", data);
+        Map<String, Object> data = jobService.previewOfflineSweep(days);
+        log.info("[internal] 下架扫描预览（只读）：{}", data);
         return Result.success(data);
     }
 

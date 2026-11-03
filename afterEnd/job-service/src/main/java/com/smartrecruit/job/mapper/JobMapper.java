@@ -398,6 +398,64 @@ public interface JobMapper extends BaseMapper<Job> {
             + " ORDER BY id LIMIT #{limit}")
     List<Long> selectStaleIds(@Param("days") int days, @Param("limit") int limit);
 
+    // ==================== T162：下架扫描的比例护栏（只读侧） ====================
+
+    /**
+     * 在招岗位总数（护栏的分母）。
+     *
+     * <p><b>为什么要单独一条 COUNT 而不是别处取数</b>：护栏的判定是
+     * {@code 候选 / 在招 > 阈值}。分母必须与 {@link #countStaleJobs} 的
+     * {@code status = 1} 口径<b>同一条 SQL 常量</b>，否则"分母含已下架"会让比例被系统性压低 ——
+     * 那正是"护栏看起来在工作、实际永远拦不住"的情形。
+     */
+    @Select("SELECT COUNT(*) FROM job WHERE status = 1")
+    long countActiveJobs();
+
+    /**
+     * 候选数（护栏的分子、预览里的 {@code candidates}）。
+     *
+     * <p><b>刻意不加 LIMIT</b>，与 {@link #selectStaleIds} 的可执行批次是两件事：
+     * 批次上限（500）只约束"这一轮实际改多少行"，而判定"这次扫描占在招的百分之几"
+     * 必须用<b>全量</b>候选。若拿批次长度当分子，1565 条会被算成 500/1637=30.6%，
+     * 于是 30% 的阈值会把一次"几乎清空全站"的扫描判成"刚好越线一点点" —— 护栏等于没有。
+     * 谓词与 {@link #selectStaleIds} 逐字一致，改一处必须改另一处。
+     */
+    @Select("SELECT COUNT(*) FROM job "
+            + " WHERE status = 1 "
+            + "   AND (last_seen_at IS NULL OR last_seen_at < DATE_SUB(NOW(), INTERVAL #{days} DAY))")
+    long countStaleJobs(@Param("days") int days);
+
+    /**
+     * 候选按来源分布（预览里的 {@code bySource}）。
+     *
+     * <p>给的是"这一轮会被下架的是哪几个平台各多少条" —— 只有总数时，
+     * 看到 95.6% 只能判断"不该跑"，看不出是"采集整体停了"还是"某个平台挂了"。
+     *
+     * @return 每项形如 {@code {source:"liepin", cnt:657}}，按条数降序
+     */
+    @Select("SELECT source AS source, COUNT(*) AS cnt FROM job "
+            + " WHERE status = 1 "
+            + "   AND (last_seen_at IS NULL OR last_seen_at < DATE_SUB(NOW(), INTERVAL #{days} DAY)) "
+            + " GROUP BY source ORDER BY cnt DESC")
+    List<Map<String, Object>> countStaleBySource(@Param("days") int days);
+
+    /**
+     * 候选样本（预览里的 {@code sample}，最多 {@code limit} 条）。
+     *
+     * <p>为什么一定要给样本：1565 这个数字本身没法证伪。可一旦看到
+     * "连今天刚上线的岗位也在候选里"，就能立刻判断"这不是岗位失效，是采集停了" ——
+     * 这是给操作人（和答辩时的老师）留的<b>反证入口</b>。
+     *
+     * <p>排序用 {@code last_seen_at DESC}：先看"最新鲜的那批都过期了"最有说服力，
+     * 比按 id 取前 10 条（可能全是古代行）信息量大得多。NULL 排最后（MySQL ASC 时 NULL 在前，
+     * 这里 DESC 天然把 NULL 放末尾）。
+     */
+    @Select("SELECT id, title, source, last_seen_at AS lastSeenAt FROM job "
+            + " WHERE status = 1 "
+            + "   AND (last_seen_at IS NULL OR last_seen_at < DATE_SUB(NOW(), INTERVAL #{days} DAY)) "
+            + " ORDER BY last_seen_at DESC, id DESC LIMIT #{limit}")
+    List<Map<String, Object>> selectStaleSample(@Param("days") int days, @Param("limit") int limit);
+
     /**
      * 批量下架（只对仍在招的行生效，重复调用安全）。
      *

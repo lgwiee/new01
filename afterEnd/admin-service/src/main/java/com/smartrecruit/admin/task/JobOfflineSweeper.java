@@ -27,6 +27,14 @@ import java.util.Map;
  * 调 job-service 的 {@code POST /internal/job/offline-stale?days=7}，它会把
  * 「在招 + 超过 N 天没被看到」的岗位置为 {@code status=0, offline_reason=not_in_list_7d}。
  *
+ * <h3>T162：本任务与手动入口共用同一道比例护栏</h3>
+ * 候选占在招比例超过 {@code app.job.offline-sweep.max-ratio}（默认 0.3）时，
+ * job-service 会<b>拒绝执行</b>并回 {@code code=409}，本任务只记一条 WARN、不改库。
+ * 这里的 {@code force} 硬编码为 {@code false}，<b>不给定时任务留绕过闸门的口子</b> ——
+ * 它无人值守，若能 force，护栏就只约束得住"人在场"的那条路，
+ * 而 95.6% 这种形态恰恰会在凌晨三点无人看管时发生。
+ * 真要越过，只能由管理员在管理端显式 {@code force=true}（见 {@code AdminJobOfflineSweepController}）。
+ *
  * <h3>为什么默认 7 天</h3>
  * 采集是每天 5 轮，一个岗位连着 7 天一次都没出现在任何列表里，基本可以判定已经下架；
  * 再短会误伤"冷门岗位偶尔没翻到"，再长则用户会在列表里看到一堆失效岗位。
@@ -60,20 +68,39 @@ public class JobOfflineSweeper {
             return;
         }
         try {
-            Result<Map<String, Object>> result = jobFeignClient.offlineStale(days);
-            if (result == null || result.getCode() == null || result.getCode() != 200) {
-                log.warn("岗位下架扫描失败：{}", result == null ? "空响应" : result.getMessage());
+            // T162：定时任务走的是**同一个**护栏。force 硬编码 false ——
+            // 定时任务是最不该拥有"绕过安全闸"权限的调用方：它无人值守，
+            // 一旦能 force，护栏就只对"人"有效，而真正的破坏恰恰发生在凌晨三点。
+            Result<Map<String, Object>> result = jobFeignClient.offlineStale(days, false, "cron");
+            if (result == null || result.getCode() == null) {
+                log.warn("岗位下架扫描失败：空响应");
                 return;
             }
+
+            // 409 = 被比例护栏拦下。这不是失败，是护栏按设计工作了 ——
+            // 用 WARN 记清楚"没动库"，且必须带上那组数字，否则第二天看到这条
+            // 也不知道该不该人工介入。审计字段与 job-service 侧保持一致。
+            if (result.getCode() == 409) {
+                log.warn("岗位下架扫描被护栏拒绝（未改动任何行）：trigger=cron, days={}, 原因={}",
+                        days, result.getMessage());
+                return;
+            }
+            if (result.getCode() != 200) {
+                log.warn("岗位下架扫描失败：{}", result.getMessage());
+                return;
+            }
+
             Map<String, Object> data = result.getData();
             Object offline = data == null ? null : data.get("offline");
             Object candidates = data == null ? null : data.get("candidates");
+            Object ratio = data == null ? null : data.get("ratio");
+            Object remaining = data == null ? null : data.get("remaining");
             if (offline != null && !"0".equals(String.valueOf(offline))) {
                 // 下架数量非 0 时用 WARN：这是一个会改变用户可见内容的动作，值得被看见。
-                log.warn("岗位下架扫描完成：{} 天未出现，候选 {} 条，已下架 {} 条",
-                        days, candidates, offline);
+                log.warn("岗位下架扫描完成：trigger=cron, {} 天未出现，候选 {} 条，比例 {}，已下架 {} 条，剩余 {} 条",
+                        days, candidates, ratio, offline, remaining);
             } else {
-                log.info("岗位下架扫描完成：{} 天未出现，无新增下架（候选 {} 条）", days, candidates);
+                log.info("岗位下架扫描完成：trigger=cron, {} 天未出现，无新增下架（候选 {} 条）", days, candidates);
             }
         } catch (Exception e) {
             // 定时任务不能把异常抛出去：Spring 的调度线程会记一条 ERROR，

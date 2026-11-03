@@ -35,6 +35,7 @@ import com.smartrecruit.job.employer.EmployerTypeConstants;
 import com.smartrecruit.job.employer.EmployerTypeResult;
 import com.smartrecruit.job.entity.Job;
 import com.smartrecruit.job.entity.JobSkill;
+import com.smartrecruit.job.exception.OfflineSweepGuardException;
 import com.smartrecruit.job.mapper.JobMapper;
 import com.smartrecruit.job.mapper.JobSkillMapper;
 import com.smartrecruit.job.mapper.NotificationMapper;
@@ -1175,6 +1176,25 @@ public class JobServiceImpl implements JobService {
     /** 每日扫描单批上限：一次锁太多行会拖慢列表查询。 */
     private static final int STALE_BATCH_LIMIT = 500;
 
+    /** T162 预览样本条数上限（工单要求"最多 10 条"）。 */
+    private static final int PREVIEW_SAMPLE_LIMIT = 10;
+
+    /**
+     * T162：下架扫描的比例护栏阈值 —— 允许一次扫描最多动"在招岗位"的多大比例。
+     *
+     * <p><b>为什么默认 0.3 而不是更高</b>：日常健康状态下这个比例应当是"个位数千分比"
+     * —— 采集每天 5 轮，7 天没被看到的岗位本来就是少数。一旦超过 30%，说明的多半不是
+     * "岗位失效得多"，而是<b>采集那条链路断了</b>（本项目 10-29 之后实测为 95.6%，
+     * 一条 not_in_list_7d 都没有，正是这个形态）。
+     *
+     * <p><b>为什么放在 job-service 而不是 admin-service</b>：判定用的两条 COUNT 都在本服务，
+     * 护栏逻辑若放调用方，就得先知道"候选全量"和"在招总数"两个数才能判 —— 那等于把
+     * 口径拆成两份，定时任务与手动入口各写一遍，迟早分叉。放在这里，
+     * <b>所有入口（cron / manual）天然共用同一道闸</b>。
+     */
+    @Value("${app.job.offline-sweep.max-ratio:0.3}")
+    private double maxRatio;
+
     @Override
     public Map<String, Object> reportMiss(Long jobId, String reason) {
         Job job = jobMapper.selectById(jobId);
@@ -1238,25 +1258,155 @@ public class JobServiceImpl implements JobService {
     }
 
     @Override
-    public Map<String, Object> offlineStaleJobs(int days) {
+    public Map<String, Object> previewOfflineSweep(int days) {
         int thresholdDays = days <= 0 ? 7 : days;
+
+        // 三条 SQL 全是 SELECT，本方法<b>一个写操作都没有</b>：没有 offlineBatch、
+        // 没有 evictOnJobChange、没有 bumpPoolVersion。这不是"忘了加"，是 T162 的本体要求 ——
+        // 预览的全部价值在于"我可以先看一眼再决定"，一旦它顺手清了缓存，
+        // 被它影响的就不只是"看一眼"这件事了。
+        long totalActive = jobMapper.countActiveJobs();
+        long candidates = jobMapper.countStaleJobs(thresholdDays);
+        double ratio = ratioOf(candidates, totalActive);
+
+        Map<String, Object> bySource = new LinkedHashMap<>();
+        for (Map<String, Object> row : jobMapper.countStaleBySource(thresholdDays)) {
+            if (row == null || row.get("source") == null) {
+                continue;
+            }
+            bySource.put(String.valueOf(row.get("source")), toLong(row.get("cnt")));
+        }
+
+        // 最多 10 条：样本是用来"看出这是采集停了"的，不是用来导出的。
+        List<Map<String, Object>> sample = jobMapper.selectStaleSample(thresholdDays, PREVIEW_SAMPLE_LIMIT);
+
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("days", thresholdDays);
+        data.put("candidates", candidates);
+        data.put("totalActive", totalActive);
+        data.put("ratio", ratio);
+        data.put("bySource", bySource);
+        data.put("sample", sample == null ? List.of() : sample);
+        // 预览也把"这一轮会不会被护栏挡下"算出来：否则操作人看到 95.6% 还得自己去比阈值，
+        // 而错误的心理预期（"预览能跑，真跑应该也能跑"）正是本单要消掉的东西。
+        data.put("maxRatio", maxRatio);
+        data.put("wouldBeRejected", exceedsGuard(candidates, totalActive, maxRatio));
+        return data;
+    }
+
+    @Override
+    public Map<String, Object> offlineStaleJobs(int days, boolean force, String trigger) {
+        int thresholdDays = days <= 0 ? 7 : days;
+        // 触发方式只用于审计（cron / manual）；空值不抛异常，记成 unknown 即可 ——
+        // 审计字段缺失不该让一次"本来会被护栏拦住"的扫描变成 500。
+        String by = (trigger == null || trigger.isBlank()) ? "unknown" : trigger.trim();
+
+        // 【T162 护栏 · 第一道也是唯一一道】判定用全量候选，与批次上限无关（见 countStaleJobs 的注释）。
+        long totalActive = jobMapper.countActiveJobs();
+        long candidates = jobMapper.countStaleJobs(thresholdDays);
+        double ratio = ratioOf(candidates, totalActive);
+
+        if (!force && exceedsGuard(candidates, totalActive, maxRatio)) {
+            // 审计先行：先落 WARN 再抛，保证"被拒绝"这件事一定留下痕迹。
+            // （若放在 catch 里写，一旦调用方改了异常处理，日志就跟着消失。）
+            log.warn("岗位下架扫描被护栏拒绝：trigger={}, days={}, candidates={}, totalActive={}, ratio={}, "
+                            + "maxRatio={}, force={}, offline=0, result=REJECTED",
+                    by, thresholdDays, candidates, totalActive, ratio, maxRatio, force);
+            throw new OfflineSweepGuardException(thresholdDays, candidates, totalActive, ratio, maxRatio,
+                    buildRejectMessage(thresholdDays, candidates, totalActive, ratio, maxRatio));
+        }
+
+        // 走到这里说明放行。注意 candidates 是"全量"，实际这一轮只处理至多 STALE_BATCH_LIMIT 条 ——
+        // 两个数都进日志，否则"报了 1565 却只下架 500"在外面看就是个 bug。
         List<Long> ids = jobMapper.selectStaleIds(thresholdDays, STALE_BATCH_LIMIT);
         int offline = 0;
         if (!ids.isEmpty()) {
             offline = jobMapper.offlineBatch(ids, LocalDateTime.now(), OFFLINE_REASON_NOT_IN_LIST_7D);
             jobCache.evictOnJobChange();
             jobCache.bumpPoolVersion();
-            log.info("每日下架扫描：{} 天未出现，候选 {} 条，实际下架 {} 条",
-                    thresholdDays, ids.size(), offline);
-        } else {
-            log.info("每日下架扫描：{} 天未出现，无候选", thresholdDays);
         }
+
+        // 每一次执行（含 force 越过）都留 WARN：这是会改变用户可见内容的动作，
+        // 与"下架 0 条"的日常例行不同，用 INFO 会淹没在日志里。
+        log.warn("岗位下架扫描执行完成：trigger={}, days={}, candidates={}, totalActive={}, ratio={}, "
+                        + "maxRatio={}, force={}, batchLimit={}, offline={}, result=EXECUTED",
+                by, thresholdDays, candidates, totalActive, ratio, maxRatio, force,
+                STALE_BATCH_LIMIT, offline);
 
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("days", thresholdDays);
-        data.put("candidates", ids.size());
+        data.put("candidates", candidates);
+        data.put("totalActive", totalActive);
+        data.put("ratio", ratio);
         data.put("offline", offline);
+        data.put("force", force);
+        data.put("trigger", by);
+        // 单批上限单独回传：candidates=1565 而 offline=500 时，调用方要能解释这个差额，
+        // 而不是以为"脏数据"或"有些行没更新到"。
+        data.put("batchLimit", STALE_BATCH_LIMIT);
+        data.put("remaining", Math.max(0, candidates - offline));
         return data;
+    }
+
+    /** 候选 / 在招，保留 3 位小数；分母为 0 时返回 0（没有在招岗位就不存在"比例失控"）。 */
+    private static double ratioOf(long candidates, long totalActive) {
+        if (totalActive <= 0) {
+            return 0d;
+        }
+        return Math.round((double) candidates / totalActive * 1000d) / 1000d;
+    }
+
+    /**
+     * 比例是否越线。
+     *
+     * <p><b>用"严格大于"而不是"大于等于"</b>：正好等于阈值时放行。
+     * 阈值语义是"最多允许下架这么多"，配 0.3 就是允许 30%；
+     * 若做成 {@code >=}，配置写 0.3 实际只允许 29.9%，配置的含义会和字面不一致。
+     */
+    private static boolean exceedsGuard(long candidates, long totalActive, double threshold) {
+        if (totalActive <= 0) {
+            return false;
+        }
+        return (double) candidates / totalActive > threshold;
+    }
+
+    /**
+     * 拒绝文案。
+     *
+     * <p>措辞是<b>按工单逐字要求</b>写的：必须出现「候选 X / 在招 Y = Z%，超过阈值 W%」，
+     * 并给出两条出路（先采集 / 确认后 force）。原因是这段话会原样出现在管理端界面上，
+     * 半夜看到这条消息的人和半年后看到报告的人，都要能<b>只看这一句</b>就知道该怎么办。
+     */
+    private static String buildRejectMessage(int days, long candidates, long totalActive,
+                                             double ratio, double threshold) {
+        return String.format(
+                "拒绝执行岗位下架扫描：候选 %d / 在招 %d = %s，超过阈值 %s。"
+                        + "这会把 %s 的在招岗位一次性下架，通常意味着采集停了（last_seen_at 没被刷新）"
+                        + "而不是岗位真的失效；先跑一轮采集刷新 last_seen_at，"
+                        + "或确认后用 force=true 强制执行。",
+                candidates, totalActive, percent(ratio), percent(threshold), percent(ratio));
+    }
+
+    /**
+     * 比例转百分比文本：{@code 0.956 → "95.6%"}、{@code 0.3 → "30%"}。
+     *
+     * <p>整百分比不补 {@code .0}：阈值 0.3 在文案里写成「30%」比「30.0%」更像人话，
+     * 而 95.6% 保留一位小数才不至于把"几乎全站"说成"96%"而看不出严重程度。
+     */
+    private static String percent(double value) {
+        double p = Math.round(value * 1000d) / 10d;
+        if (p == Math.rint(p)) {
+            return (long) p + "%";
+        }
+        return String.format("%.1f%%", p);
+    }
+
+    /** JDBC 聚合列可能是 Long/BigInteger/Integer，统一转 long（order by cnt 的别名值不走实体映射）。 */
+    private static long toLong(Object v) {
+        if (v instanceof Number n) {
+            return n.longValue();
+        }
+        return v == null ? 0L : Long.parseLong(String.valueOf(v));
     }
 
     /** 下架原因归一：空值→manual，超长按列宽截断（不为长度报 400，那会让人干脆不写）。 */

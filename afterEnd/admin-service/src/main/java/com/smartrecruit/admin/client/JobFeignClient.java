@@ -106,10 +106,37 @@ public interface JobFeignClient {
      * 这正是把它做成 /internal 的原因：定时任务跑在后台线程里，拿不到任何人的 token，
      * 而把某个管理员 7 天有效期的 token 写进定时任务配置，是另一种形式的债。
      *
-     * @param days 天数阈值（默认 7，与 offline_reason=not_in_list_7d 同义）
+     * <p><b>T162：带了护栏，所以多两个参数</b>
+     * <ul>
+     *   <li>{@code force} —— false 时若"候选 / 在招"超过阈值，job-service 回
+     *       <b>body.code=409</b>（HTTP 仍是 200，见本方法下方说明）；</li>
+     *   <li>{@code trigger} —— {@code cron} / {@code manual}，只进审计日志。
+     *       由调用方声明而不是让 job-service 自己猜"是不是定时任务" ——
+     *       猜错的后果是审计记录指向错误的操作人。</li>
+     * </ul>
+     *
+     * <p><b>为什么 Feign 这里能直接收 409</b>：job-service 回的是 HTTP 200 + body.code=409
+     * （项目主口径）。若它回真 409，Feign 的默认 ErrorDecoder 会先抛 {@code FeignException}，
+     * 调用方就拿不到 body 里那组"候选/在招/比例"的数字，也就没法写审计。
+     *
+     * @param days    天数阈值（默认 7，与 offline_reason=not_in_list_7d 同义）
+     * @param force   true = 越过比例护栏（本单<b>不</b>真跑这条路径）
+     * @param trigger 触发方式（cron / manual）
      */
     @PostMapping("/internal/job/offline-stale")
-    Result<Map<String, Object>> offlineStale(@RequestParam("days") int days);
+    Result<Map<String, Object>> offlineStale(@RequestParam("days") int days,
+                                             @RequestParam("force") boolean force,
+                                             @RequestParam("trigger") String trigger);
+
+    /**
+     * T162：下架扫描的<b>只读预览</b>。
+     *
+     * <p>返回 {@code {days, candidates, totalActive, ratio, bySource, sample, maxRatio, wouldBeRejected}}。
+     * job-service 侧一个写操作都没有（不动 job 表，也不 evict 缓存），
+     * 所以本方法可以放心做成"管理端随时按一下"的按钮。
+     */
+    @PostMapping("/internal/job/offline-stale/preview")
+    Result<Map<String, Object>> offlineStalePreview(@RequestParam("days") int days);
 
     /**
      * 触发一次采集额度账本只读核对（决策 1·每日对账）。
