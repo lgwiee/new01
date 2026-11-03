@@ -68,3 +68,14 @@ ai:
     model: deepseek-chat
     api-key: ${DEEPSEEK_API_KEY:}  # 留空 ⇒ 启动 WARN；解析入口抛"未配置"，不启动失败
     timeout-seconds: 120
+
+# ⑤ 简历「结构门」（T167）：在调用模型之前本地判"这份文件像不像简历"。
+#    四条同时成立才放行：身份线索 + 经历线索 + ≥min-section-hits 类简历段落词 + ≥min-chars 字。
+#    拒绝时 parse_status=2、error_message 写明缺哪条，**不会**产生任何 AI 调用。
+#    线上真出误杀（例如一页极简简历）时：把 min-chars 调小，或把 enabled 置 false 整体回滚。
+resume:
+  parse:
+    structure-gate:
+      enabled: true
+    min-chars: 200
+    min-section-hits: 3

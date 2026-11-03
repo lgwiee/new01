@@ -77,6 +77,29 @@ function extractSkills(summary) {
   return keywords.filter(k => summary.toLowerCase().includes(k.toLowerCase())).slice(0, 5)
 }
 
+/**
+ * 失败 / 未识别时给用户看的一句话原因（T167）。
+ *
+ * <p><b>改前</b>：未识别时这里写死了「没有识别到姓名、联系方式、教育与工作经历」。
+ * 后端其实已经算清楚了"缺哪一条"（正文太短 / 没有身份线索 / 没有经历线索 /
+ * 简历段落不够 3 类）、或者"模型判成什么类型"（documentType=contract），
+ * 但前端把这句写死的话盖掉了 —— 用户永远只能看到同一句笼统文案，不知道该怎么办。
+ *
+ * <p><b>改后</b>：直接展示后端 {@code errorMessage}（已由 Controller 从
+ * {@code 码|人话} 里拆出来的干净文本）。只有在拿不到时才退回兜底文案 ——
+ * 兜底只用于老版本后端和"解析成功但字段全空"的历史数据。
+ */
+function resolveReason(status, r) {
+  const fromServer = typeof r.errorMessage === 'string' ? r.errorMessage.trim() : ''
+  if (status === 'unrecognized') {
+    return fromServer || '这份文件里没有读到简历内容（没有姓名 / 联系方式 / 教育或工作经历）'
+  }
+  if (status === 'failed') {
+    return fromServer || '解析失败，请稍后重试'
+  }
+  return null
+}
+
 // 后端 ResumeVO -> 前端展示格式
 function transformResume(r) {
   // T105 兜底判据：老版本后端（还没重启的那段时间）不会回 errorCode，
@@ -104,10 +127,8 @@ function transformResume(r) {
     uploadTime: createdAt.toLocaleString('zh-CN'),
     uploadDaysAgo: daysAgo,
     status,
-    // 未识别 / 失败时给界面一句话原因；正常简历为 null
-    reason: status === 'unrecognized'
-      ? '没有识别到姓名、联系方式、教育与工作经历'
-      : (status === 'failed' ? (r.errorMessage || '解析失败') : null),
+    // 未识别 / 失败时给界面一句话原因；正常简历为 null（T167：原因来自后端，见 resolveReason）
+    reason: resolveReason(status, r),
     matchCount: 0,
     // 原始数据保留，供详情弹窗使用
     raw: {
@@ -194,10 +215,12 @@ function checkJustUploaded() {
 async function promptNotResume(resume) {
   if (promptedId.value === resume.id) return
   promptedId.value = resume.id
+  // T167：弹窗正文直接用后端给的原因（说清是"正文太短"还是"看起来是合同"），
+  // 不再用一句写死的「没有识别到姓名…」。后端没给时才退回兜底。
+  const reason = resume.reason || '没有识别到姓名、联系方式、教育与工作经历'
   try {
     await ElMessageBox.confirm(
-      '这看起来不是一份简历：没有识别到姓名、联系方式、教育或工作经历。'
-      + '请上传 PDF/Word 格式的简历，或手动填写。',
+      reason,
       '这看起来不是一份简历',
       {
         confirmButtonText: '重新上传',
@@ -308,6 +331,18 @@ function openDetail(resume) {
 function closeDetail() {
   showDetail.value = false
   document.body.style.overflow = ''
+}
+
+/**
+ * 详情页里的「重新上传」（T167）。
+ *
+ * <p>顺序先关弹窗再开文件选择框：不关的话文件对话框在浏览器里是模态的，
+ * 用户选完文件回来看到的还是那张"未识别"的详情，会以为没生效。
+ * 这里**不动**任何已填内容（manualForm 只在 openManual 里按 raw 重新赋值）。
+ */
+function reuploadFromDetail() {
+  closeDetail()
+  handleUpload()
 }
 
 // 统计数据实时计算
@@ -632,10 +667,17 @@ onUnmounted(() => {
                 </div>
 
                 <!-- T105：未识别 / 失败的记录必须说清原因，并给出下一步动作。
-                     「未识别」那一档多一个「手动填写」—— 否则用户除了重传文件没有别的路。 -->
+                     T167：原因由后端给（说清缺哪一条 / 模型判成什么类型），
+                     动作给两个 ——「重新上传」是主路径，「手动填写」是兜底路径。
+                     两个按钮都 click.stop：卡片本身点了会开详情。 -->
                 <p v-if="resume.reason" class="resume-card__reason" @click.stop>
                   <el-icon><Warning /></el-icon>
-                  <span class="resume-card__reason-text">{{ resume.reason }}</span>
+                  <span class="resume-card__reason-text" :title="resume.reason">{{ resume.reason }}</span>
+                  <button
+                    v-if="resume.status === 'unrecognized' || resume.status === 'failed'"
+                    class="resume-card__reason-btn"
+                    @click.stop="handleUpload"
+                  >重新上传</button>
                   <button
                     v-if="resume.status === 'unrecognized'"
                     class="resume-card__reason-btn"
@@ -709,6 +751,22 @@ onUnmounted(() => {
             </div>
 
             <div class="detail-body">
+              <!-- T167：详情页也要说清失败原因。原来点开一张「未识别」的卡片，这里只有
+                   一屏"未填写"，用户看不出为什么、也不知道下一步点哪。 -->
+              <div v-if="selectedResume?.reason" class="detail-reason">
+                <el-icon class="detail-reason__icon"><Warning /></el-icon>
+                <div class="detail-reason__main">
+                  <p class="detail-reason__text">{{ selectedResume.reason }}</p>
+                  <div class="detail-reason__actions">
+                    <button class="detail-reason__btn" @click="reuploadFromDetail">重新上传</button>
+                    <button
+                      v-if="selectedResume.status === 'unrecognized'"
+                      class="detail-reason__btn detail-reason__btn--ghost"
+                      @click="openManual(selectedResume)"
+                    >手动填写</button>
+                  </div>
+                </div>
+              </div>
               <!-- Basic Info -->
               <section class="detail-section">
                 <h4 class="detail-section__title">基本信息</h4>
@@ -1180,9 +1238,12 @@ onUnmounted(() => {
 .resume-card__reason-text {
   flex: 1;
   min-width: 0;
+  /* T167：原因不再是固定的一句短语，而是"缺哪一条/模型判成什么"的完整说明。
+     单行截断等于又把原因藏起来，所以放开到两行，超出再用 title 兜底。 */
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .resume-card__reason-btn {
@@ -1199,6 +1260,64 @@ onUnmounted(() => {
 
 .resume-card__reason-btn:hover {
   background: #fee2e2;
+}
+
+/* T167：详情页顶部的失败原因块。卡片上只有两行摘要，完整原因在这里给全。 */
+.detail-reason {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-bottom: 20px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  color: #b91c1c;
+}
+
+.detail-reason__icon {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.detail-reason__main {
+  flex: 1;
+  min-width: 0;
+}
+
+.detail-reason__text {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.7;
+  color: #7f1d1d;
+}
+
+.detail-reason__actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.detail-reason__btn {
+  border: 1px solid #fca5a5;
+  background: #ffffff;
+  color: #b91c1c;
+  font-size: 12px;
+  padding: 4px 12px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background 0.15s ease;
+  font-family: inherit;
+}
+
+.detail-reason__btn:hover {
+  background: #fee2e2;
+}
+
+.detail-reason__btn--ghost {
+  background: transparent;
+  border-color: #fecaca;
+  color: #7f1d1d;
 }
 
 .manual-hint {

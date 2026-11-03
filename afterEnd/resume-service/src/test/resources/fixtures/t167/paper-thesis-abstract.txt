@@ -1,0 +1,53 @@
+硕士学位论文
+
+基于深度学习的工业设备剩余使用寿命预测方法研究
+
+作者：赵一鸣
+指导教师：孙立群 教授
+培养单位：华中科技大学 机械科学与工程学院
+学科专业：机械电子工程
+研究方向：设备健康监测与故障诊断
+通信邮箱：zhaoyiming@hust.edu.cn
+
+摘要
+
+工业设备的剩余使用寿命（Remaining Useful Life, RUL）预测是预测性维护的核心环节。针对现有方法在
+长序列退化特征提取上存在梯度消失、以及多传感器数据融合不充分的问题，本文提出一种融合注意力机制
+与门控循环单元的双通道预测模型（Att-GRU-Dual）。该模型首先对振动、温度、电流三类传感器信号做
+时频域联合特征提取，再通过通道注意力模块自适应地为不同退化阶段分配权重，最后以门控循环单元建模
+长程依赖并输出剩余寿命的回归估计。
+
+为验证方法的有效性，本文在公开的 C-MAPSS 涡扇发动机退化数据集与自建的液压系统退化数据集上
+开展了对比实验，与 LSTM、CNN-LSTM、Transformer 以及最新的 TimesNet 四类基线方法进行了比较。
+实验结果表明，在 FD001 子集上本文方法的均方根误差为 12.34，较最优基线下降 9.7%；在自建数据集上
+平均绝对百分比误差为 6.82%，且在早期退化阶段的预测稳定性明显优于基线方法。
+
+本文的主要工作包括三个方面：其一，提出了一种面向多传感器退化信号的通道注意力融合结构，解决了
+不同传感器在退化不同阶段贡献差异较大的问题；其二，设计了一种分段加权损失函数，缓解了早期样本
+标签稀疏导致的回归偏差；其三，构建了一套从数据采集、特征工程到在线推理的完整实验流程，并在
+嵌入式边缘设备上完成了部署验证，单次推理耗时 18 毫秒，可满足产线实时性要求。
+
+本文受国家自然科学基金项目（62171234）与湖北省重点研发计划（2023BAB012）资助。研究成果可为
+工业现场的预测性维护系统提供方法参考与工程实现路径。
+
+关键词：剩余使用寿命预测；注意力机制；门控循环单元；多传感器融合；预测性维护
+
+Abstract
+
+Remaining Useful Life (RUL) prediction is a core task in predictive maintenance. To address the gradient
+vanishing problem in long-sequence degradation feature extraction and the insufficient fusion of
+multi-sensor data, this thesis proposes a dual-channel prediction model combining an attention mechanism
+with a gated recurrent unit. Experiments on the public C-MAPSS dataset and a self-built hydraulic system
+dataset show that the proposed method reduces the root mean square error by 9.7% compared with the best
+baseline, and the average absolute percentage error reaches 6.82%.
+
+Keywords: RUL prediction; attention mechanism; GRU; multi-sensor fusion; predictive maintenance
+
+目 录
+第一章 绪论
+第二章 相关理论与技术基础
+第三章 双通道剩余寿命预测模型设计
+第四章 实验设计与结果分析
+第五章 总结与展望
+参考文献
+致谢

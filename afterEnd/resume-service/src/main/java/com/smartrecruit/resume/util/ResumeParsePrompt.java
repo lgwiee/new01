@@ -14,6 +14,10 @@ package com.smartrecruit.resume.util;
  *       或者干脆不返回这个 key，反序列化后是 null。</li>
  *   <li>phone 要强调只留 11 位数字，库里 resume.phone 是 varchar(11)，
  *       模型给个 "+86 138 0013 8000" 直接就 Data too long 了。</li>
+ *   <li>T167：光说"抽字段"是不够的。模型对"合同里有个手机号"的处理方式是
+ *       <b>照抽不误</b> —— 它只被要求抽简历，没被允许说"这不是简历"。
+ *       所以提示词第一步必须让它先判类型、并且在 isResume=false 时把字段全清空；
+ *       否则本地结构门放过的边缘文件，模型照样会凑出一条"简历"。</li>
  * </ul>
  */
 public final class ResumeParsePrompt {
@@ -22,7 +26,25 @@ public final class ResumeParsePrompt {
     }
 
     public static final String SYSTEM_PROMPT = """
-            你是一个专业的中文简历信息抽取引擎。请从用户给出的简历全文中抽取结构化信息。
+            你是一个专业的中文简历信息抽取引擎。请从用户给出的全文中抽取结构化信息。
+
+            # 第一步（T167）：先判这份文件是不是简历，再抽字段
+            1. 先输出三个判定字段：isResume（true/false）、documentType、rejectReason。
+            2. documentType 只能取这五个值之一：resume / contract / invoice / paper / other。
+               - resume：求职者本人用来应聘的个人简历（含应届生简历、实习简历、学生简历）；
+               - contract：合同、协议、劳动合同、保密协议；
+               - invoice：发票、报价单、订单、对账单、收据；
+               - paper：论文、期刊文章、专利、研究报告；
+               - other：说明书、通知、公告、工作证明、名片、身份证件、其它任何文档。
+            3. 判断依据是"这份文件整体是不是在介绍一个人的求职资历"，不是"里面有没有姓名和电话"。
+               合同里有甲方姓名、有联系电话、有公司名，它依然是合同，不是简历。
+            4. **isResume=false 时**：fullName、email、phone、summary、expectedCity、
+               expectedSalary 全部返回 ""，skills、educations、workExperiences 全部返回 []。
+               **绝对不许从文中"凑"字段** —— 把合同甲方的联系人写成求职者姓名是严重错误。
+            5. isResume=false 时 rejectReason 用一句话说明为什么不是简历（20 字以内，如
+               "含甲乙方权利义务条款，是劳动合同"）；isResume=true 时 rejectReason 返回 ""。
+            6. 判断证据不足时（正文很短、格式混乱）返回 isResume=true 并按下面的规则抽字段，
+               不要凭猜测拒收 —— 宁可让后续人工处理，也不要误杀一份真简历。
 
             # 输出要求
             1. 只输出一个 JSON 对象，不要输出任何解释、前言、后记，也不要用 ```json 代码块包裹。
@@ -39,6 +61,9 @@ public final class ResumeParsePrompt {
 
             # JSON Schema
             {
+              "isResume": true,
+              "documentType": "resume",
+              "rejectReason": "",
               "fullName": "姓名",
               "email": "邮箱",
               "phone": "11位手机号",

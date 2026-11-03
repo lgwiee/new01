@@ -3,6 +3,7 @@ package com.smartrecruit.resume.service.impl;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.smartrecruit.resume.client.DeepSeekClient;
+import com.smartrecruit.resume.config.ResumeParseProperties;
 import com.smartrecruit.resume.dto.AiResumeParseResult;
 import com.smartrecruit.resume.entity.Resume;
 import com.smartrecruit.resume.entity.ResumeEducation;
@@ -17,6 +18,7 @@ import com.smartrecruit.resume.mapper.SkillTagMapper;
 import com.smartrecruit.resume.service.ResumeParseService;
 import com.smartrecruit.resume.util.ResumeErrorCodes;
 import com.smartrecruit.resume.util.ResumeParsePrompt;
+import com.smartrecruit.resume.util.ResumeStructureGate;
 import com.smartrecruit.resume.util.ResumeTextExtractor;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -73,6 +75,8 @@ public class ResumeParseServiceImpl implements ResumeParseService {
     private final SkillTagMapper skillTagMapper;
     private final ResumeTextExtractor textExtractor;
     private final DeepSeekClient deepSeekClient;
+    /** T167 结构门的开关与阈值（{@code resume.parse.*}）。 */
+    private final ResumeParseProperties parseProperties;
 
     @Value("${ai.api.api-key:}")
     private String apiKey;
@@ -106,9 +110,36 @@ public class ResumeParseServiceImpl implements ResumeParseService {
             if (isBlankText(text)) {
                 log.warn("简历正文过短，判定为非简历：resumeId={}, 去空白后 {} 字",
                         resumeId, compactLength(text));
-                updateParseState(resume, 2,
-                        ResumeErrorCodes.wrap(ResumeErrorCodes.NOT_RECOGNIZED, NOT_RESUME_BY_TEXT));
+                rejectNotResume(resume, NOT_RESUME_BY_TEXT);
                 return;
+            }
+
+            // ── T167 结构门 · 本地判"像不像简历" ──────────────────────
+            // 位置同样在 deepSeekClient.parse 之前，且**在 Key 检查之前** —— 一份合同
+            // 不该因为"没配 key"就给用户一句"服务暂不可用"，也不该被送去模型烧一次钱。
+            // 判定条件是四条同时成立（身份线索 + 经历线索 + 段落类别数 + 字数），
+            // 明细与阈值说明见 ResumeStructureGate / ResumeParseProperties。
+            //
+            // 开关 resume.parse.structure-gate.enabled=false 时整段跳过 = 退回 T167 之前
+            // 只有两道老门的行为（线上真出误杀时的紧急回滚路径）。
+            if (parseProperties.getStructureGate().isEnabled()) {
+                ResumeStructureGate.Result gate = ResumeStructureGate.evaluate(
+                        text, parseProperties.getMinChars(), parseProperties.getMinSectionHits());
+                if (!gate.resume()) {
+                    // 结构化原因进日志（哪条没满足一目了然），通俗原因进库给用户看
+                    log.warn("简历结构门拒绝：resumeId={}, 字数={}, 身份线索={}, 经历线索={}, "
+                                    + "段落命中={}{}, 未满足={}, 阈值(minChars={}, minSectionHits={})",
+                            resumeId, gate.compactChars(), gate.identityHit(), gate.experienceHit(),
+                            gate.sectionHits(), gate.sectionNames(), gate.missingText(),
+                            gate.requiredChars(), gate.requiredSections());
+                    rejectNotResume(resume, gate.reasonText());
+                    return;
+                }
+                log.info("简历结构门通过：resumeId={}, 字数={}, 段落命中={}{}",
+                        resumeId, gate.compactChars(), gate.sectionHits(), gate.sectionNames());
+            } else {
+                log.info("简历结构门已关闭（resume.parse.structure-gate.enabled=false），"
+                        + "按旧行为继续：resumeId={}", resumeId);
             }
 
             // ── T106：到这里才检查 Key ────────────────────────────────
@@ -122,9 +153,21 @@ public class ResumeParseServiceImpl implements ResumeParseService {
             }
 
             AiResumeParseResult parsed = deepSeekClient.parse(ResumeParsePrompt.SYSTEM_PROMPT, text, apiKey);
-            log.info("AI 解析完成：resumeId={}, 姓名={}, 技能{}个, 教育{}条, 工作{}条",
-                    resumeId, parsed.getFullName(),
+            log.info("AI 解析完成：resumeId={}, isResume={}, documentType={}, 姓名={}, 技能{}个, 教育{}条, 工作{}条",
+                    resumeId, parsed.resumeFlagOrTrue(), parsed.documentTypeOrDefault(), parsed.getFullName(),
                     size(parsed.getSkills()), size(parsed.getEducations()), size(parsed.getWorkExperiences()));
+
+            // ── T167 模型侧 · 模型自己说"这不是简历" ────────────────────
+            // 本地结构门只是"像不像"的粗筛，真正的语义判断在模型这边：合同和简历
+            // 都可能出现姓名+电话，只有读过全文才知道哪个是"求职资历"。
+            // 提示词已要求 isResume=false 时把字段全清空，这里**不再兜一层**
+            // "有字段就当简历" —— 那等于把模型的判定作废，又退回"凑出半条简历"。
+            if (!parsed.resumeFlagOrTrue()) {
+                log.warn("模型判定非简历：resumeId={}, documentType={}, rejectReason={}",
+                        resumeId, parsed.documentTypeOrDefault(), abbreviate(parsed.getRejectReason(), 80));
+                rejectNotResume(resume, notResumeByModel(parsed));
+                return;
+            }
 
             // ── T105 闸门二 · 有字，但一个简历要素都没有 ────────────────
             // 典型场景：传了一张 logo 图/合同截图/随便一段 txt。OCR 出了字，模型也答了，
@@ -132,8 +175,7 @@ public class ResumeParseServiceImpl implements ResumeParseService {
             // 写进去只会得到一条谁都看不懂的空简历，还会进匹配池（匹配只认 parse_status=1）。
             if (!hasAnyResumeContent(parsed)) {
                 log.warn("解析结果无任何简历要素，判定为非简历：resumeId={}", resumeId);
-                updateParseState(resume, 2,
-                        ResumeErrorCodes.wrap(ResumeErrorCodes.NOT_RECOGNIZED, NOT_RESUME_BY_FIELDS));
+                rejectNotResume(resume, NOT_RESUME_BY_FIELDS);
                 return;
             }
 
@@ -404,6 +446,58 @@ public class ResumeParseServiceImpl implements ResumeParseService {
         return true;
     }
 
+    // ==================== T167：非简历的统一拒绝出口 ====================
+
+    /**
+     * 判非简历的**唯一出口**。
+     *
+     * <p>四个调用点（正文太短 / 结构门拒 / 模型判非简历 / 闸门二全空）都走这里，
+     * 保证三件事只在一个地方定义：
+     * <ol>
+     *   <li>{@code parse_status = 2}，<b>不写任何字段</b> —— 不许退化成"写半条简历"；</li>
+     *   <li>错误码固定 {@code RESUME_NOT_RECOGNIZED}，前端据此显示"未识别 · 不是简历"
+     *       并给出「重新上传」；</li>
+     *   <li>原因按 {@code error_message} 的列宽（varchar(500)）截断 ——
+     *       "写失败原因"这一步自己炸掉，比没写原因更糟。</li>
+     * </ol>
+     */
+    private void rejectNotResume(Resume resume, String reason) {
+        updateParseState(resume, 2,
+                truncate(ResumeErrorCodes.wrap(ResumeErrorCodes.NOT_RECOGNIZED, reason), 500));
+    }
+
+    /**
+     * 模型判定 {@code isResume=false} 时给用户看的原因。
+     *
+     * <p>文案里必须带上 {@code documentType}：用户拿到的就不该是一句笼统的
+     * "没有识别到"，而是"这份看起来是<合同>（documentType=contract）"——
+     * 他才知道自己传错了哪份文件，而不是以为系统坏了。
+     */
+    private String notResumeByModel(AiResumeParseResult parsed) {
+        String type = parsed.documentTypeOrDefault();
+        StringBuilder sb = new StringBuilder()
+                .append("这份文件看起来是")
+                .append(documentTypeLabel(type))
+                .append("（documentType=").append(type).append("），不是简历。");
+        String why = abbreviate(parsed.getRejectReason(), 60);
+        if (!why.isBlank()) {
+            sb.append("判定理由：").append(why).append("。");
+        }
+        sb.append("请上传 PDF/Word 格式的简历，或手动填写。");
+        return sb.toString();
+    }
+
+    /** documentType → 中文说法。认不出来的类型说"其它文档"，不把英文原样甩给用户。 */
+    private String documentTypeLabel(String documentType) {
+        return switch (documentType) {
+            case "resume" -> "简历";
+            case "contract" -> "合同";
+            case "invoice" -> "发票或报价单";
+            case "paper" -> "论文";
+            default -> "其它文档";
+        };
+    }
+
     // ==================== T105：非简历判定 ====================
 
     /**
@@ -424,9 +518,12 @@ public class ResumeParseServiceImpl implements ResumeParseService {
     /**
      * 解析结果里有没有"任何一个简历要素"。
      *
-     * <p>判据刻意宽（五类里命中一类就算简历）：宁可让一份残缺简历过，也不要误杀 ——
-     * 缺姓名的一份真简历，用户还能在详情里补；被误判成"不是简历"的文件，
-     * 用户只会觉得系统坏了。
+     * <p><b>T167 之后它的定位变了</b>：原来是"唯一的判定器"，于是合同里出现一个手机号
+     * 就整条过 —— 这正是用户实测到的问题。现在它退到<b>最后一道兜底</b>：
+     * 前面已经过了"本地结构门"和"模型 isResume"两层，到这里还全空，
+     * 基本只剩"图里没字 / 模型啥也没答出来"两种情况。
+     *
+     * <p>判据仍然刻意宽（命中一类就算），因为到这一步再从严只会误杀残缺简历。
      */
     private boolean hasAnyResumeContent(AiResumeParseResult parsed) {
         if (parsed == null) {
