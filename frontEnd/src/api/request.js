@@ -16,12 +16,16 @@ request.interceptors.request.use((config) => {
 })
 
 /**
- * 401 / 403 的可见提示（T66 / T62 遗留2）。
+ * 401 / 403 的可见提示（T66 / T62 遗留2；T170 之后仍按这两条路走）。
  *
- * <p>后端有**两种**鉴权失败口径（见后端 common 模块 `TokenAuth` 的类注释）：
+ * <p>改前后端有**两种**鉴权失败口径（见后端 common 模块 `TokenAuth` 的类注释）：
  *   ① Filter 层：真 HTTP 401/403，响应体里的 code 同值 —— 例如 `/api/admin/**`；
  *   ② Controller 层：HTTP 200 + 响应体 `code` = 401/403 —— 例如 `/api/match/recommend`。
  * 所以下面“成功”和“失败”两个分支都要看，只看 HTTP 状态会漏掉 ② 那一半。
+ *
+ * <p><b>T170 之后</b>：② 那一半也变成了真 HTTP 401/403（后端用 `ResultStatusAdvice`
+ * 让 body.code 决定 HTTP 状态），于是这两种口径在传输层合并成了一种。
+ * 两个分支**都保留**：老服务实例/`/api/internal/**` 仍是 200+code，删掉任何一支都会漏判。
  *
  * <p><b>为什么提示要去重</b>：页面一进来往往并发打十几个接口（管理端大盘就是），
  * 身份不对时它们会一口气全部失败 —— 逐个弹窗会把屏幕刷满，
@@ -76,12 +80,28 @@ request.interceptors.response.use(
     return response.data
   },
   (error) => {
-    // Filter 层口径：真 HTTP 401/403。
+    // Filter 层口径：真 HTTP 401/403（T170 之后 Controller 层也归到这里）。
     const status = error.response?.status
+    const payload = error.response?.data
+
     if (status === 401) {
       handleUnauthorized()
     } else if (status === 403) {
       tipAuthOnce('403', 'warning', '当前身份无权访问该功能（403）')
+    }
+
+    // ── T170 兼容层：HTTP 状态码和 body.code 对齐了，调用方一行都不用改 ────────────
+    // 后端改前是「HTTP 恒为 200 + body.code 表达成败」，全站 82 处调用点因此都写成
+    //   const res = await xxx(); if (res?.code === 200) { ... } else { 用 res.message 降级 }
+    // 现在失败请求的 HTTP 状态变成真 400/404/405/409/429/500，axios 默认会 reject ——
+    // 于是这 82 处**全部**掉进各自的 catch，`res.message` 里那句人话连同降级分支一起失效。
+    //
+    // 做法：只要响应体里带着业务码（`{code:number,...}` 这个项目的统一信封），
+    // 就照改前的口径把它 resolve 出去。**控制流不变，变的只有网线上的状态码**。
+    // 这不是"吞异常"：真正需要 catch 的失败（网关 404 默认体、Nginx 502、断网、超时）
+    // 没有 `body.code`，下一行照样 reject。
+    if (payload && typeof payload === 'object' && typeof payload.code === 'number') {
+      return payload
     }
     return Promise.reject(error)
   }
