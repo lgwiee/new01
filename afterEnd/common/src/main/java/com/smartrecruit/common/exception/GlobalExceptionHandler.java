@@ -48,6 +48,27 @@ public class GlobalExceptionHandler {
     }
 
     /**
+     * 业务失败（带业务码）→ 原样回该码（T171）。
+     *
+     * <p><b>改前的样子</b>：{@code throw new RuntimeException("简历不存在")} 落到下面
+     * {@link #handleRuntimeException}，被 {@code Result.error(e.getMessage())} 兜成
+     * <b>code=500</b> —— 文案是对的（"简历不存在"），码是错的（等于告诉监控"服务器坏了"）。
+     *
+     * <p><b>为什么这里不写 HTTP 状态</b>：与 T170 一致 —— 方法只决定 body.code，
+     * 状态码由 {@code ResultStatusAdvice} 按同一张表翻译（602→401、700→404…）。
+     * 这样 Feign / {@code /internal/**} 通道能照旧拿 200+code，不因为这个 handler 而失去豁免。
+     *
+     * <p><b>为什么只记一行 warning、不打堆栈</b>：这是<b>可预期的业务结果</b>，
+     * 不是故障。打完整堆栈会把真故障的线索淹掉（与 {@code handleIllegalArgumentException} 同一套理由）。
+     * 消息文本进日志是安全的：它来自服务端自己的文案或参数校验，不是用户原样输入。
+     */
+    @ExceptionHandler(BusinessException.class)
+    public Result<Void> handleBusinessException(BusinessException e) {
+        log.warn("业务失败：code={}, message={}", e.getCode(), e.getMessage());
+        return Result.error(e.getCode(), e.getMessage());
+    }
+
+    /**
      * 处理运行时异常
      */
     @ExceptionHandler(RuntimeException.class)
@@ -61,8 +82,10 @@ public class GlobalExceptionHandler {
         //
         // 改法：DB 异常对外只给 500 + 一句人话；**原始细节（含 SQL）只进服务端日志**。
         // 为什么不把 handleRuntimeException 整体改成"一律不回显 message"：
-        // 本项目的业务失败（如"简历不存在"、"用户名已被占用"）正是靠
-        // RuntimeException 的消息传到前端的，一刀切会把可用性一起砍掉。
+        // 还有一批业务失败是靠 RuntimeException 的消息传到前端的，
+        // 一刀切会把可用性一起砍掉。
+        // （T171 起"简历不存在"这类已经改用 BusinessException 由上面那个处理器接，
+        //   但这里仍有 CollectorClient 之类的消息型 RuntimeException，保留原行为。）
         if (isDatabaseError(e)) {
             log.error("数据库异常（原始细节仅记服务端日志，不回显给客户端）：", e);
             return Result.error(ResultCode.ERROR);

@@ -84,7 +84,17 @@ request.interceptors.response.use(
     const status = error.response?.status
     const payload = error.response?.data
 
-    if (status === 401) {
+    // ── T171：业务码 602（密码错误）也映射成 401，但它**不是**"登录态失效" ────────────
+    // T171 起后端按「业务码 → HTTP 语义」表翻译状态：602 密码错误 → 401。
+    // 若这里照旧无条件走 handleUnauthorized()，会出现两个可见的错误行为：
+    //   ① 登录页输错密码 → 额外弹一句"未登录或登录状态已失效，请重新登录"（用户在登录页，
+    //      却被告知要重新登录）；② 个人中心"修改密码"打错一次旧密码 → token 被清空 +
+    //      强制跳回登录页，等于因为一个错字被踢下线。
+    // 所以只对"真·会话失效"走那套动作。602 单独放行（继续往下走到 resolve，页面自己显示文案）。
+    // 为什么不用 `code >= 600` 这种范围判断：603/604（Token 过期/无效）同样是 6xx，
+    // 但它们**确实**意味着登录态没了，必须继续执行 handleUnauthorized。
+    const isWrongPassword = payload?.code === 602
+    if (status === 401 && !isWrongPassword) {
       handleUnauthorized()
     } else if (status === 403) {
       tipAuthOnce('403', 'warning', '当前身份无权访问该功能（403）')

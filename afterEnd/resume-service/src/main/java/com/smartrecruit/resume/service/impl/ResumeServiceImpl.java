@@ -2,6 +2,7 @@ package com.smartrecruit.resume.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
+import com.smartrecruit.common.exception.BusinessException;
 import com.smartrecruit.common.result.ResultCode;
 import com.smartrecruit.resume.dto.ParseStatusResponse;
 import com.smartrecruit.resume.entity.Resume;
@@ -153,7 +154,7 @@ public class ResumeServiceImpl implements ResumeService {
     public ParseStatusResponse getParseStatus(Long resumeId) {
         Resume resume = resumeMapper.selectById(resumeId);
         if (resume == null) {
-            throw new RuntimeException(ResultCode.RESUME_NOT_FOUND.getMessage());
+            throw new BusinessException(ResultCode.RESUME_NOT_FOUND);
         }
 
         ParseStatusResponse response = new ParseStatusResponse();
@@ -174,7 +175,7 @@ public class ResumeServiceImpl implements ResumeService {
     public Resume getResumeById(Long resumeId) {
         Resume resume = resumeMapper.selectById(resumeId);
         if (resume == null) {
-            throw new RuntimeException(ResultCode.RESUME_NOT_FOUND.getMessage());
+            throw new BusinessException(ResultCode.RESUME_NOT_FOUND);
         }
         return decorate(resume);
     }
@@ -296,7 +297,7 @@ public class ResumeServiceImpl implements ResumeService {
     public void deleteResume(Long resumeId) {
         Resume resume = resumeMapper.selectById(resumeId);
         if (resume == null) {
-            throw new RuntimeException(ResultCode.RESUME_NOT_FOUND.getMessage());
+            throw new BusinessException(ResultCode.RESUME_NOT_FOUND);
         }
 
         // ── T80/P1-b：先清子表（顺序无关，但按"从属关系"排：明细 → 匹配 → 主表）──

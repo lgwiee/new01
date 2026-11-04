@@ -85,9 +85,16 @@ public class JobJdBackfillController {
             JdBackfillSubmitResponse accepted = jobIngestService.submitBackfillJd(request);
             return ResponseEntity.status(HttpStatus.ACCEPTED).body(Result.success(accepted));
         } catch (BudgetRefusedException e) {
-            // T147：额度不足不是"参数错"，也不是 500 —— 它是**可预期的业务拒绝**，
-            // 所以仍然回 HTTP 200 + body.code=429：前端 axios 只在 HTTP ≥ 400 时 reject，
-            // 走主口径才能把"今日详情页已用 132/150，本次需要 15 页…"原样显示出来。
+            // T147：额度不足不是"参数错"，也不是 500 —— 它是**可预期的业务拒绝**。
+            //
+            // T170 之前这里刻意回 HTTP 200 + body.code=429（"前端只在 HTTP ≥ 400 时 reject，
+            // 走主口径才能把'今日详情页已用 132/150…'原样显示出来"）。
+            // **那个理由已经不成立**：T170 起 429 在 HTTP 语义码白名单里，
+            // ResultStatusAdvice 会把它翻成真 HTTP 429；前端 request.js 的兼容层见到
+            // 响应体带 code:number 就 resolve，那句额度文案照旧原样落到页面上。
+            // 保留 ResponseEntity.ok(...) 不改：这里只负责把 code 放进 body，
+            // 而 advice 对"code≠200"的响应会重新 setStatusCode —— 也就是 ok(200) 会被
+            // 按 body.code 覆盖成 429/400。控制器不用自己算状态码，全站只有一处规则。
             int code = BudgetRefusedException.DAILY_LIMIT.equals(e.getCode())
                     ? ResultCode.TOO_MANY_REQUESTS.getCode()
                     : ResultCode.BAD_REQUEST.getCode();

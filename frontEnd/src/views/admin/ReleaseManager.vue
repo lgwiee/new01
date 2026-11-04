@@ -228,7 +228,14 @@ async function doUpload (kind) {
       state.error = res?.message || '上传失败（服务端未给出原因）'
     }
   } catch (e) {
-    // 校验失败是**真 HTTP 400**（不是本项目惯用的 200+code），原因在响应体里
+    // 校验失败（App 包超 20MB、版本号不是数字…）在服务端是**真 HTTP 400**，
+    // body 里同时带 code=400 + 那句原因 —— 改前它一定落进这个 catch。
+    //
+    // ⚠️ T170 之后这条路径变了：api/request.js 的响应拦截器对"HTTP ≥400 但响应体带
+    // code:number"的响应会 resolve 出去（保持 82 处 code===200 的调用方不用改），
+    // 所以 400 现在走上面那个 else 分支（读 res.message），**进不了这里**。
+    // 这个 catch 保留给"响应体里根本没有 code"的失败：nginx 502、断网、超时、
+    // 以及 Tomcat 层直接掐断/返回 413 的那类。删掉它会把这些情况变成静默无提示。
     state.percent = 0
     state.errorTitle = '上传被拒绝'
     state.error = e?.response?.data?.message || e?.message || '上传失败'

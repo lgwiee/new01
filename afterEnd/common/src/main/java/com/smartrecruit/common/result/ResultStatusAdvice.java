@@ -10,6 +10,7 @@ import org.springframework.http.server.ServerHttpResponse;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.servlet.mvc.method.annotation.ResponseBodyAdvice;
 
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -37,14 +38,17 @@ import java.util.Set;
  *       控制器、异常处理器、以后新加的接口，全都不用知道这件事。</li>
  * </ul>
  *
- * <h3>哪一段 code 会变成 HTTP 状态：只认"HTTP 语义码"</h3>
+ * <h3>哪一段 code 会变成 HTTP 状态：HTTP 语义码 + 已登记的业务码（T171 扩表）</h3>
  * 本项目两套码混用：{@code ResultCode} 里既有 HTTP 语义码（400/401/403/404/429/500/503），
  * 也有<b>业务码 6xx–9xx</b>（{@code USER_NOT_FOUND=600}、{@code RESUME_NOT_FOUND=700}、
  * {@code JOB_ALREADY_EXISTS=801}…）。后者不是合法的 HTTP 状态码，硬塞进去只会制造
  * "HTTP 700"这种既不合协议、也没有任何中间件认识的怪物。
- * <p>所以只把下面这张白名单里的 code 映射成 HTTP 状态，其余<b>保持 200 不动</b>。
- * 这是本单刻意划的边界：业务码要不要改成 4xx/5xx 是<b>另一个决策</b>（会牵动前端每一处
- * {@code code === 600/700/801} 的判断），不在"修状态语义"这一单里顺手动。
+ * <p>T170 时业务码一律保持 200，理由写的是"业务码要不要改成 4xx/5xx 是另一个决策"。
+ * <b>T171 就是这个决策</b>：这些码的语义本来就是 4xx（密码错=认证失败、简历不存在=资源不存在、
+ * 用户名占用=冲突），只是历史上借 200 这条通道传。现在按
+ * {@link #BUSINESS_CODE_TO_HTTP} 逐条登记翻译，<b>body 里的 code 一律不动</b>：
+ * 前端与 Feign 判断的是 code，改它才是真的破坏契约；改 HTTP 状态只影响监控与 curl。
+ * <p>仍然<b>只翻登记过的码</b>，其余 6xx–9xx 保持 200 —— 渐进式，不赌未来新加的码。
  *
  * <h3>为什么信息通道要排除 {@code /internal/**} 与"带内部标记头的调用"</h3>
  * 服务之间的 Feign 调用走 {@code /internal/...}（{@code InternalJobController}、
@@ -97,6 +101,49 @@ public class ResultStatusAdvice implements ResponseBodyAdvice<Object> {
     private static final Set<Integer> HTTP_SEMANTIC_CODES = Set.of(
             400, 401, 403, 404, 405, 406, 409, 410, 413, 415, 429, 500, 503);
 
+    /**
+     * 业务码 → HTTP 状态（T171）。
+     *
+     * <h3>为什么要一张显式表，而不是"6xx 一律 400、7xx 一律 404"这种按段推</h3>
+     * 业务码的分段只是"模块归属"（6=用户、7=简历、8=职位、9=匹配），<b>不是语义</b>。
+     * 同一个 6xx 段里既有"用户不存在"（404）也有"密码错误"（401）也有"用户已存在"（409）；
+     * 同一个 7xx 段里 701（解析失败）该是 422、702（上传失败）该是 400。
+     * 按段推会逼着以后新增的码去迁就段号，而按码登记只是多写一行 —— 选后者。
+     *
+     * <h3>逐条的理由（答辩会被问"凭什么是这个数"）</h3>
+     * <ul>
+     *   <li><b>600 用户不存在 / 700 简历不存在 / 800 职位不存在 / 900 匹配记录不存在 → 404</b>：
+     *       "你指的那条资源不在"。这也是本项目"不泄露存在性"口径的延伸 ——
+     *       900 在 match 侧被当成"没算过这条"，对外和"没有这条记录"是同一件事。</li>
+     *   <li><b>602 密码错误 / 603 Token 过期 / 604 Token 无效 → 401</b>：
+     *       三者都是"这次请求没有通过身份校验"。<b>刻意不发 {@code WWW-Authenticate} 头</b>：
+     *       浏览器见到这个头会弹原生登录框，而本项目用的是页面内登录页，弹框只会让用户困惑。</li>
+     *   <li><b>601 用户已存在 / 605 邮箱已注册 / 801 职位已存在 → 409</b>：
+     *       "请求本身没问题，是和现有数据撞了"，用户改个名字就能成功，重试同一个请求永远不会成功。</li>
+     *   <li><b>701 简历解析失败 → 422</b>：请求合法、服务也没坏，是<b>内容</b>处理不了
+     *       （扫描件/加密 PDF）。这里最容易顺手写成 500，那正是本单要消灭的那种"用户传了个坏文件
+     *       被记成服务器故障"。</li>
+     *   <li><b>702 简历上传失败 → 400</b>：文件本身不合格（格式/大小），属于请求有误。</li>
+     * </ul>
+     *
+     * <p><b>没登记的码保持 200</b>（例如 901 匹配计算失败 —— 那确实更接近"我们没算出来"，
+     * 但在没有明确产品口径前，保持 T170 的行为比猜一个 5xx 更安全）。
+     */
+    private static final Map<Integer, Integer> BUSINESS_CODE_TO_HTTP = Map.ofEntries(
+            Map.entry(600, 404),   // USER_NOT_FOUND       用户不存在
+            Map.entry(601, 409),   // USER_ALREADY_EXISTS  用户已存在
+            Map.entry(602, 401),   // PASSWORD_ERROR       密码错误
+            Map.entry(603, 401),   // TOKEN_EXPIRED        Token 已过期
+            Map.entry(604, 401),   // TOKEN_INVALID        Token 无效
+            Map.entry(605, 409),   // EMAIL_ALREADY_EXISTS 邮箱已被注册
+            Map.entry(700, 404),   // RESUME_NOT_FOUND     简历不存在
+            Map.entry(701, 422),   // RESUME_PARSE_ERROR   简历解析失败
+            Map.entry(702, 400),   // RESUME_UPLOAD_ERROR  简历上传失败
+            Map.entry(800, 404),   // JOB_NOT_FOUND        职位不存在
+            Map.entry(801, 409),   // JOB_ALREADY_EXISTS   职位已存在
+            Map.entry(900, 404)    // MATCH_NOT_FOUND      匹配记录不存在
+    );
+
     /** 内部通道前缀：命中即原样放行（HTTP 恒为 200，Feign 靠 body.code 判结果）。 */
     private static final String[] INTERNAL_PATH_PREFIXES = {"/internal/", "/api/internal/"};
 
@@ -125,14 +172,24 @@ public class ResultStatusAdvice implements ResponseBodyAdvice<Object> {
         }
         String path = request.getURI().getPath();
         if (isInternalPath(path) || isFeignCall(request)) {
+            // T171 的关键一条：业务码改成 4xx 之后，这条豁免比以前更重要。
+            // 例如 backfill-jd 的"任务已过期"回 body.code=404，若 Feign 调用方收到真 404，
+            // Feign 的默认 ErrorDecoder 会抛 FeignException，body 里那句
+            // "任务只保留最近 N 个…"会被吃掉，管理端轮询从"任务已过期"变成 500。
             return body;
         }
-        if (!HTTP_SEMANTIC_CODES.contains(code)) {
-            // 业务码（6xx–9xx）：保持 200，理由见类注释「只认 HTTP 语义码」。
+        if (HTTP_SEMANTIC_CODES.contains(code)) {
+            response.setStatusCode(HttpStatusCode.valueOf(code));
+            log.debug("T170：body.code={} → HTTP {}（{} {}）", code, code, request.getMethod(), path);
             return body;
         }
-        response.setStatusCode(HttpStatusCode.valueOf(code));
-        log.debug("T170：body.code={} → HTTP {}（{} {}）", code, code, request.getMethod(), path);
+        Integer mapped = BUSINESS_CODE_TO_HTTP.get(code);
+        if (mapped == null) {
+            // 未登记的业务码（6xx–9xx 里没在上表出现的）：保持 200，理由见类注释。
+            return body;
+        }
+        response.setStatusCode(HttpStatusCode.valueOf(mapped));
+        log.debug("T171：业务码 {} → HTTP {}（{} {}）", code, mapped, request.getMethod(), path);
         return body;
     }
 

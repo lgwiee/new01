@@ -2,6 +2,7 @@ package com.smartrecruit.match.service.impl;
 
 import com.alibaba.fastjson.JSON;
 import com.smartrecruit.common.result.Result;
+import com.smartrecruit.common.exception.BusinessException;
 import com.smartrecruit.common.result.ResultCode;
 import com.smartrecruit.match.cache.RecommendCacheService;
 import com.smartrecruit.match.dto.MatchExplainRequest;
@@ -97,7 +98,7 @@ public class MatchServiceImpl implements MatchService {
         // 获取职位信息
         JobDetailDTO job = getJob(request.getJobId());
         if (job == null) {
-            throw new RuntimeException(ResultCode.JOB_NOT_FOUND.getMessage());
+            throw new BusinessException(ResultCode.JOB_NOT_FOUND);
         }
 
         // T16/P1：五维可解释匹配（技能40/城市20/薪资20/经验10/学历10）。
@@ -324,7 +325,7 @@ public class MatchServiceImpl implements MatchService {
 
         JobDetailDTO job = getJob(jobId);
         if (job == null) {
-            throw new RuntimeException(ResultCode.JOB_NOT_FOUND.getMessage());
+            throw new BusinessException(ResultCode.JOB_NOT_FOUND);
         }
 
         Scored scored = scoreWithProfiles(resume, job);
@@ -412,7 +413,7 @@ public class MatchServiceImpl implements MatchService {
 
         JobDetailDTO job = getJob(request.getJobId());
         if (job == null) {
-            throw new RuntimeException(ResultCode.JOB_NOT_FOUND.getMessage());
+            throw new BusinessException(ResultCode.JOB_NOT_FOUND);
         }
 
         Scored scored = scoreWithProfiles(resume, job);
@@ -575,7 +576,7 @@ public class MatchServiceImpl implements MatchService {
         if (probe == null
                 || !ResultCode.SUCCESS.getCode().equals(probe.getCode())
                 || probe.getData() == null) {
-            throw new RuntimeException(ResultCode.RESUME_NOT_FOUND.getMessage());
+            throw new BusinessException(ResultCode.RESUME_NOT_FOUND);
         }
         return probe.getData();
     }

@@ -297,8 +297,15 @@ public class MatchController {
      *   <tr><td>管理员</td><td>200</td><td>操作成功</td><td>简历对象</td></tr>
      *   <tr><td>非本人</td><td>403</td><td>无权限访问</td><td>null</td></tr>
      *   <tr><td>无 token</td><td>401</td><td>未授权，请先登录</td><td>null</td></tr>
-     *   <tr><td>简历不存在</td><td>500</td><td>简历不存在</td><td>null</td></tr>
+     *   <tr><td>简历不存在</td><td>700</td><td>简历不存在</td><td>null</td></tr>
      * </table>
+     *
+     * <p><b>T171 起「简历不存在」的业务码是 700</b>（改前是 500）：resume-service 那边
+     * 换成了 {@code BusinessException(RESUME_NOT_FOUND)}，码由 {@code GlobalExceptionHandler}
+     * 原样回出。本方法的 ④ 分支本来就不认具体码（"其余非 200 一律处理"），
+     * 所以行为一行没变 —— 只有日志里那个 {@code 下游 code=} 从 500 变成 700。
+     * <p>HTTP 侧同样没变：Feign 调用带 {@code X-SR-Feign-Call: 1}，
+     * {@code ResultStatusAdvice} 对这条通道保持 200+code，不会被 700→404 的映射波及。
      *
      * <p>改前 {@code MatchServiceImpl.getResume()} 写的是
      * {@code return resumeFeignClient.getResumeById(resumeId).getData();} ——
@@ -357,7 +364,7 @@ public class MatchController {
             return null;
         }
 
-        // ④ 其余非 200（下游 403 / 500"简历不存在" / 404 / 任何意料之外的码）
+        // ④ 其余非 200（下游 403 / 700"简历不存在"（T171 前是 500） / 404 / 任何意料之外的码）
         if (admin) {
             // 管理员允许读全部，"查不到"对他不是敏感信息，所以可以与 403 分开。
             // 用 404 + "简历不存在"，比笼统的 500 更能说明"这条记录确实没有"。

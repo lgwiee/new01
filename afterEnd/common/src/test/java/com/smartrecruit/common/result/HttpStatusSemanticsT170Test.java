@@ -195,14 +195,24 @@ class HttpStatusSemanticsT170Test {
                 .andExpect(jsonPath("$.code").value(409));
     }
 
-    // ── ⑥ 业务码 6xx–9xx 不在本单范围内，保持 200 ────────────────────────────
+    // ── ⑥ 业务码 6xx–9xx：T170 时保持 200，T171 起按表翻译 ─────────────────
 
+    /**
+     * T170 原本断言"业务码 700 保持 HTTP 200"，理由是"业务码要不要改成 4xx 是另一个决策"。
+     *
+     * <p><b>T171 就是那个决策，本断言据此改为 404</b>（不是为了让测试变绿而放宽断言）：
+     * 工单要求 700「简历不存在」对外是 404，而 body.code 必须仍是 700。
+     * 这条同时断言了两件事 —— 状态变了、码没变。
+     * 其余映射（602/601/605/701/702/800/801/900/未登记码/Feign 豁免）见
+     * {@code HttpStatusSemanticsT171Test}。
+     */
     @Test
-    @DisplayName("T170-6 业务码 700 保持 HTTP 200（本单只管 HTTP 语义码）")
-    void businessCodeStays200() throws Exception {
+    @DisplayName("T171（改自 T170-6）业务码 700 → HTTP 404，body.code 仍是 700")
+    void businessCode700MapsTo404() throws Exception {
         mvc().perform(get("/api/demo/business"))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.code").value(700));
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value(700))
+                .andExpect(jsonPath("$.message").value("简历不存在"));
     }
 
     // ── ⑦ 400 家族：缺必填参数 / 类型不符 / 畸形 JSON / 415 ──────────────────

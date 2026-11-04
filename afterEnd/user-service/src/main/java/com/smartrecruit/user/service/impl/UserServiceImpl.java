@@ -1,6 +1,7 @@
 package com.smartrecruit.user.service.impl;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.smartrecruit.common.exception.BusinessException;
 import com.smartrecruit.common.result.ResultCode;
 import com.smartrecruit.common.utils.JwtUtils;
 import com.smartrecruit.common.utils.PasswordUtils;
@@ -77,11 +78,16 @@ public class UserServiceImpl implements UserService {
     public String login(LoginRequest request) {
         User user = findByEmail(request.getEmail());
         if (user == null) {
-            throw new RuntimeException(ResultCode.USER_NOT_FOUND.getMessage());
+            throw new BusinessException(ResultCode.USER_NOT_FOUND);
         }
 
         if (!PasswordUtils.matches(request.getPassword(), user.getPassword())) {
-            throw new RuntimeException(ResultCode.PASSWORD_ERROR.getMessage());
+            // ── T171：密码错误从"裸 RuntimeException（码 500）"改成带码抛出 ──────────
+            // 改前：这条业务失败被 GlobalExceptionHandler 兜成 code=500 / HTTP 500，
+            // 监控里"用户把密码打错"和"服务挂了"是同一条告警。现在 code 仍是 602（不变），
+            // HTTP 由 ResultStatusAdvice 按表翻成 401（认证失败）。
+            // ⚠️ 文案由 ResultCode.PASSWORD_ERROR 提供，与改前逐字一致（"密码错误"）。
+            throw new BusinessException(ResultCode.PASSWORD_ERROR);
         }
 
         return JwtUtils.generateToken(user.getId(), user.getUsername(), user.getRole().toString());
@@ -156,7 +162,7 @@ public class UserServiceImpl implements UserService {
     public UserInfoResponse getUserInfo(Long userId) {
         User user = userMapper.selectById(userId);
         if (user == null) {
-            throw new RuntimeException(ResultCode.USER_NOT_FOUND.getMessage());
+            throw new BusinessException(ResultCode.USER_NOT_FOUND);
         }
         return toResponse(user);
     }
@@ -203,7 +209,7 @@ public class UserServiceImpl implements UserService {
             throw new IllegalArgumentException("用户状态只能是 0（禁用）或 1（正常）");
         }
         if (userMapper.selectById(userId) == null) {
-            throw new RuntimeException(ResultCode.USER_NOT_FOUND.getMessage());
+            throw new BusinessException(ResultCode.USER_NOT_FOUND);
         }
 
         User update = new User();
@@ -220,7 +226,7 @@ public class UserServiceImpl implements UserService {
     public void deleteUser(Long userId) {
         User user = userMapper.selectById(userId);
         if (user == null) {
-            throw new RuntimeException(ResultCode.USER_NOT_FOUND.getMessage());
+            throw new BusinessException(ResultCode.USER_NOT_FOUND);
         }
         if (user.getRole() != null && user.getRole() == 1) {
             throw new RuntimeException("管理员账号不允许删除");
@@ -288,7 +294,9 @@ public class UserServiceImpl implements UserService {
         // DataIntegrityViolationException，前端只能看到笼统的"系统异常"。
         User other = userMapper.selectByEmail(value);
         if (other != null && !other.getId().equals(userId)) {
-            throw new RuntimeException(ResultCode.EMAIL_ALREADY_EXISTS.getMessage());
+            // T171：605 由裸 RuntimeException 换成带码抛出 → HTTP 409（冲突）。
+            // 与注册那条 605 的文案同源（EMAIL_ALREADY_EXISTS："邮箱已被注册"）。
+            throw new BusinessException(ResultCode.EMAIL_ALREADY_EXISTS);
         }
         if (value.equalsIgnoreCase(user.getEmail())) {
             // 没实际变化，省一次 UPDATE
@@ -327,7 +335,9 @@ public class UserServiceImpl implements UserService {
                 .eq(User::getUsername, value)
                 .ne(User::getId, userId));
         if (taken != null && taken > 0) {
-            throw new RuntimeException("该用户名已被占用");
+            // T171：601（用户已存在）→ HTTP 409。文案"该用户名已被占用"是改前原句，
+            // **一个字都没改** —— 只换码，不动用户看到的话。
+            throw new BusinessException(ResultCode.USER_ALREADY_EXISTS, "该用户名已被占用");
         }
 
         User update = new User();
@@ -363,8 +373,11 @@ public class UserServiceImpl implements UserService {
         }
         // 旧密码错误和"用户不存在"要区分开：前者是 602，后者是 600，
         // 混在一起会让用户以为账号没了。
+        // T171：602 现在还会让 HTTP 变成 401（认证失败）。个人中心的"改密码"因此也回 401 ——
+        // 这是正确的语义（旧密码没通过校验就是认证失败），但前端拦截器对 401 有"清 token + 回登录页"
+        // 的副作用，所以 request.js 里补了一句"带 6xx 业务码的 401 不当成会话过期"，见该文件注释。
         if (oldPassword == null || !PasswordUtils.matches(oldPassword, user.getPassword())) {
-            throw new RuntimeException(ResultCode.PASSWORD_ERROR.getMessage());
+            throw new BusinessException(ResultCode.PASSWORD_ERROR);
         }
         if (newPassword == null || newPassword.length() < 6) {
             throw new IllegalArgumentException("新密码长度不能少于 6 位");
@@ -393,7 +406,7 @@ public class UserServiceImpl implements UserService {
         }
         User user = userMapper.selectById(userId);
         if (user == null) {
-            throw new RuntimeException(ResultCode.USER_NOT_FOUND.getMessage());
+            throw new BusinessException(ResultCode.USER_NOT_FOUND);
         }
         return user;
     }

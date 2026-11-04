@@ -29,11 +29,14 @@ import org.springframework.web.bind.annotation.RestController;
  * （job-service 不像 admin-service 那样整段一刀切）。这四个端点会让
  * 「谁还能继续采集」发生变化，权限等级与 {@code POST /api/job/ingest} 同级。
  *
- * <h3>为什么拒绝也回 HTTP 200</h3>
- * 本项目主口径：前端 {@code request.js} 只在 HTTP ≥ 400 时 reject，
- * 走主口径才能把 body.message 原样显示出来（"今日【猎聘】详情页已用 300/300…"）。
- * 若回 429，前端拿到的是一个异常对象，文案还得再拼一次 —— 而拼出来的东西
- * 一定不如后端那句准。业务码仍用 429/400 区分"额度不足"与"参数错"。
+ * <h3>拒绝时回什么状态码（T170 之后已不是 200）</h3>
+ * 改前这里刻意回 "HTTP 200 + body.code=429/400"，理由是"前端只在 HTTP ≥ 400 时 reject，
+ * 走主口径才能把 body.message 原样显示出来"。
+ * <p><b>这段理由在 T170 之后不成立了</b>：{@code ResultStatusAdvice} 把 429/400 翻成真状态码，
+ * 所以现在额度不足是<b>真 HTTP 429</b>、参数错是<b>真 HTTP 400</b>；
+ * 前端 {@code request.js} 的响应拦截器对手写了兼容层 —— 只要响应体里带 {@code code:number}
+ * 就 resolve 出去，控制流与文案呈现跟改前完全一致。两边都不需要为这条链路再写特例。
+ * <p>业务码仍然是 429/400（区分"额度不足"与"参数错"），<b>body 里的 code 一个都没动</b>。
  */
 @Slf4j
 @RestController

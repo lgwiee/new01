@@ -6,6 +6,7 @@ import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.smartrecruit.common.enums.NotificationType;
+import com.smartrecruit.common.exception.BusinessException;
 import com.smartrecruit.common.result.ResultCode;
 import com.smartrecruit.job.cache.JobCacheService;
 import com.smartrecruit.job.company.CompanyVerification;
@@ -696,7 +697,11 @@ public class JobServiceImpl implements JobService {
     public JobDetailResponse getJobDetail(Long jobId, boolean adminPreview) {
         Job job = jobMapper.selectById(jobId);
         if (job == null) {
-            throw new RuntimeException(ResultCode.JOB_NOT_FOUND.getMessage());
+            // T171：本类 9 处"职位不存在"全部从裸 RuntimeException 换成带码抛出。
+            // code 仍是 800（不变），但 HTTP 由 500 变成 404 —— 前端读的是 code，不受影响；
+            // 监控侧则能分辨"用户点了一个早被下架的岗位"和"job-service 真挂了"。
+            // Feign 调用方（/internal/** 与带 X-SR-Feign-Call 的调用）仍是 200+800。
+            throw new BusinessException(ResultCode.JOB_NOT_FOUND);
         }
 
         // T78 §0-2（R4-1）：未上线（status≠1）的岗位只对管理员开放。
@@ -720,7 +725,7 @@ public class JobServiceImpl implements JobService {
                 && job.getOfflineReason() != null && !job.getOfflineReason().isBlank();
         if (!adminPreview && !offlineVisible && !Integer.valueOf(1).equals(job.getStatus())) {
             log.warn("拒绝非管理员读取未上线岗位：jobId={}, status={}", jobId, job.getStatus());
-            throw new RuntimeException(ResultCode.JOB_NOT_FOUND.getMessage());
+            throw new BusinessException(ResultCode.JOB_NOT_FOUND);
         }
 
         List<Long> skillIds = jobSkillMapper.selectSkillIdsByJobId(jobId);
@@ -1102,7 +1107,7 @@ public class JobServiceImpl implements JobService {
     public void deleteJob(Long jobId) {
         Job job = jobMapper.selectById(jobId);
         if (job == null) {
-            throw new RuntimeException(ResultCode.JOB_NOT_FOUND.getMessage());
+            throw new BusinessException(ResultCode.JOB_NOT_FOUND);
         }
 
         // job_skill 上没有外键约束，必须在应用层保证不留下孤儿关联行，
@@ -1121,7 +1126,7 @@ public class JobServiceImpl implements JobService {
         }
         Job job = jobMapper.selectById(jobId);
         if (job == null) {
-            throw new RuntimeException(ResultCode.JOB_NOT_FOUND.getMessage());
+            throw new BusinessException(ResultCode.JOB_NOT_FOUND);
         }
 
         LocalDateTime now = LocalDateTime.now();
@@ -1199,7 +1204,7 @@ public class JobServiceImpl implements JobService {
     public Map<String, Object> reportMiss(Long jobId, String reason) {
         Job job = jobMapper.selectById(jobId);
         if (job == null) {
-            throw new RuntimeException(ResultCode.JOB_NOT_FOUND.getMessage());
+            throw new BusinessException(ResultCode.JOB_NOT_FOUND);
         }
 
         // 用 SQL 自增而不是"读-改-写"：采集器重试时会并发上报同一条，
@@ -1236,7 +1241,7 @@ public class JobServiceImpl implements JobService {
     public Map<String, Object> reportSeen(Long jobId) {
         Job job = jobMapper.selectById(jobId);
         if (job == null) {
-            throw new RuntimeException(ResultCode.JOB_NOT_FOUND.getMessage());
+            throw new BusinessException(ResultCode.JOB_NOT_FOUND);
         }
 
         LocalDateTime now = LocalDateTime.now();
@@ -1560,7 +1565,7 @@ public class JobServiceImpl implements JobService {
     public CredibilityReportResponse credibilityReport(Long jobId) {
         Job job = jobMapper.selectById(jobId);
         if (job == null) {
-            throw new RuntimeException(ResultCode.JOB_NOT_FOUND.getMessage());
+            throw new BusinessException(ResultCode.JOB_NOT_FOUND);
         }
 
         JobDescriptionParser.ParsedDescription parsed = JobDescriptionParser.parse(job.getDescription());
@@ -1950,7 +1955,7 @@ public class JobServiceImpl implements JobService {
     public CompanyVerification verifyCompany(Long jobId, boolean force) {
         Job job = jobMapper.selectById(jobId);
         if (job == null) {
-            throw new RuntimeException(ResultCode.JOB_NOT_FOUND.getMessage());
+            throw new BusinessException(ResultCode.JOB_NOT_FOUND);
         }
         return companyVerifyService.verify(job.getCompanyName(), force);
     }
@@ -2061,7 +2066,7 @@ public class JobServiceImpl implements JobService {
     public Map<String, Object> statusSyncInfo(Long jobId) {
         Job job = jobMapper.selectById(jobId);
         if (job == null) {
-            throw new RuntimeException(ResultCode.JOB_NOT_FOUND.getMessage());
+            throw new BusinessException(ResultCode.JOB_NOT_FOUND);
         }
         RefreshKeywordExtractor.Keyword keyword = RefreshKeywordExtractor.extract(job.getTitle());
 

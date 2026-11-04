@@ -1,6 +1,7 @@
 package com.smartrecruit.resume.controller;
 
 import com.smartrecruit.common.result.Result;
+import com.smartrecruit.common.exception.BusinessException;
 import com.smartrecruit.common.result.ResultCode;
 import com.smartrecruit.common.security.TokenAuth;
 import com.smartrecruit.common.utils.JwtUtils;
@@ -100,7 +101,7 @@ public class ResumeController {
 
         Resume resume = resumeService.getResumeById(resumeId);
         if (resume == null) {
-            throw new RuntimeException(ResultCode.RESUME_NOT_FOUND.getMessage());
+            throw new BusinessException(ResultCode.RESUME_NOT_FOUND);
         }
         if (!Objects.equals(resume.getUserId(), userId)) {
             throw new RuntimeException(ResultCode.FORBIDDEN.getMessage());
@@ -193,7 +194,7 @@ public class ResumeController {
         }
         Resume resume = resumeService.getResumeById(resumeId);
         if (resume == null) {
-            throw new RuntimeException(ResultCode.RESUME_NOT_FOUND.getMessage());
+            throw new BusinessException(ResultCode.RESUME_NOT_FOUND);
         }
         if (!Objects.equals(resume.getUserId(), userId) && !isAdmin(request)) {
             log.warn("越权查询解析状态被拒绝：resumeId={}, ownerUserId={}, 请求方 userId={}",
@@ -230,7 +231,12 @@ public class ResumeController {
         }
         Resume resume = resumeService.getResumeById(resumeId);
         if (resume == null) {
-            throw new RuntimeException(ResultCode.RESUME_NOT_FOUND.getMessage());
+            // T171：文案不变（"简历不存在"），只是从"裸 RuntimeException → 码 500"
+            // 改成"带码 700"，对外 HTTP 404（改前是 500）。
+            // ⚠️ 这个端点正是 match-service 的 ResumeFeignClient 调的那个 GET：
+            // 那边带 X-SR-Feign-Call: 1，所以它收到的仍是 HTTP 200 + code 700，
+            // Feign 不会抛 ErrorDecoder，resumeDenial 的 ④ 分支照旧能读到这句文案。
+            throw new BusinessException(ResultCode.RESUME_NOT_FOUND);
         }
         // 管理员（role=1）可读全部：管理端要看任意一份简历，走的是"带管理员 token"的路径。
         if (!Objects.equals(resume.getUserId(), userId) && !isAdmin(request)) {
@@ -296,7 +302,7 @@ public class ResumeController {
         }
         Resume resume = resumeService.getResumeById(resumeId);
         if (resume == null) {
-            throw new RuntimeException(ResultCode.RESUME_NOT_FOUND.getMessage());
+            throw new BusinessException(ResultCode.RESUME_NOT_FOUND);
         }
         if (!Objects.equals(resume.getUserId(), userId) && !isAdmin(request)) {
             log.warn("越权修改简历被拒绝：resumeId={}, ownerUserId={}, 请求方 userId={}",
@@ -336,7 +342,7 @@ public class ResumeController {
         }
         Resume resume = resumeService.getResumeById(resumeId);
         if (resume == null) {
-            throw new RuntimeException(ResultCode.RESUME_NOT_FOUND.getMessage());
+            throw new BusinessException(ResultCode.RESUME_NOT_FOUND);
         }
         if (!Objects.equals(resume.getUserId(), userId) && !isAdmin(request)) {
             log.warn("越权删除简历被拒绝：resumeId={}, ownerUserId={}, 请求方 userId={}",
