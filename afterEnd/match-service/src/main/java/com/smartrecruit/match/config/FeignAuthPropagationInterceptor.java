@@ -1,5 +1,6 @@
 package com.smartrecruit.match.config;
 
+import com.smartrecruit.common.result.ResultStatusAdvice;
 import com.smartrecruit.common.utils.JwtUtils;
 import feign.RequestInterceptor;
 import feign.RequestTemplate;
@@ -27,6 +28,14 @@ import org.springframework.web.context.request.ServletRequestAttributes;
  * <p><b>没有请求上下文时不传</b>：定时任务 / {@code @Async} 线程里
  * {@code RequestContextHolder} 拿不到 attributes，此时保持原行为（不带头），
  * 由下游按匿名处理 —— 宁可让内部调用失败，也不要伪造一个身份出去。
+ *
+ * <p><b>T170：顺带打一个 {@code X-SR-Feign-Call: 1} 标记</b>。
+ * 下游 common 的 {@code ResultStatusAdvice} 见到它就不把 body.code 翻成 HTTP 状态码，
+ * 保持"200 + code"这一套跨服务契约 —— 理由与 {@code /internal/**} 相同：
+ * Feign 的 {@code ErrorDecoder} 见到非 2xx 会先抛异常，body 里那组数字就丢了。
+ * 这个头<b>必须最先打</b>：下面三条 return 是"不传身份"的分支，
+ * 但"这是一次服务间调用"这个事实与有没有身份无关。
+ * 标记常量取 {@code ResultStatusAdvice.FEIGN_CALL_HEADER}，保证打/认只有一个出处。
  */
 @Slf4j
 @Component
@@ -34,6 +43,7 @@ public class FeignAuthPropagationInterceptor implements RequestInterceptor {
 
     @Override
     public void apply(RequestTemplate template) {
+        template.header(ResultStatusAdvice.FEIGN_CALL_HEADER, "1");
         if (template.headers().containsKey(JwtUtils.HEADER_NAME)) {
             return;
         }

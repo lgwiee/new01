@@ -4,11 +4,14 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.smartrecruit.common.enums.QuestionDifficulty;
 import com.smartrecruit.common.enums.QuestionDirection;
+import com.smartrecruit.match.dto.QuestionDetailView;
+import com.smartrecruit.match.dto.QuestionOption;
 import com.smartrecruit.match.dto.QuestionPageView;
 import com.smartrecruit.match.dto.QuestionView;
 import com.smartrecruit.match.entity.InterviewQuestion;
 import com.smartrecruit.match.mapper.InterviewQuestionMapper;
 import com.smartrecruit.match.service.QuestionService;
+import com.smartrecruit.match.support.QuestionOptions;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -60,6 +63,15 @@ public class QuestionServiceImpl implements QuestionService {
         long pageSize = size <= 0 ? DEFAULT_PAGE_SIZE : Math.min(size, MAX_PAGE_SIZE);
 
         LambdaQueryWrapper<InterviewQuestion> wrapper = new LambdaQueryWrapper<>();
+        // T169：只查列表真正用得上的列。answer / analysis 是 text，一页 10 条白读；
+        // options_json 要读出来才能算 hasOptions，但它**不会进响应体**（见 QuestionView）。
+        wrapper.select(InterviewQuestion::getId,
+                InterviewQuestion::getDirection,
+                InterviewQuestion::getDifficulty,
+                InterviewQuestion::getQuestion,
+                InterviewQuestion::getTags,
+                InterviewQuestion::getOptionsJson,
+                InterviewQuestion::getCorrectOption);
         // 注意传进来的是枚举解析后的 code，不是用户原始输入 —— 见类注释第 1 点。
         if (dir != null) {
             wrapper.eq(InterviewQuestion::getDirection, dir.getCode());
@@ -83,14 +95,14 @@ public class QuestionServiceImpl implements QuestionService {
     }
 
     @Override
-    public InterviewQuestion get(Long id) {
+    public QuestionDetailView get(Long id) {
         InterviewQuestion question = id == null ? null : interviewQuestionMapper.selectById(id);
         if (question == null) {
             // 与项目既有做法一致：抛 IllegalArgumentException，由 GlobalExceptionHandler
             // 转成 code=400 + 这句原话。不要返回 null 让前端拿到一个空 data 猜原因。
             throw new IllegalArgumentException("题目不存在：id=" + id);
         }
-        return question;
+        return toDetail(question);
     }
 
     // ============================ 内部工具 ============================
@@ -155,6 +167,41 @@ public class QuestionServiceImpl implements QuestionService {
 
         view.setQuestion(row.getQuestion());
         view.setTags(row.getTags());
+        // T169：只给"能不能做选择题"这一个布尔值，选项正文留给详情接口（理由见 QuestionView）。
+        view.setHasOptions(QuestionOptions.isChoiceQuestion(row.getOptionsJson(), row.getCorrectOption()));
+        return view;
+    }
+
+    /**
+     * 实体 → 详情视图（T169）。
+     *
+     * <p>选项由 {@link QuestionOptions} 统一解析：坏 JSON、不是 4 项、key 不齐、correct_option 非法，
+     * 都会让 {@code options} 保持 null，题目其余字段照常返回 —— **这条路径不允许抛异常**，
+     * 否则一道题的数据问题会把整个抽屉打成错误页。
+     */
+    private static QuestionDetailView toDetail(InterviewQuestion row) {
+        QuestionDetailView view = new QuestionDetailView();
+        view.setId(row.getId());
+        view.setDirection(row.getDirection());
+        view.setDifficulty(row.getDifficulty());
+
+        QuestionDirection direction = QuestionDirection.of(row.getDirection());
+        view.setDirectionLabel(direction == null ? row.getDirection() : direction.getLabel());
+
+        QuestionDifficulty difficulty = QuestionDifficulty.of(row.getDifficulty());
+        view.setDifficultyLabel(difficulty == null ? row.getDifficulty() : difficulty.getLabel());
+
+        view.setQuestion(row.getQuestion());
+        view.setAnswer(row.getAnswer());
+        view.setAnalysis(row.getAnalysis());
+        view.setTags(row.getTags());
+
+        List<QuestionOption> options = QuestionOptions.parse(row.getOptionsJson());
+        String correctOption = QuestionOptions.normalizeCorrectOption(row.getCorrectOption());
+        if (!options.isEmpty() && correctOption != null) {
+            view.setOptions(options);
+            view.setCorrectOption(correctOption);
+        }
         return view;
     }
 }

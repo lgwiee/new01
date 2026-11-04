@@ -1,7 +1,7 @@
 package com.smartrecruit.match.service;
 
+import com.smartrecruit.match.dto.QuestionDetailView;
 import com.smartrecruit.match.dto.QuestionPageView;
-import com.smartrecruit.match.entity.InterviewQuestion;
 
 /**
  * 面试题库的只读访问（T67 §B）。
@@ -26,6 +26,12 @@ public interface QuestionService {
      */
     QuestionPageView list(String direction, String difficulty, int page, int size);
 
-    /** 单题详情（含参考答案与解析）。题目不存在时抛出 IllegalArgumentException（→ 业务码 400）。 */
-    InterviewQuestion get(Long id);
+    /**
+     * 单题详情（含参考答案、解析，以及 T169 新增的 A/B/C/D 选项）。
+     *
+     * <p>题目不存在时抛出 IllegalArgumentException（→ 业务码 400）。
+     * <b>选项数据坏掉时不会抛异常</b>：{@code options} 会是 null，题目照常返回，
+     * 前端据此回退到问答形态。
+     */
+    QuestionDetailView get(Long id);
 }

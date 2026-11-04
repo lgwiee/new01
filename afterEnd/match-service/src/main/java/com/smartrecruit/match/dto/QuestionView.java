@@ -32,4 +32,15 @@ public class QuestionView {
 
     /** 标签，逗号分隔。 */
     private String tags;
+
+    /**
+     * T169：这道题能不能做选择题（{@code options_json} 合法 4 项 <b>且</b> {@code correct_option} 合法）。
+     *
+     * <p><b>这里刻意只给一个布尔值，不给选项正文</b>：列表一页 10 条，
+     * 每条 4 段、每段最多 120 字，一次就是 4800 字 —— 而用户在列表里根本看不到选项。
+     * 想看选项就去点开详情，那才是真正要用它的地方。
+     *
+     * <p>同时它也是前端"全部 / 只做选择题"筛选的依据。
+     */
+    private boolean hasOptions;
 }

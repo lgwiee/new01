@@ -50,6 +50,20 @@ public class InterviewQuestion {
     @TableField("tags")
     private String tags;
 
+    /**
+     * T169：A/B/C/D 选项，库里的**原始 JSON 字符串**（{@code [{"key":"A","text":"..."}]}）。
+     *
+     * <p>不要把这个字段直接下发给前端 —— 详情接口下发的是解析后的
+     * {@code List<QuestionOption>}，列表接口则只给一个 {@code hasOptions} 布尔值。
+     * 为 null / 空串表示"这题只有问答形态"，这是**允许**的状态。
+     */
+    @TableField("options_json")
+    private String optionsJson;
+
+    /** T169：正确选项 key（A/B/C/D），为 null 表示这题没有选项。 */
+    @TableField("correct_option")
+    private String correctOption;
+
     @TableField("created_at")
     private LocalDateTime createdAt;
 }

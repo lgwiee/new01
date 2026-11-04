@@ -12,14 +12,20 @@ import request from './request'
 /**
  * 题目列表（分页 + 可按方向/难度筛选）。
  *
- * 注意：返回的每条记录**不含 answer / analysis** —— 列表只负责"挑一道题"，
- * 点开的那道再调 getQuestion 取答案，这样列表响应不会随着题库变大而变大。
+ * 注意：返回的每条记录**不含 answer / analysis**，也**不含选项正文** ——
+ * 只给一个 `hasOptions` 布尔值（T169），说明这题能不能做选择题。
+ * 点开的那道再调 getQuestion 取答案、解析和 A/B/C/D 选项。
  *
  * @param {{page?:number, size?:number, direction?:string, difficulty?:string}} params
  */
 export const getQuestions = (params = {}) => request.get('/question', { params })
 
-/** 单题详情：题干 + 参考答案 + 解析。 */
+/**
+ * 单题详情：题干 + 参考答案 + 解析 +（T169）选项。
+ *
+ * `options` 是解析后的数组（`[{key:'A',text:'...'}, ...]`），不是库里的 JSON 字符串；
+ * 这题不是选择题时 `options` 与 `correctOption` 均为 null，页面回退到翻卡模式。
+ */
 export const getQuestion = (id) => request.get(`/question/${id}`)
 
 /** 方向 / 难度字典（中文标签由后端提供，前端不维护第二份）。 */

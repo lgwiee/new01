@@ -6,8 +6,8 @@ import com.smartrecruit.common.result.Result;
 import com.smartrecruit.common.result.ResultCode;
 import com.smartrecruit.common.security.TokenAuth;
 import com.smartrecruit.common.utils.JwtUtils;
+import com.smartrecruit.match.dto.QuestionDetailView;
 import com.smartrecruit.match.dto.QuestionPageView;
-import com.smartrecruit.match.entity.InterviewQuestion;
 import com.smartrecruit.match.service.QuestionService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -89,14 +89,18 @@ public class QuestionController {
     }
 
     /**
-     * 单题详情：题干 + 参考答案 + 解析。
+     * 单题详情：题干 + 参考答案 + 解析 +（T169）A/B/C/D 选项。
+     *
+     * <p>返回体里 {@code options} 是**解析后的对象数组**，不是库里的原始 JSON 字符串；
+     * 这题不是选择题（或选项数据坏了）时，{@code options} 与 {@code correctOption} 都是 null，
+     * 前端据此退回"看题 → 展开答案"的老形态。
      *
      * <p>id 不存在时服务层抛 {@code IllegalArgumentException}，由项目统一的
      * {@link com.smartrecruit.common.exception.GlobalExceptionHandler}
      * 转成 {@code code=400 + "题目不存在：id=..."}（与投递、素材两个模块同一口径）。
      */
     @GetMapping("/{id}")
-    public Result<InterviewQuestion> get(
+    public Result<QuestionDetailView> get(
             @PathVariable Long id,
             @RequestHeader(value = JwtUtils.HEADER_NAME, required = false) String authorization) {
         Long userId = TokenAuth.userId(authorization);

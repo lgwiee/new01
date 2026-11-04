@@ -168,8 +168,37 @@ const progressPercent = computed(() => {
 /** 只看未掌握：纯前端叠加在"方向/难度筛选"之上（服务端再筛要动接口，没必要）。 */
 const onlyUnmastered = ref(false)
 
+// ── T169：选择题模式 ───────────────────────────────────────────────────────
+// 题库里有些题带 A/B/C/D（后端 hasOptions），有些只有问答形态。
+// 两类题的交互**刻意不同**：选择题点选即判对错，问答题仍然是"先自己想再看答案"。
+// 这里的状态全部是会话内的：不写库、不落 localStorage（本单明确不做答题持久化）。
+const onlyChoice = ref(false)          // 顶部「全部 / 只做选择题」
+const pickedKey = ref('')              // 当前题已选的 key，'' = 未作答
+
+/**
+ * 本次会话的答题记录：id → 'right' / 'wrong'。
+ *
+ * <p>只记**第一次作答**：答错后点"重置"再答一遍不会把统计刷成"对"—— 那不是统计，
+ * 那是自我安慰。想看真实水平就刷新页面重新开始。
+ */
+const answered = ref({})
+const sessionRight = computed(() => Object.values(answered.value).filter((r) => r === 'right').length)
+const sessionWrong = computed(() => Object.values(answered.value).filter((r) => r === 'wrong').length)
+
+/** 当前详情是不是选择题：选项恰好 4 项且知道正确答案，才允许判对错。 */
+const isChoiceDetail = computed(() =>
+  Array.isArray(detail.value?.options) &&
+  detail.value.options.length === 4 &&
+  !!detail.value.correctOption
+)
+
 const visibleQuestions = computed(() =>
-  onlyUnmastered.value ? questions.value.filter((q) => !isMastered(q.id)) : questions.value
+  questions.value.filter((q) => {
+    if (onlyUnmastered.value && isMastered(q.id)) return false
+    // T169：按 hasOptions 过滤。后端已把坏数据算成 false，前端不再自己猜。
+    if (onlyChoice.value && !q.hasOptions) return false
+    return true
+  })
 )
 
 async function loadOptions () {
@@ -235,6 +264,7 @@ async function openDetail (row) {
   detailLoading.value = true
   detail.value = null
   revealAnswer.value = false
+  pickedKey.value = ''
   try {
     const res = await getQuestion(row.id)
     if (res?.code === 200) {
@@ -247,6 +277,57 @@ async function openDetail (row) {
   } finally {
     detailLoading.value = false
   }
+}
+
+/**
+ * 点选一个选项：立即判对错，并把答案/解析展开。
+ *
+ * <p>三个细节：
+ * <ol>
+ *   <li>已作答后再点不重新判（按钮本身已经 disabled），避免"点着玩"把统计刷乱；</li>
+ *   <li>答错不弹窗、不红屏 —— 错选标红、正确项标绿就够，用户要看的是"我错在哪"；</li>
+ *   <li>选项里没有正确答案（数据坏了）时后端不会下发 correctOption，这里也不会走到。</li>
+ * </ol>
+ */
+function pickOption (key) {
+  if (!isChoiceDetail.value || pickedKey.value) return
+  pickedKey.value = key
+  // 判完就把参考答案和解析放出来 —— 先答题、再看解析，顺序不能反
+  revealAnswer.value = true
+
+  const id = String(detail.value.id)
+  if (!answered.value[id]) {
+    answered.value[id] = key === detail.value.correctOption ? 'right' : 'wrong'
+  }
+}
+
+/** 重置：清掉选择、收起答案，回到"未作答"。不影响本次会话的统计口径。 */
+function resetAnswer () {
+  pickedKey.value = ''
+  revealAnswer.value = false
+}
+
+/**
+ * 选项样式：
+ *   is-correct 答对的那项 / 答错时标出正确项（绿）
+ *   is-wrong   自己选错的那项（红）
+ *   is-dim     已作答后的其余选项（灰，不再抢注意力）
+ */
+function optionClass (key) {
+  if (!pickedKey.value || !isChoiceDetail.value) return ''
+  const correct = detail.value.correctOption
+  if (key === correct) return 'is-correct'
+  if (key === pickedKey.value) return 'is-wrong'
+  return 'is-dim'
+}
+
+/** 选项右侧的小标记：✓ / ✗，未作答时不显示。 */
+function optionMark (key) {
+  if (!pickedKey.value || !isChoiceDetail.value) return ''
+  const correct = detail.value.correctOption
+  if (key === correct) return '✓'
+  if (key === pickedKey.value) return '✗'
+  return ''
 }
 
 /**
@@ -408,6 +489,11 @@ onUnmounted(() => window.removeEventListener('resize', syncDrawerSize))
         </div>
       </div>
       <div class="practice-bar__actions">
+        <!-- T169：全部 / 只做选择题（按后端 hasOptions 过滤） -->
+        <div class="seg" role="group" aria-label="题型筛选">
+          <button class="seg__btn" :class="{ active: !onlyChoice }" @click="onlyChoice = false">全部</button>
+          <button class="seg__btn" :class="{ active: onlyChoice }" @click="onlyChoice = true">只做选择题</button>
+        </div>
         <label class="switch-inline">
           <el-switch v-model="onlyUnmastered" size="small" />
           <span>只看未掌握</span>
@@ -416,15 +502,26 @@ onUnmounted(() => window.removeEventListener('resize', syncDrawerSize))
       </div>
     </div>
 
+    <!-- T169：本次会话答题统计（本地，不写库） -->
+    <p v-if="sessionRight + sessionWrong > 0" class="quiz-stat">
+      本次会话已答 {{ sessionRight + sessionWrong }} 题：对 <b class="ok">{{ sessionRight }}</b> · 错
+      <b class="no">{{ sessionWrong }}</b>
+      <span class="quiz-stat__tip">（每题只记第一次作答，刷新页面清零）</span>
+    </p>
+
     <p class="filter-summary">
       当前筛选：{{ activeFilterLabel }} · 第 {{ page }}/{{ pages }} 页
+      <span v-if="onlyChoice"> · 只做选择题</span>
       <span v-if="onlyUnmastered"> · 只看未掌握（本页筛出 {{ visibleQuestions.length }}/{{ questions.length }} 题）</span>
     </p>
 
     <!-- ---------- 列表 ---------- -->
     <section v-loading="loading" class="list">
       <p v-if="!loading && !visibleQuestions.length" class="empty">
-        <template v-if="onlyUnmastered && questions.length">
+        <template v-if="onlyChoice && questions.length">
+          这一页没有选择题 —— 翻页或切回「全部」。
+        </template>
+        <template v-else-if="onlyUnmastered && questions.length">
           这一页的题目你都标"已掌握"了 —— 翻页或换个方向继续。
         </template>
         <template v-else>
@@ -447,6 +544,8 @@ onUnmounted(() => window.removeEventListener('resize', syncDrawerSize))
             <el-tag size="small" :type="difficultyTagType(q.difficulty)" effect="plain">
               {{ q.difficultyLabel }}
             </el-tag>
+            <!-- T169：让用户一眼看出这题点开是"选项"还是"翻卡" -->
+            <el-tag v-if="q.hasOptions" size="small" type="success" effect="plain">选择题</el-tag>
             <span v-if="q.tags" class="tags">{{ q.tags }}</span>
           </div>
         </div>
@@ -519,12 +618,43 @@ onUnmounted(() => window.removeEventListener('resize', syncDrawerSize))
           </el-alert>
 
           <template v-else>
-            <div v-if="!revealAnswer" class="think-first">
+            <!-- T169：选择题 —— 点选项立即判对错，判完自动展开答案与解析 -->
+            <section v-if="isChoiceDetail" class="quiz">
+              <p class="quiz-hint">选一个你认为正确的选项，选完立即判对错。</p>
+              <div class="quiz-options">
+                <button
+                  v-for="opt in detail.options"
+                  :key="opt.key"
+                  class="quiz-option"
+                  :class="optionClass(opt.key)"
+                  :disabled="!!pickedKey"
+                  @click="pickOption(opt.key)"
+                >
+                  <span class="quiz-option__key">{{ opt.key }}</span>
+                  <span class="quiz-option__text">{{ opt.text }}</span>
+                  <span class="quiz-option__mark">{{ optionMark(opt.key) }}</span>
+                </button>
+              </div>
+              <div class="quiz-actions">
+                <span
+                  class="quiz-verdict"
+                  :class="!pickedKey ? 'muted' : (pickedKey === detail.correctOption ? 'ok' : 'no')"
+                >
+                  <template v-if="!pickedKey">还没作答</template>
+                  <template v-else-if="pickedKey === detail.correctOption">答对了</template>
+                  <template v-else>答错了，正确答案是 {{ detail.correctOption }}</template>
+                </span>
+                <el-button size="small" :disabled="!pickedKey" @click="resetAnswer">重置</el-button>
+              </div>
+            </section>
+
+            <!-- 问答形态：保持原来的"先自己想，再看答案"（T169 没有改动这一段逻辑） -->
+            <div v-if="!isChoiceDetail && !revealAnswer" class="think-first">
               <p>先别急着看答案 —— 试着在心里（或纸上）答一遍，再点下面按钮对照。</p>
               <el-button type="primary" @click="revealAnswer = true">我答完了，看参考答案</el-button>
             </div>
 
-            <template v-else>
+            <template v-if="revealAnswer">
               <section class="block">
                 <h2>参考答案</h2>
                 <p class="pre">{{ detail.answer || '（题库里这道题暂时没有答案）' }}</p>
@@ -906,6 +1036,187 @@ onUnmounted(() => window.removeEventListener('resize', syncDrawerSize))
   background: #f0fdf4;
   border-color: #86efac;
   color: #15803d;
+}
+
+/* ---------- T169：题型开关 / 会话统计 / 选择题 ---------- */
+.seg {
+  display: inline-flex;
+  border: 1px solid #e7e5e4;
+  border-radius: 9999px;
+  overflow: hidden;
+  background: #ffffff;
+}
+
+.seg__btn {
+  border: 0;
+  background: transparent;
+  color: #57534e;
+  font-size: 12px;
+  padding: 5px 12px;
+  cursor: pointer;
+  font-family: inherit;
+  white-space: nowrap;
+}
+
+.seg__btn + .seg__btn {
+  border-left: 1px solid #e7e5e4;
+}
+
+.seg__btn.active {
+  background: #f97316;
+  color: #fff;
+}
+
+.quiz-stat {
+  margin: -4px 0 12px;
+  font-size: 12px;
+  color: #57534e;
+}
+
+.quiz-stat b {
+  font-size: 14px;
+}
+
+.quiz-stat .ok {
+  color: #16a34a;
+}
+
+.quiz-stat .no {
+  color: #dc2626;
+}
+
+.quiz-stat__tip {
+  color: #a8a29e;
+  margin-left: 4px;
+}
+
+.quiz {
+  margin-top: 20px;
+}
+
+.quiz-hint {
+  font-size: 13px;
+  color: #57534e;
+  margin: 0 0 10px;
+}
+
+.quiz-options {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.quiz-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+  text-align: left;
+  background: #ffffff;
+  border: 1px solid #e7e5e4;
+  border-radius: 10px;
+  padding: 11px 13px;
+  font-family: inherit;
+  font-size: 13px;
+  color: #292524;
+  cursor: pointer;
+  transition: all 0.15s;
+  line-height: 1.6;
+}
+
+.quiz-option:hover:not(:disabled) {
+  border-color: #fdba74;
+  background: #fffbf5;
+}
+
+.quiz-option:disabled {
+  cursor: default;
+}
+
+.quiz-option__key {
+  flex-shrink: 0;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  background: #f5f5f4;
+  color: #57534e;
+  font-weight: 700;
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.quiz-option__text {
+  flex: 1;
+  min-width: 0;
+}
+
+.quiz-option__mark {
+  flex-shrink: 0;
+  font-weight: 700;
+  font-size: 14px;
+}
+
+/* 答对的那项、以及答错时被标出来的正确项 */
+.quiz-option.is-correct {
+  border-color: #86efac;
+  background: #f0fdf4;
+  color: #15803d;
+}
+
+.quiz-option.is-correct .quiz-option__key {
+  background: #dcfce7;
+  color: #15803d;
+}
+
+.quiz-option.is-correct .quiz-option__mark {
+  color: #16a34a;
+}
+
+/* 自己选错的那项 */
+.quiz-option.is-wrong {
+  border-color: #fca5a5;
+  background: #fef2f2;
+  color: #b91c1c;
+}
+
+.quiz-option.is-wrong .quiz-option__key {
+  background: #fee2e2;
+  color: #b91c1c;
+}
+
+.quiz-option.is-wrong .quiz-option__mark {
+  color: #dc2626;
+}
+
+.quiz-option.is-dim {
+  opacity: 0.6;
+}
+
+.quiz-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.quiz-verdict {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.quiz-verdict.ok {
+  color: #16a34a;
+}
+
+.quiz-verdict.no {
+  color: #dc2626;
+}
+
+.quiz-verdict.muted {
+  color: #a8a29e;
+  font-weight: 400;
 }
 
 /* 抽屉顶部的翻页 / 标记条 */
