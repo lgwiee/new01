@@ -46,6 +46,14 @@ spring:
             enable: true
 
 # Gitee 第三方登录。client-secret 同样是密钥，不要提交。
+
+# ⚠️ T172：找回密码邮件里的链接前缀。**不配就会默认 http://localhost:5173**（Vite 开发端口），
+#    演示/部署用 8088 时用户点开邮件链接会打不开 —— 这是 T172 实测出来的坑。
+#    放在顶层（与 spring:/gitee: 同级），不要塞进 spring: 里面。
+password:
+  reset:
+    frontend-url: http://127.0.0.1:8088
+
 gitee:
   client-id: 你的Gitee应用client-id
   client-secret: 你的Gitee应用client-secret
