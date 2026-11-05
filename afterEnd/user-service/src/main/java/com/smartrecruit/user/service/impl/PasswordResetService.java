@@ -72,8 +72,14 @@ public class PasswordResetService {
     /** 同一邮箱的重发间隔（工单 §4：60 秒）。 */
     static final long RESEND_INTERVAL_MS = 60_000L;
 
-    /** 邮箱格式（只做"像不像一个邮箱"的粗筛，真正的可达性由发信结果决定）。 */
-    private static final Pattern EMAIL_PATTERN =
+    /**
+     * 邮箱格式（只做"像不像一个邮箱"的粗筛，真正的可达性由发信结果决定）。
+     *
+     * <p>T174：包级可见，供 {@link PasswordResetCodeService} 复用 —— 验证码通道和链接通道
+     * 必须用<b>同一条</b>格式判据，否则同一个字符串在两条路上一个被接受、一个被静默丢弃，
+     * 用户会看到"链接能发、验证码发不出"这种没法解释的现象。
+     */
+    static final Pattern EMAIL_PATTERN =
             Pattern.compile("^[A-Za-z0-9._%+\\-]+@[A-Za-z0-9.\\-]+\\.[A-Za-z]{2,}$");
 
     /** 内存里记录"这个邮箱上次是什么时候处理过的"，键统一小写（邮箱大小写不敏感）。 */

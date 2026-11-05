@@ -7,6 +7,11 @@ export const giteeCallback = (code) => request.post('/user/oauth/gitee', { code 
 export const sendResetLink = (data) => request.post('/user/reset/send', data)
 export const verifyResetToken = (token) => request.get('/user/reset/verify', { params: { token } })
 export const resetPasswordByToken = (data) => request.post('/user/reset/confirm', data)
+// ── T174：验证码通道（与上面三条链接通道并存，不要互相替换）──────────────────────
+// 三步走：发码 → 换票 → 用票改密码。票只在这三条调用之间流转，不落 localStorage。
+export const sendResetCode = (data) => request.post('/user/reset/code', data)
+export const verifyResetCode = (data) => request.post('/user/reset/verify-code', data)
+export const resetPasswordByTicket = (data) => request.post('/user/reset/confirm-by-code', data)
 export const checkOauthStatus = () => request.get('/user/oauth-status')
 export const updateEmail = (email) => request.put('/user/email', { email })
 export const updateUsername = (username) => request.put('/user/username', { username })

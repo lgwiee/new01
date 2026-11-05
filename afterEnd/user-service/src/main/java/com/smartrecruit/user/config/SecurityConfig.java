@@ -62,11 +62,13 @@ public class SecurityConfig {
      * 既不是 401（口径错），也把"没登录"误报成了"这个用户不存在"。
      * 本类把整个 {@code /api/user/**} 收成"先登录"，口径就统一了。
      *
-     * <p><b>白名单为什么恰好是这六个</b>：它们是"登录前必须能进"的页所依赖的端点
-     * —— 登录、注册、第三方登录回调、忘记密码（发信/验票/重置）。
+     * <p><b>白名单为什么恰好是这九个</b>：它们是"登录前必须能进"的页所依赖的端点
+     * —— 登录、注册、第三方登录回调、忘记密码（发信/验票/重置 × 两条通道）。
      * 少放一个会直接弄断找回密码或 OAuth 链路；多放一个就是自己开口子。
-     * 逐个核对过前端 {@code api/user.js}：只有这六个被 Login / ForgotPassword /
+     * 逐个核对过前端 {@code api/user.js}：只有这几个被 Login / ForgotPassword /
      * ResetPassword / OAuthCallback 四个页面使用，其余全部出现在已登录页面里。
+     * <p>T174 之后是 6 + 3：链接通道三条，验证码通道三条（{@code /code}、
+     * {@code /verify-code}、{@code /confirm-by-code}）。
      *
      * <p><b>内部 Feign 调用</b>：admin-service 的 {@code UserFeignClient} 调
      * {@code /api/user/list} 与 {@code /api/user/{id}/blacklist}，由
@@ -84,7 +86,16 @@ public class SecurityConfig {
                         LoginRequiredAuthFilter.rule("POST", "/api/user/oauth/gitee"),
                         LoginRequiredAuthFilter.rule("POST", "/api/user/reset/send"),
                         LoginRequiredAuthFilter.rule("GET", "/api/user/reset/verify"),
-                        LoginRequiredAuthFilter.rule("POST", "/api/user/reset/confirm")
+                        LoginRequiredAuthFilter.rule("POST", "/api/user/reset/confirm"),
+                        // ── T174：验证码通道的三个端点 ────────────────────────────────
+                        // 必须加在这里，而且**只能**加在这里：用户走找回密码时一定是未登录状态，
+                        // 漏掉一条就会被上面的 /api/** 闸门退回 401 —— 表现为"点了获取验证码没反应"，
+                        // 因为前端拿到的 code 是 401 而不是后端那句「若该邮箱已注册…」。
+                        // 这三条本身的安全性由业务层保证（60 秒频控 / 5 次上限 / 一次性票），
+                        // 不依赖登录态 —— 与链接通道的三条是同一个理由。
+                        LoginRequiredAuthFilter.rule("POST", "/api/user/reset/code"),
+                        LoginRequiredAuthFilter.rule("POST", "/api/user/reset/verify-code"),
+                        LoginRequiredAuthFilter.rule("POST", "/api/user/reset/confirm-by-code")
                 ));
     }
 }

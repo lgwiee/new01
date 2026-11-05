@@ -70,6 +70,29 @@ public class EmailService {
      * 保留原样。
      */
     public void sendResetEmail(String to, String resetUrl) {
+        send(to, "重置您的密码", buildEmailContent(resetUrl),
+                "重置密码邮件", "重置邮件发送失败，请稍后重试或联系管理员");
+    }
+
+    /**
+     * 发送 6 位验证码邮件（T174）。
+     *
+     * <p><b>为什么单独一个方法而不是拼进 {@link #sendResetEmail}</b>：两封邮件的主题、
+     * 排版、有效期文案都不同，但<b>发送与失败处理必须完全一致</b>——
+     * 所以这里只换"信的内容"，收发信/异常/耗时日志全走下面那个私有的 {@link #send}。
+     * 复制一遍 try-catch 是这一单最容易犯的错：T173 修好的"失败必须抛 503"会被复制的那份
+     * 悄悄退化成"只打日志"。
+     *
+     * <p><b>验证码不进日志</b>：{@code code} 只出现在邮件正文里，
+     * 本方法与 {@link #send} 的日志行都不接收它（{@code send} 只拿到已经排版好的 HTML），
+     * 所以不存在"顺手 log 一下参数"把明文码写进磁盘的可能。
+     */
+    public void sendResetCodeEmail(String to, String code) {
+        send(to, "重置密码验证码", buildCodeEmailContent(code),
+                "重置密码验证码邮件", "验证码邮件发送失败，请稍后重试或联系管理员");
+    }
+
+    private void send(String to, String subject, String html, String label, String failureMessage) {
         long startedAt = System.currentTimeMillis();
         try {
             MimeMessage message = mailSender.createMimeMessage();
@@ -77,22 +100,42 @@ public class EmailService {
 
             helper.setFrom(from);
             helper.setTo(to);
-            helper.setSubject("重置您的密码");
-            helper.setText(buildEmailContent(resetUrl), true);
+            helper.setSubject(subject);
+            helper.setText(html, true);
 
             mailSender.send(message);
             // 带上耗时：同步发信之后，/reset/send 的响应时间就等于这个数。
             // 实测过一次 34s（2026-11-05），而 DNS/TCP/TLS 加起来不到 1s ——
             // 没有这个数就只能靠猜。运维看日志自己能判断"是 SMTP 慢还是本服务慢"。
-            log.info("重置密码邮件已发送至：{}，耗时 {} ms", to, System.currentTimeMillis() - startedAt);
+            log.info("{}已发送至：{}，耗时 {} ms", label, to, System.currentTimeMillis() - startedAt);
         } catch (Exception e) {
             // 打完整堆栈：这条是本单唯一的可观测入口。
             // 认证失败、连接超时、收件人非法都要能在这里一眼看出是哪一类。
-            log.error("发送重置密码邮件失败：to={}，耗时 {} ms，类型={}，原因={}",
-                    to, System.currentTimeMillis() - startedAt, e.getClass().getName(), e.getMessage(), e);
-            throw new BusinessException(ResultCode.SERVICE_UNAVAILABLE,
-                    "重置邮件发送失败，请稍后重试或联系管理员");
+            log.error("发送{}失败：to={}，耗时 {} ms，类型={}，原因={}",
+                    label, to, System.currentTimeMillis() - startedAt, e.getClass().getName(), e.getMessage(), e);
+            throw new BusinessException(ResultCode.SERVICE_UNAVAILABLE, failureMessage);
         }
+    }
+
+    /**
+     * 验证码邮件的正文（T174）。
+     *
+     * <p>正文里<b>必须</b>写清"5 分钟内有效"和"如非本人操作请忽略"：
+     * 验证码在 Redis 里就是 300 秒，邮件里若不写，用户按链接通道的"1 小时"经验去理解，
+     * 会在第 6 分钟理直气壮地说"你们的码不能用"。
+     */
+    private String buildCodeEmailContent(String code) {
+        return """
+                <div style="max-width:600px;margin:0 auto;padding:20px;">
+                    <h2 style="color:#1E40AF;">Nova Console - 密码重置验证码</h2>
+                    <p>您好，</p>
+                    <p>您正在重置密码，验证码如下（<b>5 分钟内有效</b>）：</p>
+                    <div style="font-size:32px;letter-spacing:8px;font-weight:700;color:#1E40AF;
+                                background:#F1F5F9;padding:16px 24px;border-radius:8px;
+                                display:inline-block;margin:12px 0;">%s</div>
+                    <p style="color:#94a3b8;font-size:13px;">请回到网页输入这 6 位数字。如非本人操作，请忽略此邮件，您的密码不会被修改。</p>
+                </div>
+                """.formatted(code);
     }
 
     private String buildEmailContent(String resetUrl) {

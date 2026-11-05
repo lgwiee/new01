@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.smartrecruit.common.exception.BusinessException;
 import com.smartrecruit.common.result.ResultCode;
 import com.smartrecruit.common.utils.JwtUtils;
+import com.smartrecruit.common.utils.PasswordPolicy;
 import com.smartrecruit.common.utils.PasswordUtils;
 import com.smartrecruit.user.dto.LoginRequest;
 import com.smartrecruit.user.dto.OauthStatusResponse;
@@ -379,12 +380,9 @@ public class UserServiceImpl implements UserService {
         if (oldPassword == null || !PasswordUtils.matches(oldPassword, user.getPassword())) {
             throw new BusinessException(ResultCode.PASSWORD_ERROR);
         }
-        if (newPassword == null || newPassword.length() < 6) {
-            throw new IllegalArgumentException("新密码长度不能少于 6 位");
-        }
-        if (newPassword.length() > 64) {
-            throw new IllegalArgumentException("新密码长度不能超过 64 位");
-        }
+        // T174：6~64 位这条口径抽进 PasswordPolicy —— 验证码改密码那条路要用<b>同一段判断</b>，
+        // 不能各写一份。文案与抛出的异常类型都没变（IllegalArgumentException → 400）。
+        PasswordPolicy.validate(newPassword);
         if (PasswordUtils.matches(newPassword, user.getPassword())) {
             throw new IllegalArgumentException("新密码不能与当前密码相同");
         }
