@@ -1,0 +1,129 @@
+# 智能招聘系统（SmartRecruit）
+
+> Java 微服务 + Vue3 前端 + Python 采集端的完整招聘平台：岗位采集 → 数据清洗 → 结构化 → 简历解析 → 智能匹配/推荐 → 投递与面试准备。
+> 本项目为**毕业设计/技能竞赛**用途的工程实现，含可复现的评测口径与运维脚本。
+
+---
+
+## 1. 技术栈
+
+| 层 | 技术 |
+|---|---|
+| 后端 | Java 17 · Spring Boot **3.2.11** · Spring Cloud Alibaba（Nacos 注册/配置）· OpenFeign · MyBatis-Plus · MySQL 8 |
+| 前端 | Vue **3.4** · Vite 5 · Element Plus 2.5 · Pinia · Vue Router 4 · ECharts 5 |
+| 采集端 | Python 3.12 · FastAPI（`uvicorn`）· requests/httpx · BeautifulSoup/lxml · 浏览器扩展 + CDP |
+| 基础设施 | Nacos 2.3.2 · Redis 5 · MySQL 5.7+/8 · Nginx（容器 + 宿主各一） |
+| 算法 | 规则打分 + BM25 检索 · 大模型抽取（DeepSeek）· sklearn（题库/匹配辅助） |
+
+## 2. 架构
+
+```
+                            ┌────────────────────────┐
+   浏览器 (8088)  ─────────▶ │ nginx 容器 :80 (dist)  │
+                            └───────────┬────────────┘
+                                        │ /api/**
+                            ┌───────────▼────────────┐
+                            │  gateway :8080         │  路由 + 鉴权头透传
+                            └─┬────┬────┬────┬────┬──┘
+              ┌───────────────┘    │    │    │    └───────────────┐
+      ┌───────▼──────┐ ┌──────────▼─┐ ┌▼─────────────┐ ┌──────────▼───────┐
+      │ user  :8081  │ │resume :8082│ │ job  :8083   │ │ match  :8084     │
+      │ 账号/鉴权     │ │ 简历解析    │ │ 岗位/采集/额度 │ │ 匹配/题库/通知/投递│
+      └───────┬──────┘ └──────┬─────┘ └──┬────────┬──┘ └────────┬─────────┘
+              │               │          │        │             │
+              │               │          │        └──▶ collector :8000 (Python, FastAPI)
+              │               │          │                  │
+              │               │          │                  └──▶ Chrome CDP :9444 + 浏览器扩展 :19826
+      ┌───────▼───────────────▼──────────▼─────────────────────────────────┐
+      │  MySQL :3306 (smart_resume，39 张表)   Redis :6379    Nacos :8848   │
+      └────────────────────────────────────────────────────────────────────┘
+              ▲
+      ┌───────┴────────┐
+      │ admin :8085    │ 管理端：采集控制/额度/发布/下架扫描/回填
+      └────────────────┘
+```
+
+**服务与端口**
+
+| 服务 | 端口 | 职责 |
+|---|---|---|
+| gateway | **8080** | 统一入口、路由、CORS、鉴权头透传 |
+| user-service | **8081** | 注册/登录、JWT、邮箱验证码、AI Key 配置、密码重置 |
+| resume-service | **8082** | 简历上传/解析（PDF/Word/图片 OCR）、非简历识别 |
+| job-service | **8083** | 岗位 CRUD、采集任务与额度、JD 回填、下架扫描内部接口 |
+| match-service | **8084** | 匹配打分、推荐、投递、面试题库、经历素材、通知 |
+| admin-service | **8085** | 管理端接口、定时任务（下架扫描）、发布管理 |
+| collector（Python） | **8000** | 采集 API（BOSS/猎聘/智联），bridge 走扩展 |
+| 宿主 nginx | **8088** | 静态前端（`frontEnd/dist`） |
+| 容器 nginx | **80** | 同前端 + `/downloads/` 工具下载 |
+
+## 3. 目录结构
+
+```
+final-project-training/
+├── afterEnd/                 # Java 后端（Maven 多模块，7 个 module）
+│   ├── common/               # 统一 Result / 异常 / 鉴权 / JWT / 状态码映射
+│   ├── gateway/  user-service/  resume-service/
+│   ├── job-service/  match-service/  admin-service/
+│   └── sql/                  # 迁移与回滚脚本（t1xx_*.sql）
+├── frontEnd/                 # Vue3 + Vite（24 个页面 / 17 个组件）
+│   ├── src/views/{seeker,admin,login}/ ...
+│   └── dist/                 # 构建产物（nginx 挂载的就是它）
+├── docs/                     # 项目文档（本目录）
+│   ├── 01-系统架构与设计.md
+│   ├── 02-本地部署与运维.md
+│   └── 03-接口清单.md         # 137 个接口，自动生成
+├── smart_resume.sql          # 全库结构 + 种子
+└── index.html
+```
+
+## 4. 快速启动（Windows）
+
+```powershell
+# ① 起基础设施 + 六个服务 + 前端（一体化脚本，12 项检查全 OK 才算好）
+E:\ds\start-all.ps1
+
+# ② 前端（二选一）
+cd frontEnd; npm install; npm run build     # 构建到 dist，nginx(8088) 直接可访问
+cd frontEnd; npm run dev                    # 或走 Vite 开发端口 5173
+
+# ③ 采集通道（需要采集时才起）
+E:\ds\start-chrome.ps1          # Chrome for Testing，CDP :9444
+E:\ds\start-bridge-daemon.ps1   # 浏览器扩展守护，:19826
+E:\ds\boss-preflight.ps1        # 采集前硬门：cookie 四件套 / bridge 连接
+```
+
+访问：前端 <http://127.0.0.1:8088>　接口 <http://127.0.0.1:8080/api/**>
+
+## 5. 必需的环境变量
+
+| 变量 | 必需 | 说明 |
+|---|---|---|
+| `APP_JWT_SECRET` | ✅ | JWT 签名密钥（≥32 字节，缺失则服务启动失败） |
+| `APP_CRYPTO_KEY` | ⚠️ | 加密用户 AI Key；留空会用源码兜底密钥（**生产必须设**） |
+| `DEEPSEEK_API_KEY` | 可选 | 简历解析/匹配解释；缺失时相关功能降级 |
+| `PASSWORD_RESET_FRONTEND_URL` | 可选 | 重置邮件里的前端地址，默认 `http://127.0.0.1:8088` |
+
+数据库/邮箱等本机配置在 `afterEnd/*/src/main/resources/application.yaml`（**已被 gitignore**，模板见同名 `.example.yaml`）。
+
+## 6. 文档索引
+
+| 文档 | 内容 |
+|---|---|
+| [docs/01-系统架构与设计.md](docs/01-系统架构与设计.md) | 模块职责、关键链路、评测口径、设计取舍 |
+| [docs/02-本地部署与运维.md](docs/02-本地部署与运维.md) | 依赖、启动、配置、**8 个高频故障与修法** |
+| [docs/03-接口清单.md](docs/03-接口清单.md) | 137 个接口（方法/路径/鉴权），自动生成 |
+
+## 7. 评测口径（只认这一套）
+
+- **GT = v3 全量 rubric**（`v3-full-label-s1tristate`）：应推 **41** 条（resume20 35 / resume1 6）
+- 检索指标（**采样池内两段口径**）：`@5 4/41`、`@10 9/41`、`@20 18/41`
+- 全库口径（只作对照）：`@5 3/41`、`@10 6/41`、`@20 13/41`
+- ⚠️ 另有 fixture 口径（4 画像 / 应推 53 / @20 32/53），**禁止与真实 GT 混报**
+
+## 8. 开发约定
+
+- 提交信息带任务号（如 `fix(user): … (T173)`）
+- 改 `.ps1` **必须保留 UTF-8 BOM**（桌面启动器走 PowerShell 5.1）
+- 改 `application.yaml` 后**必须重新打包 jar**（配置是打进 jar 的）
+- 数据库变更必须同时提交 `_rollback.sql`
