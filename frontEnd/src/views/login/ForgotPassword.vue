@@ -54,11 +54,22 @@ const handleSendLink = async (formEl) => {
   loading.value = true
   error.value = ''
   try {
-    await sendResetLink({ email: emailForm.email })
+    const res = await sendResetLink({ email: emailForm.email })
+    // ── T173：这里必须自己判 code，不能只靠 catch ────────────────────────────────
+    // `@/api/request` 的响应拦截器有一条 T170 兼容层：只要响应体里带数字 `code`，
+    // 它就把**失败响应也 resolve 出来**（为了让全站 82 处 `res.code === 200` 的
+    // 老写法不用改）。所以后端改成真 503 之后，这个请求依然会走"成功"分支 ——
+    // 改前这里就是这么把"邮件一封没到"显示成"已发送"的。
+    // 判 `!== 200` 而不是 `=== 503`：邮箱格式/频控等分支将来若换码，也不会退回假成功。
+    if (res?.code !== 200) {
+      error.value = res?.message || '发送失败，请稍后重试'
+      return
+    }
     ElMessage.success('若该邮箱已注册，重置链接已发送至您的邮箱')
     startCountDown()
   } catch (err) {
-    error.value = err.response?.data?.message || '发送失败，请稍后重试'
+    // 走到这里的是"没有统一信封"的真失败：断网、网关 502、超时。
+    error.value = err?.response?.data?.message || '发送失败，请稍后重试'
   } finally {
     loading.value = false
   }

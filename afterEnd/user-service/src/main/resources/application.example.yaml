@@ -40,10 +40,27 @@ spring:
     password: 你的SMTP授权码
     properties:
       mail:
+        # ── T173：Message-ID 生成时的本机反查，不配就每次发信白等 15 秒 ──────
+        # mail.from 缺失时，InternetAddress.getLocalAddress(session) 会退化成
+        # InetAddress.getLocalHost().getCanonicalHostName()；这台机器实测反查 15.08s。
+        # ⚠️ 层级必须在 mail.from，放到 mail.smtp.from 是信封发件人，对这个 15 秒无效。
+        # 值要与 spring.mail.username 一致。
+        from: 你的发件邮箱@qq.com
         smtp:
           auth: true
           starttls:
             enable: true
+          # ── T173：同步发信必须配超时，否则 SMTP 卡住会把 /reset/send 一起拖死 ──
+          # 真实属性名只有这三个（Jakarta Mail 里**没有** readtimeout，写它会被忽略）；
+          # 「读超时」对应 timeout。实测：timeout=5000 → 请求 5.54s 失败；
+          # timeout=100 → 0.62s 失败，都不会挂到 TCP 默认的分钟级。
+          connectiontimeout: 5000
+          timeout: 5000
+          writetimeout: 5000
+          # ── T173：不配就每次发信白等 15 秒（EHLO 参数要查本机名）──────────────
+          # JavaMail 拼 `EHLO <本机名>` 时会做本机 IP 反向解析；实测 15.08s，
+          # 而且这段等待不受上面三个超时管（它不是 socket 读写，是 DNS）。
+          localhost: localhost
 
 # Gitee 第三方登录。client-secret 同样是密钥，不要提交。
 
