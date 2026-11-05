@@ -18,7 +18,7 @@ import java.util.List;
  * 技能关系图（{@code skill_relation} + {@code skill_tag}）。其中
  * <ul>
  *   <li>{@code job_skill} / {@code skill_tag} 已经在 job-service 里被直读（见 JobSkillMapper）；</li>
- *   <li>{@code skill_relation} <b>没有任何服务对外暴露过它</b>，论文口径里的"知识图谱"就是这张表；</li>
+ *   <li>{@code skill_relation} <b>没有任何服务对外暴露过它</b>，毕业设计口径里的"知识图谱"就是这张表；</li>
  *   <li>批量推荐要给 43 个岗位打分，逐个走 Feign 就是 43 次跨服务往返，而这里一条 SQL 就能把
  *       235 行 {@code job_skill} 全取回来。</li>
  * </ul>
