@@ -549,22 +549,24 @@ onUnmounted(() => window.removeEventListener('resize', syncDrawerSize))
             <span v-if="q.tags" class="tags">{{ q.tags }}</span>
           </div>
         </div>
-        <!-- @click.stop：星标和"已掌握"是独立于"打开详情"的动作，别把抽屉也顺手打开 -->
-        <div class="q-tail" @click.stop>
+        <!-- T180：.stop 只挂在"星标 / 已掌握"这两个独立动作上，别挂容器。
+             之前挂在 .q-tail 上，把「查看答案」的冒泡一起拦了 → 点它没反应。
+             现在「查看答案」显式绑 openDetail，将来谁再往容器上加 .stop 也不会又弄坏。 -->
+        <div class="q-tail">
           <button
             class="q-star"
             :class="{ on: isFav(q.id) }"
             :aria-pressed="isFav(q.id)"
             :title="isFav(q.id) ? '取消收藏' : '收藏这道题'"
-            @click="toggleFav(q)"
+            @click.stop="toggleFav(q)"
           >{{ isFav(q.id) ? '★' : '☆' }}</button>
           <button
             class="q-master"
             :class="{ on: isMastered(q.id) }"
             :aria-pressed="isMastered(q.id)"
-            @click="toggleMastered(q)"
+            @click.stop="toggleMastered(q)"
           >{{ isMastered(q.id) ? '已掌握 ✓' : '标记已掌握' }}</button>
-          <span class="q-open">查看答案 →</span>
+          <span class="q-open" @click="openDetail(q)">查看答案 →</span>
         </div>
       </article>
     </section>
