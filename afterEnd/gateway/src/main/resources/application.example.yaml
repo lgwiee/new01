@@ -42,7 +42,12 @@ app:
     #
     # ⚠️ 禁止填 "*"：CorsConfig.resolveOrigins() 会把它丢掉并回落到默认值，
     #    不会静默放开（也不至于让服务启动失败）。
-    # allowed-origins: http://localhost:5173,http://127.0.0.1:5173,http://localhost:8088,http://127.0.0.1:8088
+# allowed-origins: http://localhost:5173,http://127.0.0.1:5173,http://localhost:8088,http://127.0.0.1:8088,http://<你的局域网IP>:8088
+#
+# ⚠️ T178：别的机器（朋友/同事/手机）访问时要**把访问地址原样加进来**，否则浏览器 CORS 直接 403，
+#    前端只会显示"账号或密码有误"或"当前身份无权访问"，服务端日志一切正常 —— 极难排查。
+#    排查方法：curl -H "Origin: http://<对方访问的地址>" -X POST <网关>/api/user/login → 403 就是它。
+#    本机 IP 变了（重连 Wi-Fi）也要同步改，并**重新打包 gateway**（配置打进 jar）。
 
 spring:
   application:
