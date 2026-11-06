@@ -340,7 +340,6 @@ const handleRegister = async (formEl) => {
                   v-model="formState.password"
                   :type="showPassword ? 'text' : 'password'"
                   placeholder="请输入访问密钥"
-                  show-password
                   @input="onPasswordInput"
                   @focus="onPasswordFocus"
                   @blur="onPasswordBlur"
