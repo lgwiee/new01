@@ -2,12 +2,18 @@
 import { computed, onMounted, ref } from 'vue'
 
 // T159：版本号 / 体积 / sha256 **不再硬编码**，改为运行时读 nginx 直出的静态清单
-//   /downloads/latest.json（同目录还有两个 zip，见 E:\ds\downloads）。
-//   ⇒ 发新版只做两件事：换 zip、改 latest.json；**前端不改代码、不重新构建**。
+//   /downloads/latest.json（同目录还有安装包，见 E:\ds\downloads）。
+//   ⇒ 发新版只做两件事：换文件、改 latest.json；**前端不改代码、不重新构建**。
 //
 // ⚠️ 刻意**不保留任何兜底常量**：清单读不到就明确报错（"下载清单不可用"），
 //   绝不回退到写死的旧版本号 —— 那正是 T159 的缺陷 B：页面说 1.1.0、服务器上却是
 //   1.2.4，而且只给 App 不给 Runtime，用户装不起来。
+//
+// T185：清单里新增了 kind="setup"（单文件安装版，T183 打出来的 .exe）。本组件此前只认
+//   app / runtime，于是"双击即装"的产物在页面上**根本不可见**，用户还是走两个 zip 的老流程。
+//   现在：setup 存在 → 顶部渲染「推荐：一键安装」主卡；两个 zip 降级进可折叠的「手动安装」区。
+//   setup 缺失 / 字段不全 → 整张主卡不渲染（**绝不渲染空白卡**），页面退化成老样子。
+//   setup 是**可选**条目：它缺失不构成"清单不可用"，只有 app/runtime 缺失才报错（老规矩不变）。
 const MANIFEST_URL = '/downloads/latest.json'
 
 const manifest = ref(null)
@@ -18,8 +24,43 @@ const copiedKey = ref('')
 const files = computed(() =>
   manifest.value && Array.isArray(manifest.value.files) ? manifest.value.files : []
 )
-const appFile = computed(() => files.value.find((f) => f && f.kind === 'app') || null)
-const runtimeFile = computed(() => files.value.find((f) => f && f.kind === 'runtime') || null)
+
+// 清单字段的有效性判定：缺任一必需字段就当作"这条不可用"，绝不猜默认值。
+const isUsableFile = (f) =>
+  !!f &&
+  typeof f.name === 'string' && f.name.length > 0 &&
+  typeof f.url === 'string' && f.url.length > 0 &&
+  Number.isFinite(Number(f.size)) && Number(f.size) > 0 &&
+  typeof f.sha256 === 'string' && /^[0-9a-f]{64}$/i.test(f.sha256)
+
+const pickFile = (kind) => {
+  const hit = files.value.find((f) => f && f.kind === kind)
+  return isUsableFile(hit) ? hit : null
+}
+
+const setupFile = computed(() => pickFile('setup'))
+const appFile = computed(() => pickFile('app'))
+const runtimeFile = computed(() => pickFile('runtime'))
+
+// 体积：优先 size（后端最早约定的字段，runtime 条目只有它），没有再退 bytes。
+// 两个字段不一致时**用 size**：它对应服务器上真正会被下载的那个文件
+// （例：app 条目 bytes=355501 是尚未上传的 1.3.1，而 url 指向的仍是 1.2.4 的 317991 字节）。
+const fileBytes = (f) => {
+  if (!f) return 0
+  const s = Number(f.size)
+  if (Number.isFinite(s) && s > 0) return s
+  const b = Number(f.bytes)
+  return Number.isFinite(b) && b > 0 ? b : 0
+}
+
+const setupBytes = computed(() => fileBytes(setupFile.value))
+
+// 版本号：条目自带 version 优先，缺了才用清单顶层的 version（都不写死）
+const setupVersion = computed(() => {
+  const fromFile = setupFile.value && setupFile.value.version
+  if (typeof fromFile === 'string' && fromFile) return fromFile
+  return (manifest.value && manifest.value.version) || ''
+})
 
 // 清单里 minRuntime 是可选的；缺了就退回"从 Runtime 文件名里取版本"，取不到就不显示这一句，
 // 绝不写死一个数字。（正则只认 x.y.z，认不出返回空串 ⇒ 模板里 v-if 兜住）
@@ -30,19 +71,34 @@ const runtimeVersionText = computed(() => {
   return matched ? matched[1] : ''
 })
 
-// 清单字段的有效性判定：缺任一必需字段就当作"清单不可用"，绝不猜默认值。
-const isUsableFile = (f) =>
-  !!f &&
-  typeof f.name === 'string' && f.name.length > 0 &&
-  typeof f.url === 'string' && f.url.length > 0 &&
-  Number.isFinite(Number(f.size)) && Number(f.size) > 0 &&
-  typeof f.sha256 === 'string' && /^[0-9a-f]{64}$/i.test(f.sha256)
+// 下载地址：清单给了 /downloads/ 下的 url 就用它（文件名是中文，url 里已百分号编码）；
+// 没给才用 /downloads/<name> 现拼，同样过一遍 encodeURIComponent。
+const downloadHref = (f) => {
+  if (!f) return ''
+  const u = typeof f.url === 'string' ? f.url : ''
+  if (u.startsWith('/downloads/')) return u
+  return `/downloads/${encodeURIComponent(f.name)}`
+}
 
 const formatSize = (bytes) => {
   const n = Number(bytes)
   if (!Number.isFinite(n) || n <= 0) return ''
   if (n >= 1024 * 1024 * 1024) return `${(n / 1024 / 1024 / 1024).toFixed(2)} GB`
   return `${(n / 1024 / 1024).toFixed(1)} MB`
+}
+
+// 按钮上用整数（"约 244 MB"）：1 位小数的 243.7 放在按钮上像在报精确值，反而不像"约"。
+const formatSizeRounded = (bytes) => {
+  const n = Number(bytes)
+  if (!Number.isFinite(n) || n <= 0) return ''
+  if (n >= 1024 * 1024 * 1024) return `${(n / 1024 / 1024 / 1024).toFixed(1)} GB`
+  return `${Math.round(n / 1024 / 1024)} MB`
+}
+
+const formatBytesExact = (bytes) => {
+  const n = Number(bytes)
+  if (!Number.isFinite(n) || n <= 0) return ''
+  return `${n.toLocaleString('en-US')} 字节`
 }
 
 const loadManifest = async () => {
@@ -57,6 +113,7 @@ const loadManifest = async () => {
     const list = Array.isArray(data.files) ? data.files : []
     if (!isUsableFile(list.find((f) => f && f.kind === 'app'))) throw new Error('缺少可用的 app 条目')
     if (!isUsableFile(list.find((f) => f && f.kind === 'runtime'))) throw new Error('缺少可用的 runtime 条目')
+    // 注意：**不校验 setup** —— 它是可选条目。缺了/坏了只是不渲染主卡，页面照常给 zip。
     manifest.value = data
   } catch (e) {
     // 失败即失败：清空清单 + 给明确文案，页面不渲染任何下载按钮（避免给错版本）
@@ -80,37 +137,101 @@ const copyHash = async (file) => {
     // 剪贴板权限被拒时降级：让用户手动选中复制（哈希已经明文展示在下面）
   }
 }
+
+// 校验卡里要列哪些文件：有 setup 就以它打头（用户装的就是它）
+const hashFiles = computed(() =>
+  [setupFile.value, runtimeFile.value, appFile.value].filter(Boolean)
+)
+
+const kindLabel = (f) => {
+  if (!f) return ''
+  if (f.kind === 'setup') return '一键安装包（推荐）'
+  if (f.kind === 'runtime') return '运行环境 Runtime'
+  if (f.kind === 'app') return '应用 App'
+  return f.kind
+}
 </script>
 
 <template>
   <div class="tool-dl">
-    <!-- ① 这是什么 -->
+    <!-- ① T185：推荐「一键安装」（单文件 setup）—— 放最上面、视觉最突出 -->
+    <!--    整卡 v-if：setup 条目缺失/字段不全时**什么都不渲染**，不留空白卡 -->
+    <section v-if="!loading && setupFile" class="tool-dl__card tool-dl__card--hero">
+      <div class="tool-dl__heroHead">
+        <span class="tool-dl__tag">推荐</span>
+        <h3 class="tool-dl__heroTitle">一键安装（单文件，双击即装）</h3>
+      </div>
+      <p class="tool-dl__heroMeta">
+        <code class="tool-dl__name">{{ setupFile.name }}</code>
+        <span class="tool-dl__sep">·</span>
+        <span>版本 <b>v{{ setupVersion }}</b></span>
+        <span class="tool-dl__sep">·</span>
+        <span>{{ formatBytesExact(setupBytes) }}（{{ formatSize(setupBytes) }}）</span>
+      </p>
+
+      <a
+        class="tool-dl__btn tool-dl__btn--hero"
+        :href="downloadHref(setupFile)"
+        :download="setupFile.name"
+      >
+        立即下载（约 {{ formatSizeRounded(setupBytes) }}）
+      </a>
+
+      <ul class="tool-dl__perks">
+        <li>无需管理员权限</li>
+        <li>不需装 Python（运行时已内置）</li>
+        <li>装完桌面就有「TSG采集工具」快捷方式</li>
+      </ul>
+
+      <p class="tool-dl__warn">
+        ⚠️ 首次双击若被 SmartScreen 拦，点「更多信息 → 仍要运行」（安装包未签名）。
+      </p>
+
+      <details class="tool-dl__fold tool-dl__fold--slim">
+        <summary>校验 SHA256（可选，下载后比对）</summary>
+        <pre class="tool-dl__code">Get-FileHash .\{{ setupFile.name }} -Algorithm SHA256</pre>
+        <div class="tool-dl__hashRow">
+          <code class="tool-dl__hash">{{ setupFile.sha256 }}</code>
+          <button class="tool-dl__copy" type="button" @click="copyHash(setupFile)">
+            {{ copiedKey === setupFile.kind ? '已复制' : '复制' }}
+          </button>
+        </div>
+      </details>
+    </section>
+
+    <!-- ② 这是什么 -->
     <section class="tool-dl__card">
       <h3 class="tool-dl__title">这是什么</h3>
       <p class="tool-dl__text">
         <b>岗位采集 / 投稿工具</b>的 Windows 安装包。装好后可以在本机采集招聘网站的岗位，
         并一键投稿到本平台（对应「投稿岗位」）。数据只存在你自己电脑上。
       </p>
-      <p class="tool-dl__text">
+      <p v-if="setupFile" class="tool-dl__text">
+        现在有<b>两种装法</b>：<b>一键安装</b>（推荐，就是上面那个单文件 .exe，双击装完桌面就有快捷方式），
+        或者下面的<b>手动安装</b>（两个 zip：<b>运行环境 Runtime</b> + <b>应用 App</b>，
+        要自己解压、还要把 App 解压进同一目录 —— 适合想自己控制安装位置或排查问题的人）。
+      </p>
+      <p v-else class="tool-dl__text">
         它由<b>两个包</b>组成，缺一个都跑不起来：<b>运行环境（Runtime）</b>是内嵌 Python + Chromium +
         浏览器扩展，<b>应用（App）</b>是采集器源码与启动器。
         <b>先装 Runtime，再装 App</b>。
       </p>
       <ul class="tool-dl__list">
         <li>适用系统：Windows 10 及以上（64 位）</li>
-        <li>磁盘剩余建议 ≥ 3 GB（Runtime 解压后约 700 MB，另需采集数据空间）</li>
-        <li>
-          包大小：运行环境约 {{ runtimeFile ? formatSize(runtimeFile.size) : '—' }}、
-          应用约 {{ appFile ? formatSize(appFile.size) : '—' }}
+        <li>磁盘剩余建议 ≥ 3 GB（运行环境解压后约 700 MB，另需采集数据空间）</li>
+        <li v-if="setupFile">
+          安装包大小：约 {{ formatSize(setupBytes) }}（{{ formatBytesExact(setupBytes) }}）
         </li>
-        <li>不需要自己装 Python、不需要自己装 Chrome（Runtime 里都带了）</li>
+        <li v-else>
+          包大小：运行环境约 {{ runtimeFile ? formatSize(fileBytes(runtimeFile)) : '—' }}、
+          应用约 {{ appFile ? formatSize(fileBytes(appFile)) : '—' }}
+        </li>
+        <li>不需要自己装 Python、不需要自己装 Chrome（都内置了）</li>
       </ul>
     </section>
 
-    <!-- ② 下载 -->
+    <!-- ③ 手动安装（进阶）：老的两个 zip 收进可折叠区 -->
     <section class="tool-dl__card">
-      <h3 class="tool-dl__title">下载</h3>
-
       <!-- 加载中：只显示占位，不给任何版本号 -->
       <p v-if="loading" class="tool-dl__hint">正在读取下载清单…</p>
 
@@ -124,36 +245,84 @@ const copyHash = async (file) => {
       </div>
 
       <template v-else>
-        <p class="tool-dl__text">
-          当前版本 <b>v{{ manifest.version }}</b><template v-if="runtimeVersionText">，最低要求运行环境
-          <b>v{{ runtimeVersionText }}</b></template>。
-        </p>
-        <div class="tool-dl__actions">
-          <a class="tool-dl__btn tool-dl__btn--rt" :href="runtimeFile.url" :download="runtimeFile.name">
-            ① 下载运行环境 Runtime（{{ formatSize(runtimeFile.size) }}）
-          </a>
-          <a class="tool-dl__btn" :href="appFile.url" :download="appFile.name">
-            ② 下载应用 App（{{ formatSize(appFile.size) }}）
-          </a>
-        </div>
-        <p class="tool-dl__hint">
-          文件名：<code>{{ runtimeFile.name }}</code>、<code>{{ appFile.name }}</code>。
-          如果浏览器没有开始下载，请检查网络后重试；安装包由本站服务器直接提供。
-        </p>
+        <!-- setup 在的时候：折叠（默认收起）；setup 不在的时候：默认展开 —— 那时它就是唯一可用路径 -->
+        <details class="tool-dl__fold" :open="!setupFile">
+          <summary class="tool-dl__foldSummary">
+            手动安装（进阶）：完整包 + App 补丁包两个 zip
+          </summary>
+
+          <p class="tool-dl__text">
+            当前版本 <b>v{{ manifest.version }}</b><template v-if="runtimeVersionText">，最低要求运行环境
+            <b>v{{ runtimeVersionText }}</b></template>。
+          </p>
+          <div class="tool-dl__actions">
+            <a
+              class="tool-dl__btn tool-dl__btn--rt"
+              :href="downloadHref(runtimeFile)"
+              :download="runtimeFile.name"
+            >
+              ① 下载运行环境 Runtime（{{ formatSize(fileBytes(runtimeFile)) }}）
+            </a>
+            <a
+              class="tool-dl__btn"
+              :href="downloadHref(appFile)"
+              :download="appFile.name"
+            >
+              ② 下载应用 App（{{ formatSize(fileBytes(appFile)) }}）
+            </a>
+          </div>
+          <p class="tool-dl__hint">
+            文件名：<code>{{ runtimeFile.name }}</code>、<code>{{ appFile.name }}</code>。
+            如果浏览器没有开始下载，请检查网络后重试；安装包由本站服务器直接提供。
+          </p>
+
+          <!-- 原来的安装步骤（三步 + 验证），原样保留在折叠区里 -->
+          <h4 class="tool-dl__subTitle">手动安装步骤（先 Runtime 再 App）</h4>
+          <ol class="tool-dl__steps">
+            <li>
+              <b>先解压运行环境</b>：把 {{ runtimeFile.name }} 解压到<b>不含中文和空格</b>的目录
+              （例如 <code>D:\tsg\</code>），会得到一个 <code>TSG-UserTool-Runtime-…</code> 文件夹，
+              下面把它叫<b>「工具目录」</b>。它里面有 <code>python</code>、<code>browsers</code>、<code>extension</code>。
+            </li>
+            <li>
+              <b>再解压应用</b>：把 {{ appFile.name }} 解压，<b>把里面的文件全部放进「工具目录」</b>
+              —— 要和 <code>python</code>、<code>browsers</code> <b>同级</b>（会多出 <code>启动.bat</code>、<code>app</code> 等），
+              <b>不要</b>在工具目录里再建一层子文件夹。
+            </li>
+            <li>
+              <b>双击工具目录里的 <code>启动.bat</code></b>。启动器会自动起 bridge 守护进程、
+              用自带的 Chromium 带扩展打开浏览器、起接口服务（127.0.0.1:8000），最后打开采集控制台。
+              <b>首次使用要先在那个浏览器窗口里正常登录一次</b>（扫码或账号密码），登录态会存在
+              <code>工具目录\profile</code> 里，之后不用再登。
+            </li>
+            <li>
+              <b>验证能用</b>：控制台能打开、选平台/关键词/城市点采集有进度条即成功。
+              用完直接关窗口，或双击 <code>停止.bat</code>。
+              ⚠️ 看到 <code>启动.bat</code> 提示扩展没启用时，去 <code>chrome://extensions</code>
+              确认扩展是「已启用」状态（开发者模式被关掉会连带禁用扩展）。
+            </li>
+          </ol>
+          <p class="tool-dl__hint">
+            命令行用法完全保留：在工具目录里跑 <code>boss --json --platform boss search Java --city 长沙</code>。
+            卸载：删除整个「工具目录」即可（个人数据在 <code>profile</code> 与采集输出目录里，删前自行备份）。
+            更多细节见包内 <code>README.md</code>；采集失败时把控制台的错误码发开发者最快
+            （如 <code>code 35</code> 是 IP 级风控，当天别再试）。
+          </p>
+        </details>
       </template>
     </section>
 
-    <!-- ③ 怎么校验 sha256 -->
+    <!-- ④ 怎么校验 sha256（有 setup 就把它排在最前） -->
     <section v-if="!loading && !errorMsg" class="tool-dl__card">
       <h3 class="tool-dl__title">怎么校验文件完整性（sha256）</h3>
       <p class="tool-dl__text">
-        下载完成后，建议先校验文件没被篡改或截断，再解压。打开 PowerShell（按 Win 键输入 powershell），
+        下载完成后，建议先校验文件没被篡改或截断，再运行。打开 PowerShell（按 Win 键输入 powershell），
         进入下载目录执行下面命令，把输出的哈希与对应值<b>逐字符比对</b>，完全一致才继续：
       </p>
 
-      <div v-for="f in [runtimeFile, appFile]" :key="f.kind" class="tool-dl__hashBlock">
+      <div v-for="f in hashFiles" :key="f.kind" class="tool-dl__hashBlock">
         <div class="tool-dl__hashLabel">
-          {{ f.kind === 'runtime' ? '运行环境 Runtime' : '应用 App' }}（{{ f.name }}）
+          {{ kindLabel(f) }}（{{ f.name }}）
         </div>
         <pre class="tool-dl__code">Get-FileHash .\{{ f.name }} -Algorithm SHA256</pre>
         <div class="tool-dl__hashRow">
@@ -163,41 +332,6 @@ const copyHash = async (file) => {
           </button>
         </div>
       </div>
-    </section>
-
-    <!-- ④ 怎么安装（四步，先 Runtime 再 App） -->
-    <section v-if="!loading && !errorMsg" class="tool-dl__card">
-      <h3 class="tool-dl__title">怎么安装（四步，先 Runtime 再 App）</h3>
-      <ol class="tool-dl__steps">
-        <li>
-          <b>先解压运行环境</b>：把 {{ runtimeFile.name }} 解压到<b>不含中文和空格</b>的目录
-          （例如 <code>D:\tsg\</code>），会得到一个 <code>TSG-UserTool-Runtime-…</code> 文件夹，
-          下面把它叫<b>「工具目录」</b>。它里面有 <code>python</code>、<code>browsers</code>、<code>extension</code>。
-        </li>
-        <li>
-          <b>再解压应用</b>：把 {{ appFile.name }} 解压，<b>把里面的文件全部放进「工具目录」</b>
-          —— 要和 <code>python</code>、<code>browsers</code> <b>同级</b>（会多出 <code>启动.bat</code>、<code>app</code> 等），
-          <b>不要</b>在工具目录里再建一层子文件夹。
-        </li>
-        <li>
-          <b>双击工具目录里的 <code>启动.bat</code></b>。启动器会自动起 bridge 守护进程、
-          用自带的 Chromium 带扩展打开浏览器、起接口服务（127.0.0.1:8000），最后打开采集控制台。
-          <b>首次使用要先在那个浏览器窗口里正常登录一次</b>（扫码或账号密码），登录态会存在
-          <code>工具目录\profile</code> 里，之后不用再登。
-        </li>
-        <li>
-          <b>验证能用</b>：控制台能打开、选平台/关键词/城市点采集有进度条即成功。
-          用完直接关窗口，或双击 <code>停止.bat</code>。
-          ⚠️ 看到 <code>启动.bat</code> 提示扩展没启用时，去 <code>chrome://extensions</code>
-          确认扩展是「已启用」状态（开发者模式被关掉会连带禁用扩展）。
-        </li>
-      </ol>
-      <p class="tool-dl__hint">
-        命令行用法完全保留：在工具目录里跑 <code>boss --json --platform boss search Java --city 长沙</code>。
-        卸载：删除整个「工具目录」即可（个人数据在 <code>profile</code> 与采集输出目录里，删前自行备份）。
-        更多细节见包内 <code>README.md</code>；采集失败时把控制台的错误码发开发者最快
-        （如 <code>code 35</code> 是 IP 级风控，当天别再试）。
-      </p>
     </section>
   </div>
 </template>
@@ -214,6 +348,133 @@ const copyHash = async (file) => {
   border: 1px solid #e7e5e4;
   border-radius: 16px;
   padding: 18px 20px;
+}
+
+/* 推荐卡：橙色描边 + 极浅底色，和下面三张白卡区分开（不靠动效，答辩截图也能看出来） */
+.tool-dl__card--hero {
+  position: relative;
+  border: 1px solid #fdba74;
+  background: linear-gradient(180deg, #fff7ed 0%, #ffffff 68%);
+  box-shadow: 0 6px 20px rgba(249, 115, 22, 0.1);
+  padding: 20px 22px;
+}
+
+.tool-dl__heroHead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+}
+
+.tool-dl__tag {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: linear-gradient(135deg, #f97316 0%, #ea580c 100%);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+.tool-dl__heroTitle {
+  font-size: 16px;
+  font-weight: 700;
+  color: #18181b;
+  margin: 0;
+}
+
+.tool-dl__heroMeta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: #57534e;
+  line-height: 1.7;
+  margin: 0 0 12px;
+}
+
+.tool-dl__name {
+  font-family: Consolas, Monaco, monospace;
+  font-size: 12px;
+  color: #44403c;
+  word-break: break-all;
+}
+
+.tool-dl__sep {
+  color: #d6d3d1;
+}
+
+.tool-dl__perks {
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+  color: #57534e;
+  line-height: 1.6;
+}
+
+.tool-dl__perks li::before {
+  content: '✓';
+  color: #16a34a;
+  font-weight: 700;
+  margin-right: 6px;
+}
+
+.tool-dl__warn {
+  margin: 10px 0 0;
+  padding: 8px 10px;
+  border: 1px solid #fde68a;
+  background: #fffbeb;
+  border-radius: 8px;
+  font-size: 12px;
+  color: #92400e;
+  line-height: 1.6;
+}
+
+.tool-dl__subTitle {
+  font-size: 13px;
+  font-weight: 600;
+  color: #18181b;
+  margin: 14px 0 6px;
+}
+
+.tool-dl__fold {
+  border-top: 1px dashed #e7e5e4;
+  padding-top: 10px;
+}
+
+/* 推荐卡里的校验折叠区没有上边框（它跟着主按钮走） */
+.tool-dl__fold--slim {
+  border-top: 1px solid #fde68a;
+  margin-top: 12px;
+  padding-top: 8px;
+}
+
+.tool-dl__fold > summary,
+.tool-dl__foldSummary {
+  cursor: pointer;
+  font-size: 12px;
+  color: #78716c;
+  line-height: 1.6;
+  user-select: none;
+}
+
+.tool-dl__fold > summary:hover {
+  color: #ea580c;
+}
+
+.tool-dl__fold[open] > summary {
+  margin-bottom: 10px;
+}
+
+.tool-dl__fold > summary::-webkit-details-marker {
+  color: #a8a29e;
 }
 
 .tool-dl__title {
@@ -266,7 +527,19 @@ const copyHash = async (file) => {
   color: #fff;
 }
 
-/* Runtime 是必装的第一步，视觉上更高一级（深色），App 用主色 */
+/* 主按钮：比其它按钮更大更厚，一屏之内只有它是"该点的那个" */
+.tool-dl__btn--hero {
+  padding: 13px 32px;
+  font-size: 15px;
+  border-radius: 12px;
+  box-shadow: 0 6px 18px rgba(234, 88, 12, 0.32);
+}
+
+.tool-dl__btn--hero:hover {
+  box-shadow: 0 10px 26px rgba(234, 88, 12, 0.42);
+}
+
+/* Runtime 是手动路径的必装第一步，视觉上更高一级（深色） */
 .tool-dl__btn--rt {
   background: linear-gradient(135deg, #1c1917 0%, #44403c 100%);
   box-shadow: 0 2px 8px rgba(28, 25, 23, 0.2);
@@ -380,5 +653,12 @@ const copyHash = async (file) => {
   color: #a8a29e;
   line-height: 1.6;
   margin: 8px 0 0;
+}
+
+@media (max-width: 560px) {
+  .tool-dl__btn--hero {
+    width: 100%;
+    justify-content: center;
+  }
 }
 </style>
