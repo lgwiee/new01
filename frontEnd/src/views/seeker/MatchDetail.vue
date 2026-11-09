@@ -9,6 +9,8 @@ import { getJobCredibility } from '@/api/job'
 // T104：信任度 L1–L5 解释悬窗（那行可信度提示末尾，图标形态）
 import CredibilityLegend from '@/components/business/CredibilityLegend.vue'
 import { createApplication } from '@/api/application'
+// T190: sourceFullLabel 统一到 utils/jobDisplay.js（原与整页那份逐字相同）
+import { sourceFullLabel } from '@/utils/jobDisplay'
 import {
   parseScoreDetail,
   normalizeDimensions,
@@ -320,15 +322,13 @@ function goProfile() {
  * `job.source` 的**值域**是 `boss` / `zhilian`（不是显示名）。
  *
  * <p>本页原来直接把值域摊在左上角的标签里 ⇒ 用户看到的是一个英文小写单词 `boss`。
- * 它与 {@code JobDetail.vue} 的 {@code sourceFullLabel} 是**同一张映射表**，
+ * 它与 {@code utils/jobDisplay.js} 的 {@code sourceFullLabel} 是同一份实现，
  * 两页口径必须一致（这一页说"boss"、那一页说"BOSS 直聘"就是两套说法）。
  *
  * <p>注意映射的是**平台名**（客观事实），不是本系统的品牌 —— 见 T72 §2。
  */
-function sourceFullLabel(source) {
-  if (!source) return '外部平台'
-  return source === 'boss' ? 'BOSS 直聘' : source === 'zhilian' ? '智联招聘' : source
-}
+// T190: 实现已搬到 utils/jobDisplay.js 的 sourceFullLabel（顶部 import）；
+// 文案与兜底逐字不变。
 
 // ==================== T73 §A：评分环里的分数不要被弧线切掉（判据必须量 DOM） ====================
 /**
@@ -745,7 +745,7 @@ onMounted(loadDetail)
             <el-icon><TopRight /></el-icon> 去官网投递
           </a>
 
-          <router-link class="detail-link" :to="`/seeker/jobs/${detail.jobId}`">
+          <router-link class="detail-link" :to="`/seeker/jobs?open=${detail.jobId}`">
             查看岗位详情
           </router-link>
         </div>

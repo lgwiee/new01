@@ -5,6 +5,8 @@ import { Search, RefreshRight, Delete, View } from '@element-plus/icons-vue'
 import { getJobManageList, deleteJob, updateJobStatus } from '@/api/admin'
 import { getJobDetail, getJobCredibility, getRefreshCandidates, buildRefreshPlan, verifyJobCompany } from '@/api/job'
 import CompanyVerifyPanel from '@/components/business/CompanyVerifyPanel.vue'
+// T190: 来源全称 + 配色统一到 utils/jobDisplay.js
+import { SOURCE_META, sourceLabelForManage as sourceLabel, sourceTagColor } from '@/utils/jobDisplay'
 
 const loading = ref(false)
 const search = ref('')
@@ -431,23 +433,8 @@ const sourceOptions = [
  * 不猜、不丢 —— 新接入一个平台时页面会多一个灰色标签提醒我们补这张表，
  * 而不是静默显示成某个已知平台（那才是真的会误导人）。
  */
-const SOURCE_META = {
-  boss: { label: 'BOSS 直聘', color: '#10b981' },
-  zhilian: { label: '智联招聘', color: '#3b82f6' },
-  // T78 ④：用户投稿（审核前 status=0）。用琥珀色 —— 它和"采集来源"不是一回事，
-  // 不应该长得像某个平台渠道。
-  user_submit: { label: '用户投稿', color: '#f59e0b' },
-  // 以下三个目前库里没有，属于"预置"：采集端接入后无需再改代码
-  lagou: { label: '拉勾网', color: '#f97316' },
-  liepin: { label: '猎聘', color: '#8b5cf6' },
-  '51job': { label: '前程无忧', color: '#0ea5e9' }
-}
-
-/** 标签文字：优先显示名，认不出来才回落成值域原样。 */
-const sourceLabel = (source) => SOURCE_META[source]?.label || source || '未知'
-
-/** 标签颜色：认不出来才回落成中性灰。 */
-const sourceTagColor = (source) => SOURCE_META[source]?.color || '#a8a29e'
+// T190: SOURCE_META / sourceLabel / sourceTagColor 已收进 utils/jobDisplay.js，
+// 用 import alias 保持模板里的调用名不变，显示文案与配色逐字未改。
 
 /**
  * 这条是不是"用户投稿且还没审"（T78 §A：待审 = source='user_submit' AND status=0）。

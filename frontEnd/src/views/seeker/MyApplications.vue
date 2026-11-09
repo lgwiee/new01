@@ -70,10 +70,9 @@ const grouped = computed(() => {
 
 const totalCount = computed(() => applications.value.length)
 
-const sourceLabelOf = (code) => {
-  const hit = (options.value.sources || []).find((s) => s.code === code)
-  return hit ? hit.label : code
-}
+// T190: 这段是死代码（全文件零调用点；表格显示的是后端下发的 row.sourceLabel）。
+// 等价实现已收进 utils/jobDisplay.js 的 sourceLabelFromOptions。本单不凭空新增调用，
+// 以免改动「来源」列的显示文案。
 
 const formatTime = (value) => value ? String(value).replace('T', ' ').slice(0, 19) : '—'
 

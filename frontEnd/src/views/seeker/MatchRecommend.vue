@@ -16,6 +16,8 @@ import { parseScoreDetail, bandMeta, bandOfScore } from '@/utils/matchScore'
 import CredibilityLegend from '@/components/business/CredibilityLegend.vue'
 // T105：简历选择器（与经历素材库共用同一份组件）
 import ResumePicker from '@/components/business/ResumePicker.vue'
+// T190: 来源映射收进 utils/jobDisplay.js，alias 保持模板调用名不变
+import { sourceLabelForMatch as sourceLabel } from '@/utils/jobDisplay'
 
 gsap.registerPlugin(ScrollTrigger)
 
@@ -146,8 +148,7 @@ const sortedMatches = computed(() =>
 // ② 仅查看具体公司：猎头/匿名岗位的公司名是「某XX公司」，名字本身没信息量，
 //    给一个开关把它们从**列表视图**里过滤掉（不改数据、不改分数）
 const onlyNamedCompany = ref(false)
-const SOURCE_LABEL = { boss: 'BOSS', zhilian: '智联', liepin: '猎聘' }
-const sourceLabel = (s) => SOURCE_LABEL[s] || (s || '未知来源')
+// T190: 映射实现已搬到 utils/jobDisplay.js（文案 / 兜底逐字未改）。
 
 // T90（2026-10-21）：平台覆盖不再靠前端交错（T89 的 interleave 已删），
 // 改由后端分源限额保证 —— getRecommend 传 perSourceLimit=20，

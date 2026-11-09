@@ -2,18 +2,22 @@
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { getJobList, getFilterOptions, getJobDetail, getJobCredibility } from '@/api/job'
+import { getJobList, getFilterOptions, getJobDetail, getJobCredibility, getMyOfflineReport, reportJobOffline } from '@/api/job'
 import JobSubmitPanel from '@/components/business/JobSubmitPanel.vue'
 // T104：信任度 L1–L5 解释悬窗（筛选标签行末尾，文字形态）
 import CredibilityLegend from '@/components/business/CredibilityLegend.vue'
+// T190 ①：整页删除后，原本只在整页里的三块搬进弹窗
+import CompanyVerifyPanel from '@/components/business/CompanyVerifyPanel.vue'
+import LinkCheckPanel from '@/components/business/LinkCheckPanel.vue'
+// T190 ⑤：展示映射统一到 utils/jobDisplay.js
+import { sourceLabelForList as sourceLabel, credibilityClass } from '@/utils/jobDisplay'
 import {
   Search,
   Location,
   Money,
   Briefcase,
   Clock,
-  ArrowRight,
-  Loading
+  ArrowRight
 } from '@element-plus/icons-vue'
 
 const route = useRoute()
@@ -648,16 +652,31 @@ async function openDetail(id) {
   showDetail.value = true
   detailLoading.value = true
   selectedJob.value = null
+  // T190：弹窗是常驻组件，切岗位时必须把三块的局部状态一起重置 ——
+  // 整页是每次 mount 新建不会有这问题，这里不重置会把上一条岗位的「已标注」串过来。
+  verification.value = null
+  linkCheckVisible.value = false
+  reportDialogVisible.value = false
+  reportState.value = {
+    reported: false, status: null, remainingToday: 10,
+    banned: false, bannedForever: false, bannedUntil: null, message: ''
+  }
   document.body.style.overflow = 'hidden'
   try {
     const res = await getJobDetail(id, controller.signal)
     if (seq !== detailSeq) return
     selectedJob.value = res.data
+    const jobId = res.data?.id || id
+    // 这两块只影响次要区域，不 await：拿不到也不该拖慢正文渲染
+    loadDetailVerification(jobId, seq)
+    loadReportState(jobId, seq)
   } catch (e) {
     if (isCanceled(e, controller)) return
     if (seq !== detailSeq) return
     console.error('获取职位详情失败', e)
     showDetail.value = false
+    // T190：失败分支原来漏了这一句 —— 弹窗关了但背景滚动仍被锁死（深链 id 不存在时会踩到）
+    document.body.style.overflow = ''
   } finally {
     if (seq === detailSeq) detailLoading.value = false
   }
@@ -667,6 +686,159 @@ function closeDetail() {
   showDetail.value = false
   selectedJob.value = null
   document.body.style.overflow = ''
+  clearOpenQuery()
+}
+
+// ==================== T190 ①：整页删除后搬进弹窗的三块 ====================
+// 数据来源与整页完全一致：verification 来自 /job/{id}/credibility 的
+// companyVerification 段（只读 company_verify_cache，0 次天眼调用）；
+// 标注入口的状态 / 提交也沿用整页那三个接口，不改后端。
+
+/** 企业主体核验结论（CompanyVerifyPanel 的 props）。 */
+const verification = ref(null)
+
+/** T76 ③：点「先检查这个链接」后才懒挂载 LinkCheckPanel。 */
+const linkCheckVisible = ref(false)
+function openLinkCheck() {
+  linkCheckVisible.value = true
+}
+
+/**
+ * 读核验缓存。优先复用列表侧悬停预取过的 credibilityCache，避免重复请求；
+ * 没有再单独取一次 —— 这个请求同样**不消耗额度**。
+ */
+async function loadDetailVerification(jobId, seq) {
+  const cached = credibilityCache.value[jobId]
+  if (cached) {
+    if (seq === detailSeq) verification.value = cached.companyVerification || null
+    return
+  }
+  try {
+    const res = await getJobCredibility(jobId)
+    if (seq === detailSeq) verification.value = res?.data?.companyVerification || null
+  } catch {
+    if (seq === detailSeq) verification.value = null
+  }
+}
+
+/** CompanyVerifyPanel 里用户主动点了「用天眼AI核验」后回写，顺手更新列表缓存。 */
+function onVerificationUpdated(v) {
+  verification.value = v
+  const id = selectedJob.value?.id
+  if (id) {
+    credibilityCache.value[id] = { ...(credibilityCache.value[id] || {}), companyVerification: v }
+  }
+}
+
+// ---- 标注「这个岗位已下架」：三态文案、弹窗、提交逻辑，逐字搬自整页 ----
+const REPORT_REASONS = [
+  { value: 'page_unreachable', label: '页面打不开' },
+  { value: 'filled', label: '已招满' },
+  { value: 'cancelled', label: '职位取消' },
+  { value: 'other', label: '其它' }
+]
+
+const reportState = ref({
+  reported: false,
+  status: null,
+  remainingToday: 10,
+  banned: false,
+  bannedForever: false,
+  bannedUntil: null,
+  message: ''
+})
+const reportDialogVisible = ref(false)
+const reportReason = ref('page_unreachable')
+const reportNote = ref('')
+const reportSubmitting = ref(false)
+
+/** 按钮文案：三态各说各的，别用一句"标注"糊过去。 */
+const reportButtonText = computed(() => {
+  if (reportState.value.banned) return '标注功能已被限制'
+  if (reportState.value.reported) return '已标注，等待核实'
+  return '标注：这个岗位已下架'
+})
+
+/** 按钮下方的补充说明（已标注/被封禁时才出现）。 */
+const reportHint = computed(() => {
+  const s = reportState.value
+  if (s.banned) return s.message || '你当前的标注功能已被限制'
+  if (s.reported) return `管理员核实前无法重复提交；今天还能标注 ${s.remainingToday} 个岗位`
+  return `发现岗位已下架、长期招满或页面打不开时告诉我们（每人每天最多 10 条）`
+})
+
+/** 读服务端状态。失败就保持默认值 —— 不猜、不编。 */
+async function loadReportState(jobId, seq) {
+  try {
+    const res = await getMyOfflineReport(jobId)
+    if (seq === detailSeq && res?.code === 200 && res.data) {
+      reportState.value = { ...reportState.value, ...res.data }
+    }
+  } catch {
+    // 拿不到状态时不显示"已标注"也不显示"被封禁"，保持可点 + 由提交时的后端判定兜底
+  }
+}
+
+function openReportDialog() {
+  const s = reportState.value
+  if (s.banned) {
+    ElMessage.warning(s.message || '你当前的标注功能已被限制')
+    return
+  }
+  if (s.reported) {
+    ElMessage.info(`已标注，等待管理员核实。今天还能标注 ${s.remainingToday} 个岗位`)
+    return
+  }
+  reportReason.value = 'page_unreachable'
+  reportNote.value = ''
+  reportDialogVisible.value = true
+}
+
+async function submitReport() {
+  if (reportSubmitting.value) return
+  const jobId = selectedJob.value?.id
+  const opt = REPORT_REASONS.find((r) => r.value === reportReason.value)
+  const note = reportNote.value.trim()
+  // 后端只有一个 reason 字段（varchar 100），所以把"下拉选项 + 备注"合成一句中文
+  const label = opt ? opt.label : reportReason.value
+  const reason = note ? `${label}：${note}` : label
+
+  reportSubmitting.value = true
+  try {
+    const res = await reportJobOffline(jobId, reason)
+    if (res?.code === 200 && res.data) {
+      const data = res.data
+      reportState.value.reported = true
+      reportState.value.status = data.status
+      reportState.value.remainingToday = data.remainingToday
+      reportDialogVisible.value = false
+      ElMessage.success(data.duplicate
+        ? '你之前已经标注过这个岗位，正在等管理员核实'
+        : '已标注，等待核实')
+    } else if (res?.code === 429) {
+      reportState.value.remainingToday = 0
+      ElMessage.warning(res.message || '今日标注已达上限（10 条），明天再来')
+    } else if (res?.code === 403) {
+      reportState.value.banned = true
+      reportState.value.message = res.message || '你当前的标注功能已被限制'
+      reportDialogVisible.value = false
+      ElMessage.error(reportState.value.message)
+    } else {
+      ElMessage.error(res?.message || '标注失败，请稍后再试')
+    }
+  } catch (e) {
+    ElMessage.error(e?.response?.data?.message || '标注失败，请稍后再试')
+  } finally {
+    reportSubmitting.value = false
+  }
+}
+
+/** 关闭弹窗时把 ?open= 去掉，避免刷新又自动弹出同一个岗位。 */
+function clearOpenQuery() {
+  if (route.query.open === undefined) return
+  const q = { ...route.query }
+  delete q.open
+  router.replace({ path: route.path, query: q })
 }
 
 // 计算距离发布天数
@@ -717,17 +889,12 @@ function isStale(job) {
 }
 
 /** 来源标签文案。T23/P3：智联接入后这里会显示"智联"。 */
-function sourceLabel(source) {
-  if (!source) return ''
-  return source === 'boss' ? 'BOSS' : source === 'zhilian' ? '智联' : source === 'liepin' ? '猎聘' : source
-}
+// T190 ⑤：sourceLabel 已收进 utils/jobDisplay.js（顶部 import），文案与兜底逐字未改。
 
 // ==================== T19：招聘方身份与岗位可信度 ====================
 
 /** 可信度等级 -> 徽标配色。L1 绿 -> L5 红，与"越靠后越要留意"的直觉一致。 */
-function credibilityClass(level) {
-  return 'cred-badge cred-badge--' + (level || 'L3').toLowerCase()
-}
+// T190 ⑤：credibilityClass 已收进 utils/jobDisplay.js（顶部 import），逐字未改。
 
 /**
  * 徽标上的悬浮说明。
@@ -801,6 +968,9 @@ onMounted(() => {
   if (route.query.q) searchKeyword.value = route.query.q
   fetchFilterOptions()
   fetchJobs()
+  // T190 ②：旧链接 /seeker/jobs/:id 已被重定向成 /seeker/jobs?open=<id>，
+  // 这里自动弹出对应岗位（弹窗自己取详情，不依赖列表数据是否回来）。
+  if (route.query.open) openDetail(route.query.open)
   // T91 任务3：开局就带条件（首页带 ?q= 跳过来等）才需要单独求总数；
   // 无筛选时 fetchJobs 已经顺手把 total 写进 globalJobTotal 了。
   if (hasAnyFilter()) fetchGlobalTotal()
@@ -1303,9 +1473,15 @@ onBeforeUnmount(() => {
               </svg>
             </button>
 
-            <div v-if="detailLoading" class="detail-loading">
-              <el-icon class="loading-icon" :size="28"><Loading /></el-icon>
-              <p>加载中...</p>
+            <!-- T190 ④：骨架屏。点卡片瞬间就有内容占位，不再等请求回来才出现一块转圈。 -->
+            <div v-if="detailLoading" class="detail-body detail-skeleton" aria-busy="true">
+              <div class="skeleton-block detail-skeleton__logo"></div>
+              <div class="skeleton-block detail-skeleton__title"></div>
+              <div class="skeleton-block detail-skeleton__company"></div>
+              <div class="skeleton-block detail-skeleton__tags"></div>
+              <div class="skeleton-block detail-skeleton__btn"></div>
+              <div class="skeleton-block detail-skeleton__line"></div>
+              <div class="skeleton-block detail-skeleton__line detail-skeleton__line--short"></div>
             </div>
 
             <template v-if="selectedJob && !detailLoading">
@@ -1339,13 +1515,16 @@ onBeforeUnmount(() => {
                 </section>
 
                 <!-- T85 追加（2026-10-17）：弹窗补「去官网投递」。
-                     详情页（JobDetail.vue）早就有这个入口，但**弹窗没有** —— 而用户实际看岗位
-                     就在弹窗里（截图那个带 ✕ 的就是它），结果"看不到链接、没法投递"。
+                     T190：整页 JobDetail.vue 已删除，卡片弹窗是唯一实现；
                      数据不用另取：selectedJob 就是 JobDetailResponse（含 sourceUrl）。 -->
                 <div v-if="selectedJob.sourceUrl" class="detail-apply-row">
                   <a class="detail-apply-btn" :href="selectedJob.sourceUrl" target="_blank" rel="noopener noreferrer">
                     ↗ 去官网投递
                   </a>
+                  <!-- T190 ①：整页的「先检查这个链接」搬进弹窗（与整页同一个组件、同一个 url） -->
+                  <button class="linkcheck-btn" @click="openLinkCheck">
+                    <el-icon><Search /></el-icon> 先检查这个链接
+                  </button>
                   <span class="detail-apply-note">
                     该岗位来自 {{ selectedJob.source || '招聘平台' }}，投递在对方官网完成
                   </span>
@@ -1353,6 +1532,17 @@ onBeforeUnmount(() => {
                 <div v-else class="detail-apply-row">
                   <span class="detail-apply-note detail-apply-note--muted">该岗位未提供官网链接，无法一键跳转投递</span>
                 </div>
+                <LinkCheckPanel v-if="linkCheckVisible && selectedJob.sourceUrl"
+                                :url="selectedJob.sourceUrl" auto-check />
+
+                <!-- T190 ①：企业主体核验（含「用天眼AI核验」），原本只有整页有 -->
+                <CompanyVerifyPanel
+                  v-if="selectedJob.companyName"
+                  :job-id="selectedJob.id"
+                  :company-name="selectedJob.companyName"
+                  :verification="verification"
+                  @updated="onVerificationUpdated"
+                />
 
                 <!-- T19：招聘方身份。把"凭什么这么判"直接摊开，
                      让用户能自己核对 matchedText 原文，而不是只信一个标签。 -->
@@ -1430,6 +1620,44 @@ onBeforeUnmount(() => {
                   <h4 class="detail-section__title">福利待遇</h4>
                   <p class="detail-welfare">{{ selectedJob.welfare }}</p>
                 </section>
+
+                <!-- T190 ①：标注「这个岗位已下架」。放底部、次要样式，与整页一致 ——
+                     这一页的主行动仍是「去官网投递」。 -->
+                <section class="report-entry">
+                  <button class="report-link" :class="{ 'report-link--disabled': reportState.banned }"
+                          :disabled="reportState.banned"
+                          @click="openReportDialog">
+                    {{ reportButtonText }}
+                  </button>
+                  <span class="report-entry__hint">{{ reportHint }}</span>
+                </section>
+
+                <!-- 弹窗：原因下拉 + 选填备注。用 el-dialog 而不是自定义遮罩，键盘可达性由组件库保证。 -->
+                <el-dialog v-model="reportDialogVisible" title="标注这个岗位已下架" width="420px"
+                           :close-on-click-modal="!reportSubmitting">
+                  <div class="report-form">
+                    <label class="report-form__label">原因</label>
+                    <el-select v-model="reportReason" class="report-form__select" placeholder="请选择原因">
+                      <el-option v-for="r in REPORT_REASONS" :key="r.value" :label="r.label" :value="r.value" />
+                    </el-select>
+
+                    <label class="report-form__label">备注（选填）</label>
+                    <el-input v-model="reportNote" type="textarea" :rows="3" maxlength="60" show-word-limit
+                              placeholder="例如：打开提示岗位已删除 / 该岗位已连续两周无法投递" />
+
+                    <p class="report-form__tip">
+                      我们会把这个岗位送进管理端核实队列，<b>不会直接下架</b>。
+                      虚假标注会影响其他求职者，连续恶意标注会被限制该功能。
+                    </p>
+                  </div>
+                  <template #footer>
+                    <button class="report-btn report-btn--ghost" :disabled="reportSubmitting"
+                            @click="reportDialogVisible = false">取消</button>
+                    <button class="report-btn" :disabled="reportSubmitting" @click="submitReport">
+                      {{ reportSubmitting ? '提交中…' : '提交标注' }}
+                    </button>
+                  </template>
+                </el-dialog>
               </div>
             </template>
           </div>
@@ -2771,6 +2999,10 @@ onBeforeUnmount(() => {
      同时**不会**把内容当标记解析（HTML 标记在文本节点里天生无效）。 */
   white-space: pre-line;
   word-break: break-word;
+  /* T190 ④：JD 正文常很长，一次性整块渲染是弹窗"完全稳定 1438ms"的大头。
+     content-visibility:auto 让离屏段落延后渲染；600px 是跳过渲染时的占位高度。 */
+  content-visibility: auto;
+  contain-intrinsic-size: 600px;
 }
 
 .detail-welfare {
@@ -2787,14 +3019,25 @@ onBeforeUnmount(() => {
 }
 
 /* Transition */
+/* T190 ④：入场动画 0.25s -> 0.16s（工单口径写的是 0.3s，实测代码是 0.25s）。
+   两个弹窗共用这套 transition，所以投稿弹窗也一起提速。 */
 .detail-fade-enter-active,
 .detail-fade-leave-active {
-  transition: opacity 0.25s ease;
+  transition: opacity 0.16s ease;
 }
 
 .detail-fade-enter-active .detail-panel,
 .detail-fade-leave-active .detail-panel {
-  transition: transform 0.25s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.25s ease;
+  transition: transform 0.16s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.16s ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .detail-fade-enter-active,
+  .detail-fade-leave-active,
+  .detail-fade-enter-active .detail-panel,
+  .detail-fade-leave-active .detail-panel {
+    transition: none;
+  }
 }
 
 .detail-fade-enter-from {
@@ -2892,4 +3135,126 @@ onBeforeUnmount(() => {
 .detail-apply-btn:hover { background: #1d55e0; }
 .detail-apply-note { color: #5b6b82; font-size: 12px; }
 .detail-apply-note--muted { color: #9aa7bd; }
+
+/* ===== T190 ④：弹窗骨架屏（复用列表骨架的呼吸动画，不新增视觉语言）===== */
+.detail-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  animation: skeleton-breath 1.4s ease-in-out infinite;
+}
+.detail-skeleton__logo { width: 52px; height: 52px; border-radius: 12px; }
+.detail-skeleton__title { width: 55%; height: 26px; }
+.detail-skeleton__company { width: 32%; height: 16px; }
+.detail-skeleton__tags { width: 70%; height: 22px; }
+.detail-skeleton__btn { width: 140px; height: 36px; border-radius: 8px; }
+.detail-skeleton__line { width: 100%; height: 14px; }
+.detail-skeleton__line--short { width: 62%; }
+
+/* ===== T190 ①：「先检查这个链接」按钮（样式逐字搬自已删除的整页）===== */
+.linkcheck-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 9px 18px;
+  border-radius: 10px;
+  background: #eef2ff;
+  color: #3730a3;
+  border: 1px solid #c7d2fe;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.18s ease;
+}
+
+.linkcheck-btn:hover {
+  background: #e0e7ff;
+  border-color: #a5b4fc;
+}
+
+/* ===== T190 ①：标注「这个岗位已下架」（样式逐字搬自已删除的整页）=====
+   次要样式：虚线描边 + 灰字，hover 才变红。它回答的是"这条岗位可能有问题"，
+   不该和橙色的「去官网投递」抢视觉权重。 */
+.report-entry {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin: 4px 0 40px;
+  padding: 14px 4px 0;
+  border-top: 1px dashed #e7e5e4;
+}
+
+.report-link {
+  border: 1px dashed #d6d3d1;
+  background: transparent;
+  color: #78716c;
+  font-size: 13px;
+  padding: 6px 14px;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: all 0.18s ease;
+}
+
+.report-link:hover:not(:disabled) {
+  color: #b91c1c;
+  border-color: #fca5a5;
+  background: #fef2f2;
+}
+
+.report-link:disabled,
+.report-link--disabled {
+  cursor: not-allowed;
+  color: #c7c2bd;
+  border-color: #e7e5e4;
+  background: transparent;
+}
+
+.report-entry__hint {
+  font-size: 12px;
+  color: #a8a29e;
+  line-height: 1.6;
+}
+
+.report-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.report-form__label {
+  font-size: 13px;
+  color: #57534e;
+}
+
+.report-form__select {
+  width: 100%;
+}
+
+.report-form__tip {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: #a8a29e;
+  line-height: 1.7;
+}
+
+.report-btn {
+  background: #f97316;
+  color: #fff;
+  border: none;
+  border-radius: 8px;
+  padding: 8px 18px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  margin-left: 8px;
+}
+
+.report-btn:disabled { opacity: 0.6; cursor: not-allowed; }
+
+.report-btn--ghost {
+  background: #fff;
+  color: #57534e;
+  border: 1px solid #e7e5e4;
+}
 </style>

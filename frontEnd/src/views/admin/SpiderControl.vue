@@ -4,6 +4,8 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { Promotion, VideoPause, RefreshRight, Monitor, VideoPlay, DataAnalysis } from '@element-plus/icons-vue'
 import { startSpider, stopSpider, getTaskList, checkCollectorHealth, startCollector, getDataQuality, submitJdBackfill, getJdBackfillTask, getCrawlBudget } from '@/api/admin'
 import { loadCollectErrorDict, resolveCollectError } from '@/utils/collectError'
+// T190: 来源显示名统一到 utils/jobDisplay.js
+import { sourceLabelForSpider as sourceLabel } from '@/utils/jobDisplay'
 
 const form = ref({
   query: 'Java开发',
@@ -350,8 +352,7 @@ const loadQuality = async () => {
   }
 }
 
-/** 库里的 source 是 boss / zhilian / liepin，与企业微信无关，直接给中文名。 */
-const sourceLabel = (s) => ({ boss: 'BOSS 直聘', zhilian: '智联招聘', liepin: '猎聘' }[s] || s || '-')
+// T190: 映射实现已搬到 utils/jobDisplay.js（文案 / 兜底逐字未改）。
 
 /** 整体覆盖率：后端只给了每个来源的分子分母，全库口径在这里按"总量"重算。 */
 const overallRate = (field) => {

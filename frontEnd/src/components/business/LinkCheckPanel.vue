@@ -3,6 +3,8 @@ import { ref, computed, watch, onMounted } from 'vue'
 import { ElMessage } from 'element-plus'
 import { checkLink, getLinkCheckStatus, refreshLinkBlocklist } from '@/api/job'
 import { useUserStore } from '@/store/user'
+// T190: 命中来源表统一到 utils/jobDisplay.js（注意这不是 job.source 的映射）
+import { LINK_CHECK_SOURCE_LABEL as SOURCE_LABEL, linkCheckSourceLabel as sourceLabel } from '@/utils/jobDisplay'
 
 /**
  * 链接危险调查面板（T76 ③）。两个入口共用同一个组件：
@@ -139,14 +141,7 @@ const counts = computed(() => {
   return (e.urlhausUrls || 0) + (e.urlhausHosts || 0) + (e.stevenblackHosts || 0)
 })
 
-const SOURCE_LABEL = {
-  URLHAUS_URL: 'URLhaus 恶意链接库',
-  URLHAUS_HOST: 'URLhaus 恶意主机库',
-  STEVENBLACK: 'StevenBlack 域名黑名单',
-  SELF_RULE: '自建形态规则',
-  SAFE_BROWSING: 'Google Safe Browsing',
-  NONE: '未命中任何表'
-}
+// T190: 命中来源表已搬到 utils/jobDisplay.js 的 LINK_CHECK_SOURCE_LABEL。
 
 const LEVEL_LABEL = {
   malicious: '恶意',
@@ -154,9 +149,7 @@ const LEVEL_LABEL = {
   safe: '无命中'
 }
 
-function sourceLabel(s) {
-  return SOURCE_LABEL[s] || s || '—'
-}
+// T190: sourceLabel 已搬到 utils/jobDisplay.js 的 linkCheckSourceLabel。
 
 function levelLabel(l) {
   return LEVEL_LABEL[l] || l || ''
