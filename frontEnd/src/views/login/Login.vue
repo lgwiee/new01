@@ -1,7 +1,7 @@
 <script setup>
 import { computed, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ElMessage } from 'element-plus'
+import { ElMessage } from 'element-plus/es/components/message/index.mjs'
 import { User, Lock, View, Hide } from '@element-plus/icons-vue'
 import AnimatedCharacters from '@/components/common/AnimatedCharacters.vue'
 import { login, register } from '@/api/user'

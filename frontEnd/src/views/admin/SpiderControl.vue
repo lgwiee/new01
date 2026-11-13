@@ -1,6 +1,7 @@
 <script setup>
 import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus/es/components/message/index.mjs'
+import { ElMessageBox } from 'element-plus/es/components/message-box/index.mjs'
 import { Promotion, VideoPause, RefreshRight, Monitor, VideoPlay, DataAnalysis } from '@element-plus/icons-vue'
 import { startSpider, stopSpider, getTaskList, checkCollectorHealth, startCollector, getDataQuality, submitJdBackfill, getJdBackfillTask, getCrawlBudget } from '@/api/admin'
 import { loadCollectErrorDict, resolveCollectError } from '@/utils/collectError'

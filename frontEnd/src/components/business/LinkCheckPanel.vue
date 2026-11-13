@@ -1,6 +1,6 @@
 <script setup>
 import { ref, computed, watch, onMounted } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage } from 'element-plus/es/components/message/index.mjs'
 import { checkLink, getLinkCheckStatus, refreshLinkBlocklist } from '@/api/job'
 import { useUserStore } from '@/store/user'
 // T190: 命中来源表统一到 utils/jobDisplay.js（注意这不是 job.source 的映射）

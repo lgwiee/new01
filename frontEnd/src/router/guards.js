@@ -1,6 +1,6 @@
 import router from './index'
 import { getToken } from '@/utils/auth'
-import { ElMessage } from 'element-plus'
+import { ElMessage } from 'element-plus/es/components/message/index.mjs'
 
 /**
  * 登录前必须能进的页。

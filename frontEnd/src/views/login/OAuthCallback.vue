@@ -1,7 +1,7 @@
 <script setup>
 import { onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ElMessage } from 'element-plus'
+import { ElMessage } from 'element-plus/es/components/message/index.mjs'
 import { giteeCallback } from '@/api/user'
 import { setToken } from '@/utils/auth'
 import { useUserStore } from '@/store/user'

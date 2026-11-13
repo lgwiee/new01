@@ -12,7 +12,7 @@
  * 全程不调用任何 AI 接口，不消耗任何额度。
  */
 import { ref, reactive, computed, watch, onMounted, onUnmounted } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage } from 'element-plus/es/components/message/index.mjs'
 import { getQuestions, getQuestion, getQuestionOptions } from '@/api/question'
 
 const loading = ref(false)

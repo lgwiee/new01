@@ -2,7 +2,8 @@
 import { ref, reactive, computed, onMounted, onUnmounted } from 'vue'
 import gsap from 'gsap'
 import { ScrollTrigger } from 'gsap/ScrollTrigger'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus/es/components/message/index.mjs'
+import { ElMessageBox } from 'element-plus/es/components/message-box/index.mjs'
 import { mockResumes, mockResumeStats } from '@/mock/resumes'
 import { uploadResume, getResumeList, deleteResume, updateResume } from '@/api/resume'
 import {

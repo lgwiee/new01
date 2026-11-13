@@ -1,6 +1,7 @@
 <script setup>
 import { ref, onMounted } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus/es/components/message/index.mjs'
+import { ElMessageBox } from 'element-plus/es/components/message-box/index.mjs'
 import { Search, RefreshRight, Delete, View } from '@element-plus/icons-vue'
 import { getJobManageList, deleteJob, updateJobStatus } from '@/api/admin'
 import { getJobDetail, getJobCredibility, getRefreshCandidates, buildRefreshPlan, verifyJobCompany } from '@/api/job'

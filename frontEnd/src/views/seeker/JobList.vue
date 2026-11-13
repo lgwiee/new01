@@ -1,7 +1,7 @@
 <script setup>
 import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ElMessage } from 'element-plus'
+import { ElMessage } from 'element-plus/es/components/message/index.mjs'
 import { getJobList, getFilterOptions, getJobDetail, getJobCredibility, getMyOfflineReport, reportJobOffline } from '@/api/job'
 import JobSubmitPanel from '@/components/business/JobSubmitPanel.vue'
 // T104：信任度 L1–L5 解释悬窗（筛选标签行末尾，文字形态）

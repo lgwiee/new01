@@ -1,6 +1,6 @@
 <script setup>
 import { ref, onMounted, onBeforeUnmount, watch } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage } from 'element-plus/es/components/message/index.mjs'
 import { RefreshRight, Monitor } from '@element-plus/icons-vue'
 import { getTaskList } from '@/api/admin'
 import { loadCollectErrorDict, resolveCollectError } from '@/utils/collectError'

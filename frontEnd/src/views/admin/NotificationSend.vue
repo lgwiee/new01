@@ -10,7 +10,8 @@
  *      要发必须管理员回到这一页点「立即发送」（工单：不要定时群发）。
  */
 import { ref, onMounted } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus/es/components/message/index.mjs'
+import { ElMessageBox } from 'element-plus/es/components/message-box/index.mjs'
 import {
   getAnnouncementUsers,
   previewAnnouncement,

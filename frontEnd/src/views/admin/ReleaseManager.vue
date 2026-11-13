@@ -18,7 +18,7 @@
  * 见 `@/constants/release`。
  */
 import { computed, onMounted, reactive, ref } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage } from 'element-plus/es/components/message/index.mjs'
 import { UploadFilled, Refresh, DocumentCopy, Box, Tickets } from '@element-plus/icons-vue'
 import { getReleaseOverview, uploadReleasePackage, rebuildReleaseManifest } from '@/api/admin'
 import { checkPackageFile } from '@/constants/release'

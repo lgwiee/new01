@@ -1,7 +1,7 @@
 <script setup>
 import { ref, onMounted, computed, watch, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ElMessage } from 'element-plus'
+import { ElMessage } from 'element-plus/es/components/message/index.mjs'
 import { Location, Money, ArrowLeft, TopRight } from '@element-plus/icons-vue'
 import { getRecommendDetail, explainMatch, getMatchHistory, saveMatch, toggleFavorite, toggleIgnore } from '@/api/match'
 import { useUserStore } from '@/store/user'

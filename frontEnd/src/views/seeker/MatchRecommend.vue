@@ -6,7 +6,7 @@ import { ScrollTrigger } from 'gsap/ScrollTrigger'
 import { Location, Money, TrendCharts, RefreshRight } from '@element-plus/icons-vue'
 // 2026-10-21：收藏/忽略按钮的提示需要 ElMessage；本项目没配 unplugin 自动导入，
 // 必须显式 import（与 JobList.vue 同款写法）。
-import { ElMessage } from 'element-plus'
+import { ElMessage } from 'element-plus/es/components/message/index.mjs'
 import { useUserStore } from '@/store/user'
 import { getRecommend, getMatchHistory, toggleFavorite, toggleIgnore } from '@/api/match'
 import { getJobCredibilityBatch } from '@/api/job'

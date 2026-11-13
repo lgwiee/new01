@@ -1,6 +1,6 @@
 <script setup>
 import { ref, reactive, computed } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage } from 'element-plus/es/components/message/index.mjs'
 import { submitJob } from '@/api/job'
 
 // T86-P1：从碰壁处（自定义行业无匹配 / 搜索 0 结果）点「提交这个岗位或行业」进来时，

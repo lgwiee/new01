@@ -3,9 +3,115 @@ import App from './App.vue'
 import router from './router'
 import { setupRouterGuards } from './router/guards'
 import pinia from './store'
-import ElementPlus from 'element-plus'
+// ───────────────────────────────────────────────────────────────────────────
+// T207：Element Plus 由「全量 install」改成「按需注册」
+//
+// 改前：`import ElementPlus from 'element-plus'` + `app.use(ElementPlus)`，
+// 打出来的 element-*.js = 924kB（gzip 284kB），且它在 index.html 里被 modulepreload，
+// 登录页/首页就要整包下载。入口 index-*.js 只有 10kB —— 首屏大头从来不是业务代码，是这个包。
+//
+// 改后：只 import 本仓库模板里真用到的 31 个组件，逐个 app.component 注册。
+// 保留 element-plus/dist/index.css（CSS 是独立文件，按需样式要额外插件，本单不引入新依赖）。
+//
+// ⚠️ 为什么是「模块级深路径」而不是 `import { ElButton } from 'element-plus'`：
+//    先按官方那种写法（从包名根导入具名成员）改过一版，build 出来 element-*.js
+//    只从 924kB 降到 814kB（gzip 284→256）—— 省下的只有图标那 110kB，组件一个没少。
+//    查产物证实：145 个 `name:"El..."` 组件定义还在（ElColorPicker / ElCascader / ElMenu
+//    这些本仓库根本没注册的都在）。根因在 element-plus 自己的入口结构：
+//      es/index.mjs → es/defaults.mjs → `makeInstaller([...component.mjs, ...plugin.mjs])`
+//    这个顶层函数调用把「全部组件数组」拉进依赖图，Rollup 判定它不能被丢弃，
+//    于是整包常驻。深路径 `element-plus/es/components/xxx/index.mjs` 绕开 defaults/component，
+//    已验证组件模块内部不会再回指根入口（grep 无命中）。
+//
+// 三条不能删的东西，删了会静默坏：
+//   1) v-loading 用 14 处（11 个文件）→ 必须注册指令 ElLoading.directive；
+//   2) ElMessage / ElMessageBox 是函数式调用，全部 29+8 个文件都显式 import，
+//      不依赖全局注册，也不依赖 app.use 挂 $message —— 但样式在上面那份 index.css 里；
+//   3) 图标仍走全局注册（见下方 ICONS），只收模板里出现过的 43 个，不是全量 293 个。
+//
+// ⚠️ 以后模板里新写 `<el-xxx>`，必须同时在这个 import 列表里加一行，否则控制台会报
+//    "Failed to resolve component: el-xxx" 并且那个位置直接不渲染（不报错、不白屏整页）。
+// ───────────────────────────────────────────────────────────────────────────
+// 命令式 API 的宿主指令（v-loading）
+import { ElLoading } from 'element-plus/es/components/loading/index.mjs'
+
+// 31 个组件按「模块」导入：一个模块常顺带给出同族子组件
+// （button→ElButtonGroup、select→ElOption、dropdown→Menu/Item、form→FormItem、
+//   radio→RadioGroup、table→TableColumn），所以 24 行覆盖 31 个。
+import { ElAlert } from 'element-plus/es/components/alert/index.mjs'
+import { ElAvatar } from 'element-plus/es/components/avatar/index.mjs'
+import { ElBadge } from 'element-plus/es/components/badge/index.mjs'
+import { ElButton, ElButtonGroup } from 'element-plus/es/components/button/index.mjs'
+import { ElCard } from 'element-plus/es/components/card/index.mjs'
+import { ElCheckbox } from 'element-plus/es/components/checkbox/index.mjs'
+import { ElDatePicker } from 'element-plus/es/components/date-picker/index.mjs'
+import { ElDialog } from 'element-plus/es/components/dialog/index.mjs'
+import { ElDrawer } from 'element-plus/es/components/drawer/index.mjs'
+import { ElDropdown, ElDropdownItem, ElDropdownMenu } from 'element-plus/es/components/dropdown/index.mjs'
+import { ElForm, ElFormItem } from 'element-plus/es/components/form/index.mjs'
+import { ElIcon } from 'element-plus/es/components/icon/index.mjs'
+import { ElInput } from 'element-plus/es/components/input/index.mjs'
+import { ElInputNumber } from 'element-plus/es/components/input-number/index.mjs'
+import { ElOption, ElSelect } from 'element-plus/es/components/select/index.mjs'
+import { ElPagination } from 'element-plus/es/components/pagination/index.mjs'
+import { ElPopover } from 'element-plus/es/components/popover/index.mjs'
+import { ElProgress } from 'element-plus/es/components/progress/index.mjs'
+import { ElRadio, ElRadioGroup } from 'element-plus/es/components/radio/index.mjs'
+import { ElSwitch } from 'element-plus/es/components/switch/index.mjs'
+import { ElTable, ElTableColumn } from 'element-plus/es/components/table/index.mjs'
+import { ElTag } from 'element-plus/es/components/tag/index.mjs'
+import { ElTooltip } from 'element-plus/es/components/tooltip/index.mjs'
+import { ElUpload } from 'element-plus/es/components/upload/index.mjs'
 import 'element-plus/dist/index.css'
-import * as ElementPlusIconsVue from '@element-plus/icons-vue'
+// 图标：只取模板里真出现的（脚本枚举见 T207 工单验收；全量是 293 个约 171kB）。
+// 为什么不禁掉全局注册、全改成本地 import：模板里 43 处图标虽然都已在各自 .vue 里 import，
+// 但页面有 20+ 个、逐页人工核对成本高且漏一个只表现为"图标空白 + 一条警告"，
+// 留全局注册这一层兜底。43 个 ≈ 8kB gzip，代价可接受。
+import {
+  ArrowDown,
+  ArrowLeft,
+  ArrowRight,
+  Bell,
+  BellFilled,
+  Box,
+  Briefcase,
+  Check,
+  CircleCheckFilled,
+  CircleCloseFilled,
+  Clock,
+  Connection,
+  DataAnalysis,
+  Delete,
+  Document,
+  Download,
+  Edit,
+  Expand,
+  Hide,
+  Loading,
+  Location,
+  Lock,
+  Message,
+  Money,
+  Monitor,
+  Operation,
+  Plus,
+  Promotion,
+  Refresh,
+  RefreshRight,
+  Search,
+  Setting,
+  SwitchButton,
+  Tickets,
+  TopRight,
+  TrendCharts,
+  Upload,
+  UploadFilled,
+  User,
+  UserFilled,
+  View,
+  Warning,
+  WarningFilled
+} from '@element-plus/icons-vue'
 import './assets/styles/global.scss'
 
 // ───────────────────────────────────────────────────────────────────────────
@@ -115,14 +221,77 @@ window.addEventListener('vite:preloadError', (event) => {
 
 const app = createApp(App)
 
-// 注册所有图标
-for (const [key, component] of Object.entries(ElementPlusIconsVue)) {
-  app.component(key, component)
+// ───────────────────────────────────────────────────────────────────────────
+// T207：按需注册（替代 app.use(ElementPlus)）
+//
+// 注册名刻意写成 Element Plus 的**组件名**（ElTableColumn 等），不是模板标签名。
+// 这样 `<el-table-column>` 能被解析：Vue 的 resolveAsset 会依次试
+// 原样 → camelize（elTableColumn）→ capitalize（ElTableColumn），第三步命中。
+// （另一种写法 app.component('el-table-column', ElTableColumn) 也能用，
+//   两种都实测过；这里选组件名，是因为和源码里的变量名一致、少一层"两个名字"的心智负担。）
+//
+// 注意：这里遍历的是显式对象，不用 comp.name —— Element Plus 里个别组件的 name
+// 和导出名不一致或缺失，靠 comp.name 注册会漏。
+// ───────────────────────────────────────────────────────────────────────────
+const EP_COMPONENTS = {
+  ElAlert,
+  ElAvatar,
+  ElBadge,
+  ElButton,
+  ElButtonGroup,
+  ElCard,
+  ElCheckbox,
+  ElDatePicker,
+  ElDialog,
+  ElDrawer,
+  ElDropdown,
+  ElDropdownItem,
+  ElDropdownMenu,
+  ElForm,
+  ElFormItem,
+  ElIcon,
+  ElInput,
+  ElInputNumber,
+  ElOption,
+  ElPagination,
+  ElPopover,
+  ElProgress,
+  ElRadio,
+  ElRadioGroup,
+  ElSelect,
+  ElSwitch,
+  ElTable,
+  ElTableColumn,
+  ElTag,
+  ElTooltip,
+  ElUpload
+}
+
+for (const [name, component] of Object.entries(EP_COMPONENTS)) {
+  app.component(name, component)
+}
+
+// v-loading：MyApplications / Notifications / QuestionBank / JobManage 等 11 个文件在用。
+// 不注册这条，`v-loading="x"` 会被 Vue 当成未知指令静默忽略 —— 页面照常显示，
+// 只是加载时没有遮罩，看起来像"没做 loading"。
+app.directive('loading', ElLoading.directive)
+
+// 图标：43 个（清单与来源见文件顶部 import 处注释）
+const ICONS = {
+  ArrowDown, ArrowLeft, ArrowRight, Bell, BellFilled, Box, Briefcase, Check,
+  CircleCheckFilled, CircleCloseFilled, Clock, Connection, DataAnalysis, Delete,
+  Document, Download, Edit, Expand, Hide, Loading, Location, Lock, Message, Money,
+  Monitor, Operation, Plus, Promotion, Refresh, RefreshRight, Search, Setting,
+  SwitchButton, Tickets, TopRight, TrendCharts, Upload, UploadFilled, User,
+  UserFilled, View, Warning, WarningFilled
+}
+
+for (const [name, component] of Object.entries(ICONS)) {
+  app.component(name, component)
 }
 
 app.use(pinia)
 app.use(router)
-app.use(ElementPlus)
 
 setupRouterGuards()
 

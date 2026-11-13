@@ -1,7 +1,7 @@
 <script setup>
 import { computed, onUnmounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { ElMessage } from 'element-plus'
+import { ElMessage } from 'element-plus/es/components/message/index.mjs'
 import { Message, User } from '@element-plus/icons-vue'
 import AnimatedCharacters from '@/components/common/AnimatedCharacters.vue'
 import { sendResetCode, sendResetLink, verifyResetCode } from '@/api/user'

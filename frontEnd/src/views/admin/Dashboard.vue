@@ -1,7 +1,35 @@
 <script setup>
 import { ref, computed, nextTick, onMounted, onBeforeUnmount, watch } from 'vue'
-import * as echarts from 'echarts'
-import { ElMessage } from 'element-plus'
+// ───────────────────────────────────────────────────────────────────────────
+// T207：ECharts 按需引入（改前 `import * as echarts from 'echarts'` = 1010kB / gzip 334kB）
+//
+// 本页只有 4 张图，按实际用到的类型精确取：
+//   ① 采集与解析趋势  → 两列 bar
+//   ② 岗位类型分布    → pie（环形，label 关掉了，所以不需要 LabelLayout）
+//   ③ 投递漏斗        → 横向 bar（不是 echarts 的 funnel 形状，原因见 initFunnelChart 注释）
+//   ④ 投递趋势        → 4 条 line（smooth）
+// 组件侧：grid/xAxis/yAxis 来自 GridComponent，tooltip 来自 TooltipComponent
+// （它内部会连带装上 axisPointer，所以漏斗图 tooltip 的 axisPointer:shadow 不用单独引），
+// legend 来自 LegendComponent。没引 TitleComponent —— 本页没有 title 配置项。
+//
+// 少引一个的表现是**图表白屏 / 渲染成空白 div**（控制台报 "Component xxx is used but not imported"），
+// 多引一个只是浪费体积。改这里必须回看截图，别只看 DOM 里有没有 canvas。
+// ───────────────────────────────────────────────────────────────────────────
+import * as echarts from 'echarts/core'
+import { BarChart, LineChart, PieChart } from 'echarts/charts'
+import { GridComponent, TooltipComponent, LegendComponent } from 'echarts/components'
+import { CanvasRenderer } from 'echarts/renderers'
+
+echarts.use([
+  BarChart,
+  LineChart,
+  PieChart,
+  GridComponent,
+  TooltipComponent,
+  LegendComponent,
+  CanvasRenderer
+])
+import { ElMessage } from 'element-plus/es/components/message/index.mjs'
 import {
   WarningFilled,
   CircleCheckFilled,

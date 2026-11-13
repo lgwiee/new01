@@ -1,9 +1,11 @@
 <script setup>
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
-import {
-  ElDropdown, ElDropdownMenu, ElDropdownItem, ElAvatar, ElIcon, ElPopover, ElMessage
-} from 'element-plus'
+import { ElDropdown, ElDropdownMenu, ElDropdownItem } from 'element-plus/es/components/dropdown/index.mjs'
+import { ElAvatar } from 'element-plus/es/components/avatar/index.mjs'
+import { ElIcon } from 'element-plus/es/components/icon/index.mjs'
+import { ElPopover } from 'element-plus/es/components/popover/index.mjs'
+import { ElMessage } from 'element-plus/es/components/message/index.mjs'
 import {
   User,
   Document,

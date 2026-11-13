@@ -12,7 +12,7 @@
  * 夹带进来的经历第一次被追问就会露馅，所以这一步不能省。
  */
 import { ref, reactive, computed, onMounted } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage } from 'element-plus/es/components/message/index.mjs'
 import {
   getStories,
   createStory,
