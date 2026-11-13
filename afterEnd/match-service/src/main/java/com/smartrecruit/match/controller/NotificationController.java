@@ -18,6 +18,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -52,12 +53,13 @@ public class NotificationController {
     public Result<NotificationPageView> list(
             @RequestParam(value = "page", defaultValue = "1") int page,
             @RequestParam(value = "size", defaultValue = "10") int size,
+            @RequestParam(value = "category", defaultValue = "all") String category,
             @RequestHeader(value = JwtUtils.HEADER_NAME, required = false) String authorization) {
         Long userId = TokenAuth.userId(authorization);
         if (userId == null) {
             return TokenAuth.unauthorized();
         }
-        return Result.success(notificationService.list(userId, page, size));
+        return Result.success(notificationService.list(userId, page, size, category));
     }
 
     /**
@@ -75,6 +77,10 @@ public class NotificationController {
         }
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("unreadCount", notificationService.unreadCount(userId));
+        // T193：附加字段，不改动原有 unreadCount 语义（旧调用方按原字段读，行为不变）。
+        // 管理端「待核实」角标用它；普通用户没有 PENDING 行，天然为 0。
+        data.put("reportTodoCount", notificationService.unreadCountByType(
+                userId, NotificationType.JOB_REPORT_PENDING.getCode()));
         return Result.success(data);
     }
 
@@ -119,7 +125,49 @@ public class NotificationController {
         return Result.success(data);
     }
 
-    /** 通知类型字典（前端将来做"只看某类通知"的筛选时用；当前只有一个类型）。 */
+    /**
+     * T193：把某一类型一次标为已读（管理员打开「标注核实」队列时清掉待办角标）。
+     *
+     * <p>只放开 {@code JOB_REPORT_PENDING} 一种：这个端点是给"查看待办"这个动作用的，
+     * 不该变成一个能按任意类型批量抹掉自己通知的通用开关。
+     */
+    @PutMapping("/read-by-type")
+    public Result<Map<String, Object>> markReadByType(
+            @RequestParam String type,
+            @RequestHeader(value = JwtUtils.HEADER_NAME, required = false) String authorization) {
+        Long userId = TokenAuth.userId(authorization);
+        if (userId == null) {
+            return TokenAuth.unauthorized();
+        }
+        if (!NotificationType.JOB_REPORT_PENDING.getCode().equals(type)) {
+            return Result.error(ResultCode.BAD_REQUEST.getCode(), "不支持按该类型标记已读");
+        }
+        int changed = notificationService.markReadByType(userId, type);
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("markedCount", changed);
+        data.put("unreadCount", notificationService.unreadCount(userId));
+        data.put("reportTodoCount", notificationService.unreadCountByType(userId, type));
+        return Result.success(data);
+    }
+
+    /**
+     * T193：首页「更新公告」横幅的数据源（未读且有效的公告）。
+     *
+     * <p>关闭横幅请调 {@code PUT /api/notification/{id}/read} —— 已读写在服务端，
+     * 换设备、清 localStorage 都不会让关掉的公告又弹回来。
+     * 撤回 / 过期的公告由 SQL 直接过滤，这里返回空数组，前端整块不渲染。
+     */
+    @GetMapping("/announcements/unread")
+    public Result<List<Map<String, Object>>> unreadAnnouncements(
+            @RequestHeader(value = JwtUtils.HEADER_NAME, required = false) String authorization) {
+        Long userId = TokenAuth.userId(authorization);
+        if (userId == null) {
+            return TokenAuth.unauthorized();
+        }
+        return Result.success(notificationService.unreadAnnouncements(userId));
+    }
+
+    /** 通知类型字典（前端做分类筛选与中文标签用；新类型的 label 由 common 统一给出）。 */
     @GetMapping("/options")
     public Result<Map<String, Object>> options(
             @RequestHeader(value = JwtUtils.HEADER_NAME, required = false) String authorization) {

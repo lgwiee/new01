@@ -140,6 +140,13 @@ const routes = [
         component: () => import('@/views/admin/ReleaseManager.vue')
       },
       {
+        // T193 §C：管理端「通知发放」（范围 / 标题 / 正文 / 跳转 / 有效期 / 定时 / 撤回）。
+        // 与「发布管理」相邻：都是管理员主动向外发布内容的动作。
+        path: 'notifications',
+        name: 'AdminNotifications',
+        component: () => import('@/views/admin/NotificationSend.vue')
+      },
+      {
         path: 'users',
         name: 'AdminUsers',
         component: () => import('@/views/admin/UserManage.vue')

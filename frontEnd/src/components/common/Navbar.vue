@@ -119,9 +119,15 @@ const popoverVisible = ref(false)
 const notiLoading = ref(false)
 const notiRecords = ref([])
 
-/** 某条通知要跳到哪个业务页；没有目标页返回 null。 */
+/**
+ * 某条通知要跳到哪个业务页；没有目标页返回 null。
+ *
+ * T193：优先用服务端写进 notification.link_url 的深链（岗位标注结果 →
+ * /seeker/jobs?open=<id>、公告 → 管理员填的站内路径）。老类型没有这一列，
+ * 继续走 NOTIFICATION_TARGETS 的静态映射，行为与改前逐字一致。
+ */
 function targetOf (n) {
-  return NOTIFICATION_TARGETS[n?.type] || null
+  return n?.linkUrl || NOTIFICATION_TARGETS[n?.type] || null
 }
 
 /**

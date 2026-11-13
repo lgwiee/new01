@@ -18,6 +18,7 @@ import java.time.LocalDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -63,7 +64,7 @@ public class NotificationServiceImpl implements NotificationService {
     // ============================ 读 ============================
 
     @Override
-    public NotificationPageView list(Long userId, int page, int size) {
+    public NotificationPageView list(Long userId, int page, int size, String category) {
         // 惰性兜底生成：保证"用户当下看到的未读数就是实情"。幂等，重复调用不会重复插。
         generateForUser(userId);
 
@@ -73,8 +74,19 @@ public class NotificationServiceImpl implements NotificationService {
         LambdaQueryWrapper<Notification> wrapper = new LambdaQueryWrapper<>();
         // user_id 条件写在 SQL 里，不靠上层"记得过滤"—— 越权防线尽量贴近数据。
         wrapper.eq(Notification::getUserId, userId)
+                // T193：撤回 / 未发出 / 未生效 / 已过期的公告不进列表。
+                // 条件只在 type=ADMIN_ANNOUNCEMENT 时起作用，旧 5 种类型恒为 true。
+                .and(q -> q.ne(Notification::getType, NotificationType.ADMIN_ANNOUNCEMENT.getCode())
+                        .or().notInSql(Notification::getBizId, NotificationMapper.INVALID_ANNOUNCEMENT_IDS))
                 .orderByDesc(Notification::getCreatedAt)
                 .orderByDesc(Notification::getId);
+
+        // 分类在服务端过滤：前端自己切一页数据会让 total/pages 变成"这一页的数"，
+        // 分页器就会算错。category=all 时不过滤。
+        List<String> bizTypes = bizTypesOf(category);
+        if (bizTypes != null) {
+            wrapper.in(Notification::getBizType, bizTypes);
+        }
 
         Page<Notification> result = notificationMapper.selectPage(new Page<>(pageNo, pageSize), wrapper);
 
@@ -86,6 +98,7 @@ public class NotificationServiceImpl implements NotificationService {
         view.setPages(result.getPages());
         // 未读数取"全部未读"，不是"当前页未读"；与铃铛徽标同源，两处永远一致。
         view.setUnreadCount(notificationMapper.countUnread(userId));
+        view.setUnreadByCategory(unreadByCategory(userId));
         return view;
     }
 
@@ -95,6 +108,22 @@ public class NotificationServiceImpl implements NotificationService {
         // 定时任务还没跑到就说谎。
         generateForUser(userId);
         return notificationMapper.countUnread(userId);
+    }
+
+    @Override
+    public long unreadCountByType(Long userId, String type) {
+        return notificationMapper.countUnreadByType(userId, type);
+    }
+
+    @Override
+    public int markReadByType(Long userId, String type) {
+        return notificationMapper.markReadByType(userId, type);
+    }
+
+    @Override
+    public List<Map<String, Object>> unreadAnnouncements(Long userId) {
+        List<Map<String, Object>> rows = notificationMapper.selectUnreadAnnouncements(userId);
+        return rows == null ? new ArrayList<>() : rows;
     }
 
     // ============================ 生成 ============================
@@ -187,6 +216,70 @@ public class NotificationServiceImpl implements NotificationService {
     }
 
     // ============================ 内部工具 ============================
+
+    /**
+     * T193：分类 Tab → biz_type 列表。返回 null 表示"全部"，不加过滤条件。
+     *
+     * <p>JOB_SUBMIT（岗位投稿）归到「投递」：对用户来说它和投递一样是"我投出去的东西"；
+     * FEEDBACK_SUBMITTED 是发给管理员的，用户端本来就不会有，不单独占一个 Tab，
+     * 它只会出现在「全部」里。
+     */
+    private static List<String> bizTypesOf(String category) {
+        if (category == null) {
+            return null;
+        }
+        return switch (category.trim().toLowerCase()) {
+            case "application" -> List.of("APPLICATION", "JOB_SUBMIT");
+            case "report" -> List.of("JOB_REPORT");
+            case "announcement" -> List.of("ANNOUNCEMENT");
+            default -> null;
+        };
+    }
+
+    private static String categoryOf(String bizType) {
+        return switch (bizType == null ? "" : bizType) {
+            case "APPLICATION", "JOB_SUBMIT" -> "application";
+            case "JOB_REPORT" -> "report";
+            case "ANNOUNCEMENT" -> "announcement";
+            default -> null;
+        };
+    }
+
+    /** Tab 红点：按 biz_type 归并未读数，口径与 countUnread 完全相同（同一段过滤 SQL）。 */
+    private Map<String, Long> unreadByCategory(Long userId) {
+        Map<String, Long> result = new LinkedHashMap<>();
+        result.put("application", 0L);
+        result.put("report", 0L);
+        result.put("announcement", 0L);
+        List<Map<String, Object>> rows = notificationMapper.selectUnreadGrouped(userId);
+        if (rows == null) {
+            return result;
+        }
+        for (Map<String, Object> row : rows) {
+            Object count = valueOf(row, "c");
+            String key = categoryOf(String.valueOf(valueOf(row, "bizType")));
+            if (key != null && count instanceof Number n) {
+                result.merge(key, n.longValue(), Long::sum);
+            }
+        }
+        return result;
+    }
+
+    /** MySQL 别名在不同驱动/配置下可能被改写大小写，做一次忽略大小写的兜底查找。 */
+    private static Object valueOf(Map<String, Object> row, String key) {
+        if (row == null) {
+            return null;
+        }
+        Object value = row.get(key);
+        if (value == null) {
+            for (Map.Entry<String, Object> entry : row.entrySet()) {
+                if (entry.getKey() != null && entry.getKey().equalsIgnoreCase(key)) {
+                    return entry.getValue();
+                }
+            }
+        }
+        return value;
+    }
 
     /**
      * 是否"卡住了"（与投递体检第 3 段同一判据）。

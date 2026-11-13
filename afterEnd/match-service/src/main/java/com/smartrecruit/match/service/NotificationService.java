@@ -2,6 +2,9 @@ package com.smartrecruit.match.service;
 
 import com.smartrecruit.match.dto.NotificationPageView;
 
+import java.util.List;
+import java.util.Map;
+
 /**
  * 站内通知（T67 §C）。
  *
@@ -29,12 +32,23 @@ public interface NotificationService {
      *
      * <p>进入时先对该用户跑一次幂等生成（见类注释第 2 点），所以这个接口同时承担"提醒出口"。
      *
-     * @param userId 只由调用方从 token 解析后传入，绝不接受前端参数
+     * @param userId   只由调用方从 token 解析后传入，绝不接受前端参数
+     * @param category T193 分类 Tab：all / application / report / announcement；
+     *                 服务端按 biz_type 过滤，分页的 total 才是"这一类"的总数
      */
-    NotificationPageView list(Long userId, int page, int size);
+    NotificationPageView list(Long userId, int page, int size, String category);
 
     /** 未读数（铃铛徽标）。同样先跑一次幂等生成，保证徽标反映实情。 */
     long unreadCount(Long userId);
+
+    /** T193：某类型的未读数（管理端「待核实」角标用）。 */
+    long unreadCountByType(Long userId, String type);
+
+    /** T193：把某类型一次标为已读（管理员打开核实队列时清角标），返回消化的条数。 */
+    int markReadByType(Long userId, String type);
+
+    /** T193：首页横幅 —— 当前用户未读且仍然有效的公告（已撤回/过期的不返回）。 */
+    List<Map<String, Object>> unreadAnnouncements(Long userId);
 
     /**
      * 为某个用户生成"投递超期未更新"提醒。**幂等**：已存在的不会重复插入。

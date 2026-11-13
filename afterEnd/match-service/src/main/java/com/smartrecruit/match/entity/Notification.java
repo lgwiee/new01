@@ -49,9 +49,17 @@ public class Notification {
     @TableField("biz_type")
     private String bizType;
 
-    /** 业务主键（当前是 application.id），用于幂等与将来"点通知跳过去"。 */
+    /** 业务主键（application.id / job_offline_report.id / announcement.id）。 */
     @TableField("biz_id")
     private Long bizId;
+
+    /**
+     * 可选站内跳转（T193，见 {@code t193_notification_chain.sql}）。
+     * 存相对路径如 {@code /seeker/jobs?open=318}、{@code /admin/reports}；
+     * NULL = 这条通知点了只标已读、不跳页（旧 5 种类型全是 NULL，行为不变）。
+     */
+    @TableField("link_url")
+    private String linkUrl;
 
     /** 0=未读，1=已读。 */
     @TableField("is_read")

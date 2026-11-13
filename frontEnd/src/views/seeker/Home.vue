@@ -1,5 +1,5 @@
 <script setup>
-import { ref, onMounted, onUnmounted } from 'vue'
+import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import {
@@ -12,8 +12,8 @@ import {
   Plus
 } from '@element-plus/icons-vue'
 import { getToken } from '@/utils/auth'
+import { getUnreadAnnouncements, markNotificationRead } from '@/api/notification'
 import JobSubmitPanel from '@/components/business/JobSubmitPanel.vue'
-import { changelog, appVersion } from '@/data/changelog'
 
 const router = useRouter()
 const searchQuery = ref('')
@@ -90,21 +90,64 @@ const showSubmitDialog = ref(false)
 const openSubmit = () => { showSubmitDialog.value = true }
 const closeSubmit = () => { showSubmitDialog.value = false }
 
-// T86 P3：首页「更新公告」—— 细横幅（可关闭，localStorage 按版本记住）+ 抽屉清单。
-// 版本号取自 package.json（changelog.js 导出），新增/修复计数从清单统计，不硬编码。
-const CHANGELOG_DISMISS_KEY = 'sr_changelog_dismissed_version'
-const featCount = changelog.filter(i => i.type === '新增').length
-const fixCount = changelog.filter(i => i.type === '修复').length
-const bannerVisible = ref(false)
-const showChangelog = ref(false)
+// T193 §D：首页「更新公告」改成读后台未读公告。
+//
+// 改之前是 T86 P3 的硬编码 changelog 数组 + localStorage 按版本记关闭：
+// 后台发不发公告、发了什么、撤没撤回，首页一概不知道；换设备或清缓存还会把
+// 已经关掉的横幅再弹一次。现在数据源是 /notification/announcements/unread，
+// 关闭时调 /notification/{id}/read 写**服务端已读**，撤回/过期的公告后端直接不返回。
+const announcements = ref([])
+const currentAnnouncement = computed(() => announcements.value[0] || null)
+const bannerVisible = computed(() => !!currentAnnouncement.value)
+const showAnnouncement = ref(false)
 
-onMounted(() => {
-  bannerVisible.value = localStorage.getItem(CHANGELOG_DISMISS_KEY) !== appVersion
-})
+const fmtTime = (v) => (v ? String(v).replace('T', ' ').slice(0, 16) : '—')
+const summary = (v) => {
+  const text = String(v || '')
+  return text.length > 60 ? text.slice(0, 60) + '…' : text
+}
 
-const dismissBanner = () => {
-  localStorage.setItem(CHANGELOG_DISMISS_KEY, appVersion)
-  bannerVisible.value = false
+async function loadAnnouncements () {
+  // 首页游客可进（T70 §A），没登录就不发这个请求，也不渲染横幅。
+  if (!getToken()) {
+    announcements.value = []
+    return
+  }
+  try {
+    const res = await getUnreadAnnouncements()
+    announcements.value = res?.code === 200 ? (res.data || []) : []
+  } catch {
+    // 后端没起来时静默降级成"无公告"，不要拿一条报错盖住首页
+    announcements.value = []
+  }
+}
+
+onMounted(loadAnnouncements)
+
+/**
+ * 关闭横幅 = 服务端记已读，不是 localStorage。
+ * 若还有下一条未读公告，关掉这条后横幅会显示下一条（不会把整批一起吞掉）。
+ */
+const dismissBanner = async () => {
+  const item = currentAnnouncement.value
+  if (!item) return
+  try {
+    const res = await markNotificationRead(item.id)
+    if (res?.code !== 200) {
+      ElMessage.error(res?.message || '关闭公告失败，请稍后再试')
+      return
+    }
+  } catch (e) {
+    ElMessage.error(e?.response?.data?.message || '关闭公告失败，请稍后再试')
+    return
+  }
+  announcements.value = announcements.value.filter(a => a.id !== item.id)
+  showAnnouncement.value = false
+}
+
+const goAnnouncementLink = (item) => {
+  showAnnouncement.value = false
+  if (item?.linkUrl) router.push(item.linkUrl)
 }
 
 const handleSearch = () => {
@@ -144,12 +187,15 @@ const toggleTheme = () => {
 
 <template>
   <div class="home">
-    <!-- T86 P3：更新公告细横幅（可关闭，localStorage 按版本记住，关掉后刷新不再弹） -->
+    <!-- T193 §D：后台发的未读公告；没有就整块不渲染（不再有硬编码的版本 changelog） -->
     <div v-if="bannerVisible" class="changelog-banner">
       <div class="changelog-banner__inner">
-        <span class="changelog-banner__tag">v{{ appVersion }} 更新</span>
-        <span class="changelog-banner__text">新增 {{ featCount }} 项 / 修复 {{ fixCount }} 项 —— 采集工具一键安装包、岗位可信度分级等</span>
-        <button class="changelog-banner__link" @click="showChangelog = true">查看</button>
+        <span class="changelog-banner__tag">系统公告</span>
+        <span class="changelog-banner__text">
+          {{ currentAnnouncement.title }} —— {{ summary(currentAnnouncement.content) }}
+          <span v-if="announcements.length > 1" class="changelog-banner__more">（另有 {{ announcements.length - 1 }} 条）</span>
+        </span>
+        <button class="changelog-banner__link" @click="showAnnouncement = true">查看</button>
         <button class="changelog-banner__close" aria-label="关闭公告" @click="dismissBanner">
           <svg width="14" height="14" viewBox="0 0 20 20" fill="none">
             <path d="M15 5L5 15M5 5l10 10" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
@@ -525,18 +571,19 @@ const toggleTheme = () => {
       </Transition>
     </Teleport>
 
-    <!-- T86 P3：更新公告抽屉（每条 = 日期 + 一句话 + 可核对的落点） -->
-    <el-drawer v-model="showChangelog" title="更新公告" direction="rtl" size="440px">
+    <!-- T193 §D：抽屉列的是后台当前未读公告，不是本地写死的版本清单 -->
+    <el-drawer v-model="showAnnouncement" title="更新公告" direction="rtl" size="440px">
       <div class="changelog-drawer">
-        <p class="changelog-drawer__ver">当前版本 v{{ appVersion }}</p>
-        <div v-for="item in changelog" :key="item.date + item.title" class="changelog-item">
+        <div v-for="item in announcements" :key="item.id" class="changelog-item">
           <div class="changelog-item__head">
-            <span class="changelog-item__date">{{ item.date }}</span>
-            <span class="changelog-item__type" :class="item.type === '新增' ? 'changelog-item__type--feat' : 'changelog-item__type--fix'">{{ item.type }}</span>
+            <span class="changelog-item__date">{{ fmtTime(item.createdAt) }}</span>
+            <span class="changelog-item__type changelog-item__type--feat">公告</span>
           </div>
           <div class="changelog-item__title">{{ item.title }}</div>
-          <div class="changelog-item__detail">{{ item.detail }}</div>
+          <div class="changelog-item__detail">{{ item.content }}</div>
+          <button v-if="item.linkUrl" class="changelog-item__link" @click="goAnnouncementLink(item)">查看相关页面 →</button>
         </div>
+        <p v-if="!announcements.length" class="changelog-drawer__empty">当前没有未读公告</p>
       </div>
     </el-drawer>
   </div>
@@ -1339,6 +1386,34 @@ const toggleTheme = () => {
   font-size: 13px;
   line-height: 1.65;
   color: var(--text-muted);
+}
+
+/* T193：公告抽屉的跳转/空态 与横幅"另有 N 条" */
+.changelog-item__link {
+  margin-top: 8px;
+  border: none;
+  background: none;
+  padding: 0;
+  color: var(--brand, #ea580c);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.changelog-item__link:hover {
+  text-decoration: underline;
+}
+
+.changelog-drawer__empty {
+  color: var(--text-light);
+  font-size: 13px;
+  text-align: center;
+  padding: 32px 0;
+}
+
+.changelog-banner__more {
+  color: var(--text-light);
+  font-size: 12px;
 }
 
 /* ===== Collect CTA（T86 P2：数据不够？自己采） ===== */

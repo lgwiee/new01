@@ -83,7 +83,43 @@ public enum NotificationType {
      * ⚠️ <b>语义借用（答辩必须能解释）</b>：这里的 biz_id <b>不是</b>业务主键，
      * 而是一个单调递增的去重戳 —— 它唯一保证的是"同一个管理员不会因同一次提交收到两行"。
      */
-    FEEDBACK_SUBMITTED("用户反馈", "FEEDBACK", "问题反馈");
+    FEEDBACK_SUBMITTED("用户反馈", "FEEDBACK", "问题反馈"),
+
+    // ==================== T193：标注 → 回执 → 核实结果（收件人 = 标注人） ====================
+    // 与 T107 两条惩罚类通知同属 biz_type=JOB_REPORT、biz_id = job_offline_report.id。
+    // 唯一键 (user_id, type, biz_type, biz_id) 里带 type，所以"收到 / 成立 / 不成立 / 被判无效"
+    // 是同一条标注生命周期里四个互不覆盖的阶段，各自留一行，正是我们要的效果。
+
+    /** 标注提交成功即回执（A）。正文带岗位标题，不让用户怀疑"我到底点上没点上"。 */
+    JOB_REPORT_RECEIVED("岗位标注已收到", "JOB_REPORT", "岗位标注"),
+
+    /** 管理员「确认下架」：标注成立、岗位已下架（B）。 */
+    JOB_REPORT_ACCEPTED("岗位标注已成立", "JOB_REPORT", "岗位标注"),
+
+    /** 管理员「驳回」：标注未成立（B）。带核实说明，用户能知道为什么。 */
+    JOB_REPORT_REJECTED("岗位标注未成立", "JOB_REPORT", "岗位标注"),
+
+    // ==================== T193：管理员待办（收件人 = 所有 role=1 的账号） ====================
+    /**
+     * 有 N 条岗位标注待核实（B）。
+     *
+     * <p>每产生一条新标注就给每个管理员写一行（biz_id = 该 report.id），因此
+     * <b>未读行数天然等于"上次查看之后新增的待办条数"</b>：管理员打开核实队列时
+     * 把这一类型标为已读，角标归零，下一批新标注再重新累加。不需要额外的
+     * "上次查看时间"表 —— notification 自带的 is_read 就是这个状态。
+     */
+    JOB_REPORT_PENDING("岗位标注待核实", "JOB_REPORT", "岗位标注"),
+
+    // ==================== T193：管理端公告（收件人 = 发放范围内的每个用户） ====================
+    /**
+     * 管理员发放的公告（C）。
+     *
+     * <p>biz_id = announcement.id，一条公告对每个接收者一行，靠
+     * {@code uk_notify_idem} 幂等；撤回/过期由读取侧按 announcement.status 与
+     * valid_from/valid_to 统一过滤（见 NotificationMapper 的过滤片段），
+     * 所以撤回不改这些行、也不影响旧类型。
+     */
+    ADMIN_ANNOUNCEMENT("系统公告", "ANNOUNCEMENT", "系统公告");
 
     private final String code;
     private final String label;

@@ -1,6 +1,7 @@
 package com.smartrecruit.match.config;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.smartrecruit.common.security.AdminOnlyAuthFilter;
 import com.smartrecruit.common.security.LoginRequiredAuthFilter;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -52,5 +53,23 @@ public class SecurityConfig {
         return new LoginRequiredAuthFilter(objectMapper,
                 List.of(LoginRequiredAuthFilter.rule("*", "/api/**")),
                 List.of());
+    }
+
+    /**
+     * T193 §C：公告发放/撤回/用户清单只允许 role=1。
+     *
+     * <p>与 admin-service 的 {@code /api/admin/**} 用**同一个** {@link AdminOnlyAuthFilter}
+     * （common 里那把锁），不是新写一个过滤器：无 token → 401、role≠1 → 403 的行为逐字一致。
+     * 两道闸门叠加：{@link LoginRequiredAuthFilter} 先挡匿名，本过滤器再挡非管理员。
+     *
+     * <p><b>为什么前缀是 /api/notification/admin/**</b>：网关已有
+     * {@code /api/notification/** → match-service} 的路由，不需要改 RouteConfig；
+     * 而"/api/notification/ 下只有读我的通知"这条语义仍然成立 —— 写操作全在 admin 子前缀下，
+     * 一眼能看出权限等级不同。
+     */
+    @Bean
+    public AdminOnlyAuthFilter adminOnlyAuthFilter(ObjectMapper objectMapper) {
+        return new AdminOnlyAuthFilter(objectMapper,
+                List.of(AdminOnlyAuthFilter.rule("*", "/api/notification/admin/**")));
     }
 }

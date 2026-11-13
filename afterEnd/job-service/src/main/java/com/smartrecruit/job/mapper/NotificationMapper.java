@@ -5,6 +5,8 @@ import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
 
+import java.util.List;
+
 /**
  * 站内通知表（{@code notification}）的最小写入/反查通道（T78 ④-5）。
  *
@@ -78,4 +80,32 @@ public interface NotificationMapper {
                       @Param("type") String type,
                       @Param("bizType") String bizType,
                       @Param("bizId") Long bizId);
+
+    // ==================== T193：标注回执 / 核实结果 / 管理员待办 ====================
+
+    /**
+     * 带可选跳转链接的写入（T193）。{@link #insertIfAbsent} 原样保留：
+     * 它不给 link_url 赋值，MySQL 会填 NULL，旧的 5 类通知调用点一行都不用改。
+     *
+     * <p>链接存的是<b>站内相对路径</b>（如 {@code /seeker/jobs?open=318}），
+     * 前端用 router.push 直接走；不接受外部 URL，避免公告变成站外跳转入口。
+     */
+    @Insert("INSERT INTO notification (user_id, type, title, content, biz_type, biz_id, link_url) "
+            + "VALUES (#{userId}, #{type}, #{title}, #{content}, #{bizType}, #{bizId}, #{linkUrl}) "
+            + "ON DUPLICATE KEY UPDATE id = id")
+    int insertWithLink(@Param("userId") Long userId,
+                       @Param("type") String type,
+                       @Param("title") String title,
+                       @Param("content") String content,
+                       @Param("bizType") String bizType,
+                       @Param("bizId") Long bizId,
+                       @Param("linkUrl") String linkUrl);
+
+    /** 所有管理员账号 id（工单 B：待办消息发给管理员角色）。只按 role 取，不按 status 猜。 */
+    @Select("SELECT id FROM sys_user WHERE role = 1")
+    List<Long> selectAdminIds();
+
+    /** 当前待核实总数（写进管理员待办通知的「有 N 条…」，N 是当时快照）。 */
+    @Select("SELECT COUNT(*) FROM job_offline_report WHERE status = 0")
+    long countPendingReports();
 }

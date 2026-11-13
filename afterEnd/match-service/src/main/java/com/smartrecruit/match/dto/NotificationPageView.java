@@ -4,6 +4,7 @@ import com.smartrecruit.match.entity.Notification;
 import lombok.Data;
 
 import java.util.List;
+import java.util.Map;
 
 /**
  * 通知列表的分页结果（T67 §C）。
@@ -30,4 +31,11 @@ public class NotificationPageView {
 
     /** **全部**未读数（不是当前页里的未读数）。铃铛徽标用这个值。 */
     private long unreadCount;
+
+    /**
+     * T193：按分类的未读数（application / report / announcement），通知页 Tab 红点用。
+     * 与 {@link #unreadCount} 来自同一套过滤条件，加总可能对不上"其它"类通知
+     * （如发给管理员的 FEEDBACK），但前端只展示这三个 Tab 的数，不会拿它减总数。
+     */
+    private Map<String, Long> unreadByCategory;
 }

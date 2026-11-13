@@ -9,6 +9,7 @@ import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
 
 import java.util.List;
+import java.util.Map;
 
 /**
  * 站内通知的数据访问（T67 §C）。
@@ -25,6 +26,23 @@ import java.util.List;
  */
 @Mapper
 public interface NotificationMapper extends BaseMapper<Notification> {
+
+    /**
+     * T193：当前"不该再露面"的公告 id 集合 —— 已撤回、未发出、还没生效、已过期。
+     *
+     * <p><b>为什么撤回不是删 notification 行</b>：一条公告可能已经展开成 55 行，
+     * 逐行 UPDATE/DELETE 既慢又容易漏；把撤回表达成 announcement 里的一行状态变更，
+     * 读取侧用同一段 SQL 片段统一过滤，列表、未读数、首页横幅三处口径必然一致。
+     * 保留原行还让后台能追溯"发过什么、谁读过"，答辩时讲得清。
+     *
+     * <p>这段片段被三处查询复用（见 {@link #countUnread}、
+     * {@link #selectUnreadGrouped}、{@link #selectUnreadAnnouncements}），
+     * 只定义一次，避免"角标算上了、列表里却没有"这类分叉。
+     */
+    String INVALID_ANNOUNCEMENT_IDS =
+            "SELECT id FROM announcement WHERE status <> 'SENT' "
+                    + "OR (valid_from IS NOT NULL AND valid_from > NOW()) "
+                    + "OR (valid_to IS NOT NULL AND valid_to < NOW())";
 
     /**
      * 插入一条通知；若 (user_id, type, biz_type, biz_id) 已存在则什么都不做。
@@ -56,8 +74,14 @@ public interface NotificationMapper extends BaseMapper<Notification> {
     @Select("SELECT DISTINCT user_id FROM application")
     List<Long> selectUserIdsWithApplications();
 
-    /** 某用户的未读数（铃铛徽标 / 列表页的未读数都取自这里，保证两处显示同一个数）。 */
-    @Select("SELECT COUNT(*) FROM notification WHERE user_id = #{userId} AND is_read = 0")
+    /**
+     * 某用户的未读数（铃铛徽标 / 列表页的未读数都取自这里，保证两处显示同一个数）。
+     *
+     * <p>T193 新增的条件只在 {@code type = 'ADMIN_ANNOUNCEMENT'} 时才生效：
+     * 对旧的 5 种类型 {@code type <> 'ADMIN_ANNOUNCEMENT'} 恒为真，SQL 结果与改前逐字相同。
+     */
+    @Select("SELECT COUNT(*) FROM notification WHERE user_id = #{userId} AND is_read = 0 "
+            + "AND (type <> 'ADMIN_ANNOUNCEMENT' OR biz_id NOT IN (" + INVALID_ANNOUNCEMENT_IDS + "))")
     long countUnread(@Param("userId") Long userId);
 
     /**
@@ -86,4 +110,59 @@ public interface NotificationMapper extends BaseMapper<Notification> {
     @Update("UPDATE notification SET is_read = 1, read_at = NOW() "
             + "WHERE user_id = #{userId} AND is_read = 0")
     int markAllRead(@Param("userId") Long userId);
+
+    // ==================== T193：分类 / 管理员待办 / 公告读取 ====================
+
+    /** 按 biz_type 分组的未读数（通知页分类 Tab 的红点，与 countUnread 同一套过滤口径）。 */
+    @Select("SELECT biz_type AS bizType, COUNT(*) AS c FROM notification "
+            + "WHERE user_id = #{userId} AND is_read = 0 "
+            + "AND (type <> 'ADMIN_ANNOUNCEMENT' OR biz_id NOT IN (" + INVALID_ANNOUNCEMENT_IDS + ")) "
+            + "GROUP BY biz_type")
+    List<Map<String, Object>> selectUnreadGrouped(@Param("userId") Long userId);
+
+    /** 某一种通知类型的未读数（管理端「待核实」角标 = 未读的 JOB_REPORT_PENDING 行数）。 */
+    @Select("SELECT COUNT(*) FROM notification WHERE user_id = #{userId} AND is_read = 0 AND type = #{type}")
+    long countUnreadByType(@Param("userId") Long userId, @Param("type") String type);
+
+    /**
+     * 把某类型一次性标为已读（管理员打开核实队列时清角标）。
+     *
+     * <p>{@code user_id} 落在 WHERE 里：即使上层漏判归属，也改不到别人的待办。
+     */
+    @Update("UPDATE notification SET is_read = 1, read_at = NOW() "
+            + "WHERE user_id = #{userId} AND type = #{type} AND is_read = 0")
+    int markReadByType(@Param("userId") Long userId, @Param("type") String type);
+
+    /**
+     * 首页「更新公告」横幅的数据源：当前用户<b>未读且有效</b>的公告。
+     *
+     * <p>JOIN announcement 把撤回/有效期判据放在 SQL 里，与列表、未读数同源；
+     * 关闭横幅走既有的 {@code PUT /notification/{id}/read}，即服务端记已读，
+     * 不再依赖 localStorage（换设备、清缓存都会让 localStorage 版本失效）。
+     */
+    @Select("SELECT n.id AS id, n.title AS title, n.content AS content, "
+            + "n.link_url AS linkUrl, n.created_at AS createdAt "
+            + "FROM notification n JOIN announcement a ON a.id = n.biz_id "
+            + "WHERE n.user_id = #{userId} AND n.type = 'ADMIN_ANNOUNCEMENT' AND n.is_read = 0 "
+            + "AND a.status = 'SENT' "
+            + "AND (a.valid_from IS NULL OR a.valid_from <= NOW()) "
+            + "AND (a.valid_to IS NULL OR a.valid_to >= NOW()) "
+            + "ORDER BY n.id DESC LIMIT 10")
+    List<Map<String, Object>> selectUnreadAnnouncements(@Param("userId") Long userId);
+
+    /**
+     * 一条公告展开成某个接收者的一行（T193 §C）。
+     *
+     * <p>与 {@link #insertIfAbsent} 同一个幂等语义；单独开一个方法是为了
+     * <b>不改旧 5 种类型的 INSERT 语句</b> —— 它们继续走原方法，link_url 取 NULL。
+     */
+    @Insert("INSERT INTO notification (user_id, type, title, content, biz_type, biz_id, link_url) "
+            + "VALUES (#{userId}, 'ADMIN_ANNOUNCEMENT', #{title}, #{content}, "
+            + "'ANNOUNCEMENT', #{announcementId}, #{linkUrl}) "
+            + "ON DUPLICATE KEY UPDATE id = id")
+    int insertAnnouncement(@Param("userId") Long userId,
+                           @Param("announcementId") Long announcementId,
+                           @Param("title") String title,
+                           @Param("content") String content,
+                           @Param("linkUrl") String linkUrl);
 }
