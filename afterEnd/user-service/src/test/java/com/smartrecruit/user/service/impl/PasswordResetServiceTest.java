@@ -71,6 +71,15 @@ class PasswordResetServiceTest {
     void setUp() {
         passwordResetService = new PasswordResetService(tokenMapper, userMapper, userService, emailService);
         ReflectionTestUtils.setField(passwordResetService, "frontendUrl", FRONTEND);
+        // T203：响应下限默认 2500ms，这里关掉 —— 否则 B3/B4/B6/B7/B8/B9 每个都要真睡 2.5 秒。
+        // 拉平逻辑本身由 B10/B11 用真实计时单独覆盖（把下限调到几百毫秒来测）。
+        ReflectionTestUtils.setField(passwordResetService, "responseFloorMs", 0L);
+    }
+
+    private static long elapsed(Runnable action) {
+        long startedAt = System.currentTimeMillis();
+        action.run();
+        return System.currentTimeMillis() - startedAt;
     }
 
     private static User userWithPassword() {
@@ -213,5 +222,44 @@ class PasswordResetServiceTest {
         passwordResetService.sendResetLink("864435669@qq.com");
 
         verify(emailService, times(1)).sendResetEmail(anyString(), anyString());
+    }
+
+    // ── ⑤ T203：防枚举的耗时对齐 ──────────────────────────────────────────────
+
+    @Test
+    @DisplayName("B10 存在/不存在都被拉到同一下限（快 SMTP 下也不能有差值）")
+    void bothPathsHonorResponseFloor() {
+        // 下限调到 400ms，模拟"发信只要几十毫秒"的快网环境。
+        // 这正是"只给不存在分支加延时"修不好的场景：那样存在≈20ms、不存在=400ms，
+        // 比值 20 倍 —— 侧信道只是从"慢=存在"翻转成"慢=不存在"。
+        ReflectionTestUtils.setField(passwordResetService, "responseFloorMs", 400L);
+        given(userService.findByEmail(EMAIL)).willReturn(userWithPassword());
+        given(userService.findByEmail("nobody_t203@example.com")).willReturn(null);
+
+        long existing = elapsed(() -> passwordResetService.sendResetLink(EMAIL));
+        long absent = elapsed(() -> passwordResetService.sendResetLink("nobody_t203@example.com"));
+
+        // 两条都必须真的等到下限（这也顺带证明"不存在"那条确实睡了，不是漏调）
+        assertThat(existing).isBetween(400L, 900L);
+        assertThat(absent).isBetween(400L, 900L);
+        // 工单判据：差值 < 300ms。这里给 200ms，比工单更严。
+        assertThat(Math.abs(existing - absent)).isLessThan(200L);
+    }
+
+    @Test
+    @DisplayName("B11 发信本身慢于下限时不再追加等待（下限是地板，不是每次加 2.5 秒）")
+    void floorDoesNotAddDelayWhenSendIsSlower() {
+        ReflectionTestUtils.setField(passwordResetService, "responseFloorMs", 150L);
+        given(userService.findByEmail(EMAIL)).willReturn(userWithPassword());
+        // 发信本身占 300ms，已经超过 150ms 的下限
+        org.mockito.BDDMockito.willAnswer(invocation -> {
+            Thread.sleep(300);
+            return null;
+        }).given(emailService).sendResetEmail(anyString(), anyString());
+
+        long cost = elapsed(() -> passwordResetService.sendResetLink(EMAIL));
+
+        // 只应看到 300ms 左右（发信本身），不该变成 300+150
+        assertThat(cost).isBetween(300L, 450L);
     }
 }

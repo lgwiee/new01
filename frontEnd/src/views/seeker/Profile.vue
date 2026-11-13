@@ -155,14 +155,22 @@ const submitPassword = async () => {
     return
   }
   try {
-    await changePassword({
+    const res = await changePassword({
       oldPassword: changePwdForm.value.oldPassword,
       newPassword: changePwdForm.value.newPassword
     })
+    // T203：本项目的返回体是「HTTP 200 + body.code」，业务失败（旧密码错 = 602）不会让
+    // axios 抛异常 —— request.js 的 T170 兼容层会把带 code 的响应**原样 resolve** 出来，
+    // 所以只 await 不判 code 时，旧密码错了也照样走到下面这句"密码修改成功"（实际没改）。
+    // 这里把业务失败转成异常，交给同一个 catch 提示后端原文。
+    if (res?.code !== 200) {
+      throw new Error(res?.message || '修改失败')
+    }
     ElMessage.success('密码修改成功')
     changePasswordVisible.value = false
   } catch (e) {
-    ElMessage.error(e.response?.data?.message || '修改失败')
+    // 业务失败走上面 throw（只有 message）；网络/网关失败走 e.response
+    ElMessage.error(e.response?.data?.message || e.message || '修改失败')
   }
 }
 

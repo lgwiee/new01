@@ -18,6 +18,13 @@ export default defineConfig({
       '/api': {
         target: 'http://localhost:8080',
         changeOrigin: true
+      },
+      // T203：下载页（/downloads/latest.json、exe）在生产由 8088 那台静态服务提供，
+      // 开发态 Vite 自己不认识这个前缀 —— 不加这条，dev 下下载页直接 404（生产是好的）。
+      // 与 /api 分开写两个 target：8088 是静态文件服务，不经过网关。
+      '/downloads': {
+        target: 'http://127.0.0.1:8088',
+        changeOrigin: true
       }
     }
   },

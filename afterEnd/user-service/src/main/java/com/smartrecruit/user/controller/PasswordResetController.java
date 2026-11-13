@@ -1,6 +1,7 @@
 package com.smartrecruit.user.controller;
 
 import com.smartrecruit.common.result.Result;
+import com.smartrecruit.common.result.ResultCode;
 import com.smartrecruit.user.service.impl.PasswordResetCodeService;
 import com.smartrecruit.user.service.impl.PasswordResetService;
 import lombok.RequiredArgsConstructor;
@@ -54,7 +55,13 @@ public class PasswordResetController {
     public Result<Boolean> verifyToken(@RequestParam String token) {
         boolean valid = passwordResetService.verifyToken(token);
         if (!valid) {
-            return Result.error("链接已过期或无效");
+            // ── T203：失效 token 是**客户端问题**，不该回 500 ─────────────────────
+            // 改前这里是 Result.error("链接已过期或无效")，而 Result.error(String) 用的是
+            // ResultCode.ERROR 的默认码 500 —— 于是 ResultStatusAdvice 把 body.code=500
+            // 翻成真 HTTP 500。后果不是"多一个数字"，而是 curl / 网关监控 / 日志告警
+            // 一致地把"用户点了一个过期链接"记成"用户服务故障"（实测改前 500 / 20ms）。
+            // 只换码、不动文案：这句话前端会原样展示，逐字保持。
+            return Result.error(ResultCode.BAD_REQUEST.getCode(), "链接已过期或无效");
         }
         return Result.success(true);
     }
