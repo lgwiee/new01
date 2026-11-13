@@ -30,7 +30,11 @@ public interface JobMapper extends BaseMapper<Job> {
                           @Param("credibilityLevel") String credibilityLevel,
                           @Param("filterByCredibilityLevel") boolean filterByCredibilityLevel,
                           @Param("salaryNumeric") boolean salaryNumeric,
-                          @Param("salaryOverlap") boolean salaryOverlap);
+                          @Param("salaryOverlap") boolean salaryOverlap,
+                          @Param("provinceCities") List<String> provinceCities,
+                          @Param("publishedWithinDays") Integer publishedWithinDays,
+                          @Param("keywordScope") String keywordScope,
+                          @Param("onlyTitleMatch") Boolean onlyTitleMatch);
 
     /**
      * T95 任务2：与 {@link #searchJobs} 同条件（复用同一个 {@code <sql>} 片段）的 COUNT(*)，
@@ -50,7 +54,38 @@ public interface JobMapper extends BaseMapper<Job> {
                          @Param("credibilityLevel") String credibilityLevel,
                          @Param("filterByCredibilityLevel") boolean filterByCredibilityLevel,
                          @Param("salaryNumeric") boolean salaryNumeric,
-                         @Param("salaryOverlap") boolean salaryOverlap);
+                         @Param("salaryOverlap") boolean salaryOverlap,
+                         @Param("provinceCities") List<String> provinceCities,
+                         @Param("publishedWithinDays") Integer publishedWithinDays,
+                         @Param("keywordScope") String keywordScope,
+                         @Param("onlyTitleMatch") Boolean onlyTitleMatch);
+
+    /**
+     * T201：相关性统计（行口径）。复用同一个 {@code jobMatchConditions}，
+     * 一次给出 {@code allRows}（命中行数）与 {@code titleHits}（其中标题命中的行数）。
+     *
+     * <p>keyword 为空时调用方不会调它（无关键词不做相关性判定）。
+     * 表不存在 / SQL 异常由调用方 try/catch 降级成 0 —— 统计是展示层配角，
+     * 不能让它把整个列表接口带挂。
+     */
+    Map<String, Object> countRelevanceBreakdown(
+            @Param("keyword") String keyword,
+            @Param("city") String city,
+            @Param("district") String district,
+            @Param("experience") String experience,
+            @Param("salary") String salary,
+            @Param("education") String education,
+            @Param("industry") String industry,
+            @Param("companyScale") String companyScale,
+            @Param("source") String source,
+            @Param("credibilityLevel") String credibilityLevel,
+            @Param("filterByCredibilityLevel") boolean filterByCredibilityLevel,
+            @Param("salaryNumeric") boolean salaryNumeric,
+            @Param("salaryOverlap") boolean salaryOverlap,
+            @Param("provinceCities") List<String> provinceCities,
+            @Param("publishedWithinDays") Integer publishedWithinDays,
+            @Param("keywordScope") String keywordScope,
+            @Param("onlyTitleMatch") Boolean onlyTitleMatch);
 
     // ==================== T117：展示层聚合 ====================
 
@@ -80,7 +115,11 @@ public interface JobMapper extends BaseMapper<Job> {
                             @Param("credibilityLevel") String credibilityLevel,
                             @Param("filterByCredibilityLevel") boolean filterByCredibilityLevel,
                             @Param("salaryNumeric") boolean salaryNumeric,
-                            @Param("salaryOverlap") boolean salaryOverlap);
+                            @Param("salaryOverlap") boolean salaryOverlap,
+                            @Param("provinceCities") List<String> provinceCities,
+                            @Param("publishedWithinDays") Integer publishedWithinDays,
+                            @Param("keywordScope") String keywordScope,
+                            @Param("onlyTitleMatch") Boolean onlyTitleMatch);
 
     /**
      * T117：按 id 批量取列表列（聚合分页后只取当前页那 20 条）。
@@ -161,7 +200,11 @@ public interface JobMapper extends BaseMapper<Job> {
                                 @Param("credibilityLevel") String credibilityLevel,
                                 @Param("filterByCredibilityLevel") boolean filterByCredibilityLevel,
                                 @Param("salaryNumeric") boolean salaryNumeric,
-                                @Param("salaryOverlap") boolean salaryOverlap);
+                                @Param("salaryOverlap") boolean salaryOverlap,
+                                @Param("provinceCities") List<String> provinceCities,
+                                @Param("publishedWithinDays") Integer publishedWithinDays,
+                                @Param("keywordScope") String keywordScope,
+                                @Param("onlyTitleMatch") Boolean onlyTitleMatch);
 
     /**
      * T92：只写可信度三列。
@@ -201,7 +244,9 @@ public interface JobMapper extends BaseMapper<Job> {
                                                          @Param("companyScale") String companyScale,
                                                          @Param("source") String source,
                                                          @Param("salaryNumeric") boolean salaryNumeric,
-                                                         @Param("salaryOverlap") boolean salaryOverlap);
+                                                         @Param("salaryOverlap") boolean salaryOverlap,
+                                                         @Param("provinceCities") List<String> provinceCities,
+                                                         @Param("publishedWithinDays") Integer publishedWithinDays);
 
     /**
      * T92：统计专用的全量查询，与 {@link #selectAllMatching} 同条件，
@@ -223,8 +268,10 @@ public interface JobMapper extends BaseMapper<Job> {
                                         @Param("industry") String industry,
                                         @Param("companyScale") String companyScale,
                                         @Param("source") String source,
-                                        @Param("salaryNumeric") boolean salaryNumeric,
-                                        @Param("salaryOverlap") boolean salaryOverlap);
+                                                        @Param("salaryNumeric") boolean salaryNumeric,
+                                                        @Param("salaryOverlap") boolean salaryOverlap,
+                                                        @Param("provinceCities") List<String> provinceCities,
+                                                        @Param("publishedWithinDays") Integer publishedWithinDays);
 
     /**
      * 每个岗位的技能标签条数，一次查全表。

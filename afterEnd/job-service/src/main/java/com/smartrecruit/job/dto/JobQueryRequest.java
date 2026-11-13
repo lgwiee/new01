@@ -8,6 +8,37 @@ public class JobQueryRequest {
     private String keyword;
 
     /**
+     * T191：省级行政区全称（如 广东省 / 北京市 / 内蒙古自治区）。
+     *
+     * <p><b>服务端展开</b>：由 {@code ProvinceCityCatalog.citiesOf} 换成该省的城市集合，
+     * 再走现有 {@code city LIKE '城市%'} 的前缀逻辑（见 {@code JobMapper.xml} 的
+     * {@code jobMatchConditions}）—— 不是给 job 表加 province 列，也不做全表 UPDATE。
+     *
+     * <p>与 {@link #city} 同时传入时是 AND 关系：先按省框住，再由城市/地区逐级收窄。
+     * 三级联选的前端会同时传这三个参数。
+     *
+     * <p>不传 / 空串 ⇒ 不拼任何 SQL，行为与 T191 之前<b>逐字一致</b>。
+     * 传了但不在 34 个省级行政区里 ⇒ Controller 返回 400，而不是静默展开成空集合
+     * （那样会变成「筛了个不存在的省，却返回全量岗位」）。
+     */
+    private String province;
+
+    /**
+     * T191：按<b>平台发布时间</b> {@code published_at} 筛最近 N 天，仅允许 7 / 14 / 30。
+     *
+     * <p>为什么用 {@code published_at} 而不是 {@code updated_at} / {@code last_seen_at}：
+     * 实测 status=1 共 1958 条，后两者「30 天内」都是 1958（全部），拿它们筛等于没筛；
+     * {@code published_at} 30 天内 1638 条，才有区分度。
+     *
+     * <p>条件 {@code published_at >= NOW() - INTERVAL n DAY}；{@code published_at IS NULL}
+     * 的行自然不匹配（比较结果为 NULL），如实排除，不做「当作今天」的兜底。
+     *
+     * <p>其它值（含 0 / 负数 / 31 / 999）由 Controller 返回 400，不悄悄截断、不忽略。
+     * 不传 ⇒ 不拼任何 SQL，行为与改前完全一致。
+     */
+    private Integer publishedWithinDays;
+
+    /**
      * 一级城市（如 东莞 / 长沙 / 北京）。
      *
      * <p>T72 §3 起前端只回传 {@code CityCatalog} 白名单切出来的**纯城市名**，
@@ -118,4 +149,35 @@ public class JobQueryRequest {
      * 和"显式传 false"（不聚合）。用原始类型的话两者都会变成 false，默认值就没了。
      */
     private Boolean dedupe;
+
+    // ==================== T201：搜索相关性「判定 + 标记 + 排序 + 可选筛选」 ====================
+
+    /**
+     * T201：搜索范围，决定 WHERE 查哪些列。取值 {@code title / title_company / all}。
+     *
+     * <p><b>默认 all</b>（不传 / 空串都按 all），也就是改造前的三字段 OR 条件
+     * —— 这一条是验收 4「默认结果集与改造前完全一致」的保证，
+     * <b>刻意不把默认改成 title</b>：本单不删结果，只给结果加判定和排序。
+     *
+     * <p>非法值由 {@code JobController#validateT201Params} 返回 400，
+     * 不静默回落成 all（静默回落会让调用方以为自己收紧了范围，实际没有）。
+     */
+    private String keywordScope;
+
+    /**
+     * T201：「只看标题命中」开关，<b>默认 false / 不勾 = 全部显示</b>。
+     *
+     * <p>这是用户主动勾选的<b>可选筛选</b>，不是系统默认删结果。
+     * 为 true 时 WHERE 追加 {@code AND title LIKE '%kw%'}；keyword 为空时该参数无效。
+     * 它与 {@link #keywordScope} 独立：scope=all 也能只勾这一项。
+     */
+    private Boolean onlyTitleMatch;
+
+    /**
+     * T201：是否透出 {@code filteredReason} 标记（管理端排查用），默认 false。
+     *
+     * <p><b>只控制字段可见性，不控制行是否返回</b>：无论 true/false，
+     * 命中黑名单规则的岗位都照常出现在列表里，一行不少。
+     */
+    private Boolean includeFiltered;
 }

@@ -32,7 +32,9 @@ import com.smartrecruit.job.dto.RefreshRequest;
 import com.smartrecruit.job.entity.Job;
 import com.smartrecruit.job.exception.OfflineReportException;
 import com.smartrecruit.job.exception.SubmitRateLimitedException;
+import com.smartrecruit.job.util.ProvinceCityCatalog;
 import com.smartrecruit.job.util.RefreshConstants;
+import com.smartrecruit.job.util.RelevanceMatcher;
 import com.smartrecruit.job.service.JobIngestService;
 import com.smartrecruit.job.service.JobOfflineReportService;
 import com.smartrecruit.job.service.JobService;
@@ -77,6 +79,16 @@ public class JobController {
      */
     @GetMapping("/list")
     public Result<JobListPageVO> searchJobs(JobQueryRequest request) {
+        String reject = validateT191Filters(request);
+        if (reject != null) {
+            return Result.error(ResultCode.BAD_REQUEST.getCode(), reject);
+        }
+        // T201：非法 keywordScope 要 400，不能静默回落成 all
+        //（静默回落会让调用方以为自己收紧了范围，实际结果一条没少）。
+        String t201Reject = validateT201Params(request);
+        if (t201Reject != null) {
+            return Result.error(ResultCode.BAD_REQUEST.getCode(), t201Reject);
+        }
         long t0 = System.currentTimeMillis();
         JobListPageVO jobs = jobService.searchJobs(request);
         long elapsed = System.currentTimeMillis() - t0;
@@ -86,6 +98,52 @@ public class JobController {
         log.info("[LIST-CTRL] dedupe={} size={} cards={} rawTotal={} service={}ms (序列化在返回之后，= curl总耗时 - 该值)",
                 jobs.isDedupe(), request.getSize(), jobs.getTotal(), jobs.getRawTotal(), elapsed);
         return Result.success(jobs);
+    }
+
+    /**
+     * T191：两个新参数的入参校验。
+     *
+     * <p><b>400 走本项目主口径</b>：HTTP 200 + body 里 {@code code=400} + 说明文案
+     * （与 {@link #credibilityBatch} 的 400、以及 401/403/429 一致）。
+     * 前端 axios 只在 HTTP ≥ 400 时 reject，走主口径这句说明才能原样显示给用户。
+     *
+     * <p>两条都是「拒绝」而不是「静默忽略」：
+     * <ul>
+     *   <li>非法天数若被忽略，用户以为选了「最近 14 天」，看到的却是全量；</li>
+     *   <li>未知省份若被展开成空集合，SQL 不拼条件，同样会返回全量 ——
+     *       「筛了个不存在的省，结果一条没少」比报错更难查。</li>
+     * </ul>
+     *
+     * @return 错误文案；{@code null} 表示校验通过
+     */
+    private String validateT191Filters(JobQueryRequest request) {
+        Integer days = request.getPublishedWithinDays();
+        if (days != null && days != 7 && days != 14 && days != 30) {
+            return "publishedWithinDays 只允许 7 / 14 / 30，收到 " + days;
+        }
+        String province = request.getProvince();
+        if (province != null && !province.isBlank()
+                && !ProvinceCityCatalog.isKnownProvince(province)) {
+            return "未知省份：" + province.trim() + "（应为 34 个省级行政区全称之一，如 广东省）";
+        }
+        return null;
+    }
+
+    /**
+     * T201：{@code keywordScope} 白名单校验。
+     *
+     * <p>不传 / 空串放行（Service 归一成 {@code all}，与改造前一致）。
+     * 只认 {@code title / title_company / all} 三个字面量，大小写不敏感。
+     *
+     * @return 错误文案；{@code null} 表示校验通过
+     */
+    private String validateT201Params(JobQueryRequest request) {
+        String scope = request.getKeywordScope();
+        if (scope != null && !scope.isBlank()
+                && !RelevanceMatcher.KeywordScope.isValid(scope)) {
+            return "keywordScope 只允许 title / title_company / all，收到 " + scope;
+        }
+        return null;
     }
 
     /**

@@ -3,6 +3,7 @@ package com.smartrecruit.job.cache;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.smartrecruit.job.dto.JobQueryRequest;
+import com.smartrecruit.job.util.RelevanceMatcher;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.redis.core.StringRedisTemplate;
@@ -37,8 +38,19 @@ import java.util.concurrent.TimeUnit;
 @RequiredArgsConstructor
 public class JobCacheService {
 
-    /** 筛选项：字典类数据，几乎不变（实测 145ms/次）。 */
-    public static final String K_FILTER_OPTIONS = "job:filter-options";
+    /**
+     * 筛选项：字典类数据，几乎不变（实测 145ms/次）。
+     *
+     * <p><b>T191 升到 :v2</b>：本单给 {@code FilterOptionsResponse} 追加了 {@code provinces}，
+     * 而旧 key 里缓存的是没有这个字段的旧 JSON（TTL 30 分钟，且 T142 起入库不再删它）。
+     * 沿用旧 key 的话，反序列化出来的 {@code provinces} 是 null，新前端第一行「省」会空着，
+     * 而且靠等 TTL 过期也不可控。换 key 是一次性的、无需遍历删旧 key 的做法。
+     *
+     * <p><b>T192 升到 :v3</b>：本单又追加了 {@code regionCounts}（原值 → 岗位数）。
+     * 理由同上 —— 旧 {@code :v2} 缓存里的对象没有这个字段，反序列化后是 null，
+     * 前端会退回内置快照，数字不再随入库更新。旧 key 让它自然过期即可，不用遍历删除。
+     */
+    public static final String K_FILTER_OPTIONS = "job:filter-options:v3";
     /** 可信度统计：任务1 之后已经很快，这层只是给"多人同时刷统计页"兜底。 */
     public static final String K_CREDIBILITY_STATS = "job:credibility-stats";
     /**
@@ -157,9 +169,10 @@ public class JobCacheService {
     /**
      * T146 任务2：列表缓存键。
      *
-     * <p>必须包含<b>全部</b>影响结果的输入（page/size/keyword/city/district/experience/
-     * salary/education/industry/companyScale/employerType/credibilityLevel/source/dedupe/sortBy）
-     * + {@code poolVersion}。任何一项不同都必须得到不同的 key —— 否则不同查询会串。
+     * <p>必须包含<b>全部</b>影响结果的输入（page/size/keyword/province/city/district/experience/
+     * salary/education/industry/companyScale/employerType/credibilityLevel/source/dedupe/sortBy/
+     * publishedWithinDays）+ {@code poolVersion}。任何一项不同都必须得到不同的 key
+     * —— 否则不同查询会串。
      *
      * <p>用 JSON 序列化这个参数元组：天然处理特殊字符（keyword 里可能含 &/空格），
      * 且"不同元组 → 不同串"由 Jackson 保证，不依赖人工拼分隔符。
@@ -190,6 +203,20 @@ public class JobCacheService {
             tuple.put("so", blank(req.getSource()));
             tuple.put("de", req.getDedupe() == null ? "T" : req.getDedupe());
             tuple.put("sb", blank(req.getSortBy()));
+            // T191：两个新筛选维度必须进 key，否则「不带时间」与「最近 30 天」、
+            // 「未选省」与「广东省」会共用同一份缓存，页面 total 会串。
+            // 顺带一提：这两个键一加，所有列表 key 的结构都变了，
+            // 于是 T191 的 district 去后缀容错也不会命中旧语义的缓存。
+            tuple.put("pr", blank(req.getProvince()));
+            tuple.put("pd", req.getPublishedWithinDays() == null ? "" : req.getPublishedWithinDays());
+            // T201：三个新参数会改变 WHERE / 排序 / 响应字段，不进 key 就会串：
+            // 「不看标记」的管理端请求会命中「带标记」的普通响应，或 title 范围
+            // 命中 all 范围的缓存。ks 归一后，"不传"与"传 all"共键（语义相同）。
+            RelevanceMatcher.KeywordScope scope =
+                    RelevanceMatcher.KeywordScope.from(req.getKeywordScope());
+            tuple.put("ks", (scope == null ? RelevanceMatcher.KeywordScope.ALL : scope).value());
+            tuple.put("ot", Boolean.TRUE.equals(req.getOnlyTitleMatch()));
+            tuple.put("if", Boolean.TRUE.equals(req.getIncludeFiltered()));
             tuple.put("pv", poolVersion);
             return K_LIST_PREFIX + objectMapper.writeValueAsString(tuple);
         } catch (Exception e) {

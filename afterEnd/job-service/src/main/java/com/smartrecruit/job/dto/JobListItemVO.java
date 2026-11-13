@@ -114,5 +114,27 @@ public class JobListItemVO {
      * <p>{@code groupCount == 1} 时为空列表（不返回 null，前端少一处判空）。
      */
     private java.util.List<JobDuplicateVO> duplicates;
+
+    // ==================== T201：每条结果的命中字段判定（不删结果） ====================
+
+    /**
+     * 命中的字段档位：{@code title} / {@code title_company} / {@code description}。
+     *
+     * <p>标题命中优先（见 {@code RelevanceMatcher}）。没搜关键词时为 {@code null}
+     * —— 此时不做相关性判定，列表行为与改造前逐字一致。
+     * 注意这是<b>结果</b>上的判定，与请求参数 {@code keywordScope}（查询范围）同名但不同义。
+     */
+    private String matchScope;
+
+    /** 相关性：{@code high}（标题命中）/ {@code medium}（公司名）/ {@code low}（仅内容）。 */
+    private String relevance;
+
+    /**
+     * 标题规则标记，命中时为固定值 {@code title_blacklist}。
+     *
+     * <p><b>只有请求带 {@code includeFiltered=true} 才填</b>（普通用户默认看不到），
+     * 但无论填不填，这条岗位都<b>照常返回</b> —— 本单没有按规则删结果的分支。
+     */
+    private String filteredReason;
 }
 

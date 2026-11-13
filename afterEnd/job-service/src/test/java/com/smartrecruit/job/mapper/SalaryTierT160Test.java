@@ -334,7 +334,7 @@ class SalaryTierT160Test {
     /** 走真实 mapper 的一次五档查询。keyword/city/... 全部不传，只带 salary。 */
     private static List<Job> query(String salary, boolean numeric, boolean overlap) {
         return mapper.selectAllMatching(null, null, null, null, salary, null, null, null, null,
-                null, false, numeric, overlap);
+                null, false, numeric, overlap, null, null, null, false);
     }
 
     private static List<Long> idsOf(List<Job> jobs) {

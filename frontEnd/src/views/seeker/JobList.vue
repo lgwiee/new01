@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { getJobList, getFilterOptions, getJobDetail, getJobCredibility, getMyOfflineReport, reportJobOffline } from '@/api/job'
@@ -11,6 +11,11 @@ import CompanyVerifyPanel from '@/components/business/CompanyVerifyPanel.vue'
 import LinkCheckPanel from '@/components/business/LinkCheckPanel.vue'
 // T190 ⑤：展示映射统一到 utils/jobDisplay.js
 import { sourceLabelForList as sourceLabel, credibilityClass } from '@/utils/jobDisplay'
+// T192：官方行政区划是唯一显示源；DB 原值只用于计数与映射，不再直接显示。
+import {
+  aggregateRegionCounts, resolveRawCity, cityOptionsOf, districtOptionsOf,
+  hotCityOptions as buildHotCityOptions
+} from '@/utils/officialRegions'
 import {
   Search,
   Location,
@@ -52,6 +57,10 @@ const expandedIds = ref(new Set())
 // 筛选状态
 const activeFilters = ref({
   industry: '',
+  // T191：省 → 市 → 区三级 + 时间筛选。province 是省级行政区全称（广东省），
+  // publishedWithinDays 是 '7' / '14' / '30' / ''（不限）。
+  province: '',
+  publishedWithinDays: '',
   city: '',
   // T72 §3：二级「下级地区」。存的是 **job.city 原值**（东莞南城街道 / 长沙县），
   // 原样回传给后端做前缀匹配。只有选中了某个城市之后再点地区才会被赋值。
@@ -69,6 +78,18 @@ const activeFilters = ref({
   source: ''
 })
 const searchKeyword = ref('')
+
+// ==================== T201：搜索相关性「判定 + 标记 + 排序 + 可选筛选」 ====================
+// 搜索范围：all（默认，= 改造前的三字段 OR，结果集一条不少）/ title / title_company。
+// 刻意不把默认改成 title —— 本单不删结果，只给每条结果加 matchScope/relevance 并排序。
+const searchScope = ref('all')
+// 「只看标题命中」：默认不勾 = 全部显示。勾上才是用户主动发起的可选筛选。
+const onlyTitleMatch = ref(false)
+// 后端返回的**行口径**统计（岗位条数）。注意不是分页 total：
+// total 从 T117 起是聚合后的卡片数，两种口径不能直接相减。
+const titleHitCount = ref(0)
+const contentOnlyCount = ref(0)
+
 const filterInput = ref({
   industry: '', city: '', experience: '', salary: '', education: '', companyScale: '',
   employerType: '', credibilityLevel: '', source: ''
@@ -77,6 +98,8 @@ const filterInput = ref({
 // 筛选选项（从接口获取）
 const filterOptions = ref({
   industry: [],
+  // T191：34 个省级行政区 [{name, cities}]。旧 city / districtsByCity 原样保留。
+  provinces: [],
   city: [],
   // T72 §3：二级下级地区，key = 一级城市，value = 该城市的下级地区原值数组（按岗位数倒序）。
   // 一次拿全，点开城市时本地取用，不再打请求。
@@ -90,7 +113,11 @@ const filterOptions = ref({
   source: []
 })
 
-// 获取筛选选项
+// T192：DB 原值 → 在招岗位数。后端 filter-options 追加的字段（旧字段一个没删）。
+// 名字来自官方表，数字来自这里 —— 两者分工就是本单的核心边界。
+// 旧实例/旧缓存没给这个字段时保持 null，aggregateRegionCounts 会退回内置 DB 快照，
+// 页面不会因此空掉（但数字是 2026-11-09 的快照，报告里如实标注）。
+const regionCounts = ref(null)
 // T143 §5 排查结论：这里**不需要**请求序号 —— 它只有 onMounted 一个调用点，
 // 页面生命周期内不会再发第二次，不存在"旧响应盖新结果"的前提。
 // （它内部的 withTimeout 是"不等了"，不是"取消了"，迟到的数据仍会赋值；
@@ -100,9 +127,10 @@ async function fetchFilterOptions() {
     // T91 任务3：3s 不回来就先放弃等它（页面主体是列表，不能让选项卡住整页）
     const res = await withTimeout(getFilterOptions(), 3000, '筛选选项')
     filterOptions.value = res.data || {
-      industry: [], city: [], districtsByCity: {}, experience: [], salary: [], education: [],
+      industry: [], provinces: [], city: [], districtsByCity: {}, experience: [], salary: [], education: [],
       companyScale: [], employerType: [], credibilityLevel: [], source: []
     }
+    regionCounts.value = res.data?.regionCounts || null
   } catch (e) {
     console.error('获取筛选选项失败', e)
   }
@@ -175,6 +203,135 @@ function toggleGroup(key) {
  * （{@code setFilter} 也是"再点一次取消"），城市这一组不能例外，
  * 否则同一根筛选栏里会出现两种取消方式。
  */
+// ==================== T191：省 → 市 → 区三级 + URL 同步 ====================
+// 三行标签条：省（34 个，横向滚动）→ 该省的市 → 该市的区。
+// 任一级清空都要把下级一起重置，否则会拼出「省 A + 城市 B 的地区」这种无主条件。
+
+/** 时间筛选固定枚举。空串 = 不限，不写进 URL。 */
+const TIME_FILTER_OPTIONS = [
+  { value: '', label: '不限' },
+  { value: '30', label: '最近30天' },
+  { value: '14', label: '最近14天' },
+  { value: '7', label: '最近7天' }
+]
+/** 悬停说明：口径必须写清，否则「最近 30 天」会被理解成「系统什么时候采到的」。 */
+const TIME_FILTER_TIP = '按岗位在招聘平台的发布时间（published_at）筛选，不是本系统的采集时间或更新时间；发布时间为空的岗位不参与。'
+
+// ==================== T192：官方行政区划三级（显示源唯一） ====================
+// T191 的 bug：未选省时市行 = visibleOptions('city')，而 filterOptions.city 是
+// DB DISTINCT 后的原值（68 个，含「佛山顺德区 / 合肥高新区 / 内江市中区」），
+// 于是区县和开发区被当成城市铺给用户，还带一个「收起 ▴」。
+//
+// 现在三级全部由 utils/officialRegions.js 的官方表驱动：
+//   省行 = 34 个省级行政区；市行 = 该省官方地级市 ∩ DB 有岗位；
+//   区行 = 该市官方区县 ∩ DB 有岗位；数字来自 regionCounts（DB 原值计数）。
+// filterOptions.city / districtsByCity 仍在响应里（T191 旧字段不破），
+// 但本页不再拿它们当标签文字 —— DB 原值只用于计数与映射。
+
+/** 官方三级树（带每个节点的岗位数）。computed 缓存，切省切市不重算全量映射。 */
+const regionData = computed(() => aggregateRegionCounts(regionCounts.value))
+
+/** 省行：34 个省级行政区，带岗位数。 */
+const provinceOptions = computed(() => regionData.value.tree)
+
+const provinceNode = computed(() =>
+  provinceOptions.value.find((x) => x.name === activeFilters.value.province) || null
+)
+
+/** 选省后市行：官方地级市 ∩ DB，按岗位数倒序（广东省 = 广州 304 / 深圳 170 / …）。 */
+const provinceCityOptions = computed(() => cityOptionsOf(provinceNode.value))
+
+/** 当前选中的市节点；未选省或自定义城市时为 null，区行随之不出现。 */
+const cityNode = computed(() =>
+  provinceNode.value?.cities.find((c) => c.name === activeFilters.value.city) || null
+)
+
+/** 选市后区行：官方区县 ∩ DB，每项 {name, value, count}；value 是回传后端的 DB 原值。 */
+const districtOptions = computed(() => districtOptionsOf(cityNode.value))
+
+/** 未选省时的热门 Top10 官方地级市（绝不含区县/新区/开发区串）。 */
+const hotCityOptions = computed(() => buildHotCityOptions(regionData.value.tree))
+
+/** 点省。再点已选中的省 / 点「全部地区」= 取消，并把市、区一并清空。 */
+function pickProvince(name) {
+  if (activeFilters.value.province === name) {
+    activeFilters.value.province = ''
+  } else {
+    activeFilters.value.province = name
+  }
+  activeFilters.value.city = ''
+  activeFilters.value.district = ''
+  currentPage.value = 1
+  fetchJobs()
+}
+
+/**
+ * T192：点下方「热门城市」。
+ * 同时把省和市写进 activeFilters —— 三级联选里「市」必须挂在某个省下面，
+ * 只设 city 会让省行仍是「全部地区」、市行又不显示该市，用户看不到选中态。
+ * 两个字段一起写，URL 同步（T191）自然带上 province + city。
+ */
+function pickHotCity(hot) {
+  activeFilters.value.province = hot.province
+  activeFilters.value.city = hot.city
+  activeFilters.value.district = ''
+  currentPage.value = 1
+  fetchJobs()
+}
+
+/** 点时间单选。「不限」和再点同一项都回到不筛。 */
+function pickTime(value) {
+  activeFilters.value.publishedWithinDays =
+    activeFilters.value.publishedWithinDays === value ? '' : value
+  currentPage.value = 1
+  fetchJobs()
+}
+
+// ---- URL 同步：刷新 / 浏览器返回 / 分享链接都能还原 ----
+const T191_QUERY_KEYS = ['province', 'city', 'district', 'publishedWithinDays']
+
+/** 把三级地区 + 时间写进 URL；其它 query（q / open / T190 弹窗深链）原样保留。 */
+function syncUrl() {
+  const q = { ...route.query }
+  let changed = false
+  for (const key of T191_QUERY_KEYS) {
+    const v = activeFilters.value[key] || ''
+    if (v) {
+      if (q[key] !== v) { q[key] = v; changed = true }
+    } else if (q[key] !== undefined) {
+      delete q[key]; changed = true
+    }
+  }
+  if (changed) router.replace({ path: route.path, query: q })
+}
+
+/** 开局从 URL 回填；非法天数直接忽略（后端只认 7/14/30）。 */
+function applyUrlFilters() {
+  const q = route.query
+  if (q.province) activeFilters.value.province = String(q.province)
+  if (q.city) activeFilters.value.city = String(q.city)
+  if (q.district) activeFilters.value.district = String(q.district)
+  if (q.publishedWithinDays && ['7', '14', '30'].includes(String(q.publishedWithinDays))) {
+    activeFilters.value.publishedWithinDays = String(q.publishedWithinDays)
+  }
+}
+
+// 筛选状态一变就同步 URL（一处收口，省得每个 pickXxx 里都记得写一遍）
+watch(activeFilters, () => syncUrl(), { deep: true })
+
+// 浏览器前进/后退：query 变了但本地 state 没变时回填并重查。
+// syncUrl 自己写的 query 与 state 一致 ⇒ diff 为 false ⇒ 直接 return，不会来回打请求。
+watch(() => route.query, (q) => {
+  const next = {}
+  for (const key of T191_QUERY_KEYS) next[key] = q[key] ? String(q[key]) : ''
+  const cur = activeFilters.value
+  const diff = T191_QUERY_KEYS.some((k) => (cur[k] || '') !== (next[k] || ''))
+  if (!diff) return
+  for (const key of T191_QUERY_KEYS) cur[key] = next[key]
+  currentPage.value = 1
+  fetchJobs()
+})
+
 function pickCity(city) {
   if (activeFilters.value.city === city) {
     activeFilters.value.city = ''
@@ -196,19 +353,15 @@ function pickDistrict(district) {
   fetchJobs()
 }
 
-/** 某城市的下级地区原值数组（接口没给或该城市没有下级地区时返回空数组）。 */
-function districtOptions(city) {
-  return filterOptions.value.districtsByCity?.[city] || []
-}
+// T192：区行选项改成上面的 districtOptions computed（官方区县 + 岗位数），
+// 不再读 filterOptions.districtsByCity 的 DB 原值。
+// 下面这个函数只留给「已选条件 chips」做展示兜底：从旧书签/URL 带进来的
+// district 仍是 DB 原值，chips 上要显示成官方名（见 activeFilterChips）。
 
 /**
- * 二级项的**显示名**：去掉城市前缀。
- *
- * <p>接口给的是原值（{@code 东莞南城街道}），直接摆出来会把城市名重复一遍
- * （一级已经写了"东莞"，二级又写"东莞南城街道"）。
- *
- * <p>但去前缀后剩余不足 2 个字时，保留原值 —— 例：{@code 长沙县} 去掉「长沙」只剩
- * 一个「县」字，孤零零一个"县"读不懂，显示成「长沙县」反而清楚。
+ * 从 DB 原值里剥出地区片段，供 chips 兜底显示。
+ * 正常路径下 chips 优先用 resolveRawCity(value).district（官方名）。
+ * 去前缀后剩余不足 2 个字时保留原值（如「长沙县」去掉「长沙」只剩「县」）。
  * 这只是展示，回传给后端的始终是原值（见 activeFilters.district）。
  */
 function districtLabel(city, district) {
@@ -317,7 +470,14 @@ async function fetchJobs() {
       page: currentPage.value,
       size: pageSize.value,
       keyword: searchKeyword.value || undefined,
+      // T201：范围默认 all；「只看标题命中」只有勾选时才传，默认全部显示。
+      // 不写进 URL（T191 的 syncUrl 只管省/市/区/时间），避免碰那批未提交改动。
+      keywordScope: searchScope.value || 'all',
+      onlyTitleMatch: onlyTitleMatch.value || undefined,
       industry: activeFilters.value.industry || undefined,
+      // T191：省 + 平台发布时间。都不传时后端不拼任何 SQL，旧行为不变。
+      province: activeFilters.value.province || undefined,
+      publishedWithinDays: activeFilters.value.publishedWithinDays || undefined,
       city: activeFilters.value.city || undefined,
       // T72 §3：二级地区，原值（东莞南城街道）。后端对它做前缀匹配，不与 city 拼接。
       district: activeFilters.value.district || undefined,
@@ -338,6 +498,9 @@ async function fetchJobs() {
     // T117：库里总条数要用 rawTotal（聚合前行数）—— 用 total 会让"库里有 N 条岗位"
     // 这个文案凭空变少几百，而用户会以为数据丢了。
     if (!hasAnyFilter()) globalJobTotal.value = res.data.rawTotal ?? total.value
+    // T201：行口径统计，供结果头部那句「标题命中 N 条 · 仅内容命中 M 条」。
+    titleHitCount.value = res.data.titleHitCount ?? 0
+    contentOnlyCount.value = res.data.contentOnlyCount ?? 0
     // 换页/换筛选后收起所有展开区：上一页展开的那张卡已经不在这一页了
     expandedIds.value = new Set()
   } catch (e) {
@@ -348,6 +511,9 @@ async function fetchJobs() {
     console.error('获取职位列表失败', e)
     jobs.value = []
     total.value = 0
+    // T201：请求失败时统计不能留着上一次的旧数字，否则会显示"标题命中 923 条"却是空列表。
+    titleHitCount.value = 0
+    contentOnlyCount.value = 0
     loadError.value = pickListError(e)
   } finally {
     // T143：只有最新那次请求有权关掉骨架屏。
@@ -426,14 +592,16 @@ const filterGroupTotal = computed(() => {
   return ['industry', 'city', 'experience', 'education',
     'companyScale', 'employerType', 'credibilityLevel', 'source']
     .filter((k) => Array.isArray(o[k]) && o[k].length > 0)
-    .length
+    .length + 1   // T191：发布时间是固定枚举，恒有一组（不依赖 filterOptions）
 })
 
 /** chip 里的分组前缀。取短词 —— 收起态这一行要塞下多个条件，长名字会把行撑爆。 */
 const FILTER_CHIP_LABELS = {
   industry: '行业',
+  province: '省份',
   city: '城市',
   district: '地区',
+  publishedWithinDays: '发布时间',
   experience: '经验',
   salary: '薪资',
   education: '学历',
@@ -460,8 +628,11 @@ const activeFilterChips = computed(() =>
       label: key === 'source'
         ? (sourceLabel(value) || value)
         : key === 'district'
-          ? districtLabel(activeFilters.value.city, value)
-          : value
+          // T192：优先给官方区县名（天河区），不要再把 DB 原值片段「天河」摆到 chip 上
+          ? (resolveRawCity(value).district || districtLabel(activeFilters.value.city, value))
+          : key === 'publishedWithinDays'
+            ? (TIME_FILTER_OPTIONS.find((o) => o.value === value)?.label || value)
+            : value
     }))
 )
 
@@ -473,10 +644,14 @@ const activeFilterChips = computed(() =>
  * 其余维度走 setFilter —— 它对同一个值再作用一次就是取消。
  */
 function removeFilterChip(chip) {
-  if (chip.key === 'city') {
+  if (chip.key === 'province') {
+    pickProvince('')          // 清空省必须连市、区一起重置
+  } else if (chip.key === 'city') {
     pickCity(chip.value)
   } else if (chip.key === 'district') {
     pickDistrict(chip.value)
+  } else if (chip.key === 'publishedWithinDays') {
+    pickTime('')
   } else {
     setFilter(chip.key, chip.value)
   }
@@ -491,10 +666,15 @@ function setFilter(key, value) {
 /** 只重置筛选与关键词状态，**不发请求** —— 给需要"重置 + 换条件"的调用方用。 */
 function resetFilterState() {
   activeFilters.value = {
-    industry: '', city: '', district: '', experience: '', education: '', companyScale: '',
+    industry: '', province: '', publishedWithinDays: '', city: '', district: '',
+    experience: '', education: '', companyScale: '',
     employerType: '', credibilityLevel: '', source: ''
   }
   searchKeyword.value = ''
+  // T201：「清除筛选」把两个搜索偏好也回默认（全文 / 不勾），
+  // 否则用户清完关键词还留着「只看标题命中」，下次搜索会莫名其妙少结果。
+  searchScope.value = 'all'
+  onlyTitleMatch.value = false
   // T72 §3：district 也在上面一并清空 —— 二级行由 city 驱动，city 清了二级自然收起
   currentPage.value = 1
 }
@@ -528,6 +708,22 @@ function handleSearch() {
  */
 function handleClear() {
   searchKeyword.value = ''
+  currentPage.value = 1
+  fetchJobs()
+}
+
+/**
+ * T201：切换「搜索范围」。回第 1 页重查 —— 换了范围还停在第 8 页，
+ * 用户会看到一片空白并以为数据被删了。
+ * 默认 all 与改造前的结果集完全一致，只是多了判定字段和相关性排序。
+ */
+function handleScopeChange() {
+  currentPage.value = 1
+  fetchJobs()
+}
+
+/** T201：勾/取消「只看标题命中」。取消即恢复全部结果（不删数据）。 */
+function handleOnlyTitleChange() {
   currentPage.value = 1
   fetchJobs()
 }
@@ -966,6 +1162,9 @@ const onNarrowChange = (e) => {
 
 onMounted(() => {
   if (route.query.q) searchKeyword.value = route.query.q
+  // T191：刷新 / 分享链接进来时把三级地区与时间从 URL 还原，
+  // 必须放在 fetchJobs 之前，否则第一次请求发的还是无筛选条件。
+  applyUrlFilters()
   fetchFilterOptions()
   fetchJobs()
   // T190 ②：旧链接 /seeker/jobs/:id 已被重定向成 /seeker/jobs?open=<id>，
@@ -1009,6 +1208,19 @@ onBeforeUnmount(() => {
         <div class="filter-bar">
           <!-- Search -->
           <div class="search-wrap">
+            <!-- T201：搜索范围。默认「全文」= 改造前的三字段 OR，结果集一条不少；
+                 选「标题」才是用户主动收紧范围。本单不做"默认删结果"。 -->
+            <el-select
+              v-model="searchScope"
+              class="search-scope"
+              size="large"
+              placeholder="搜索范围"
+              @change="handleScopeChange"
+            >
+              <el-option label="全文" value="all" />
+              <el-option label="标题" value="title" />
+              <el-option label="标题+公司" value="title_company" />
+            </el-select>
             <el-input
               v-model="searchKeyword"
               placeholder="搜索职位、公司或技能..."
@@ -1086,49 +1298,82 @@ onBeforeUnmount(() => {
                 />
               </div>
 
-              <!-- T72 §3：城市改**两级**。
-                   一级 = 纯城市（后端 CityCatalog 白名单切出来，40 个，按岗位数倒序）；
-                   选中某个城市后，在它下面展开该城市的二级区/镇（默认不展开）。 -->
-              <div v-if="filterOptions.city?.length" class="filter-group">
-                <span class="filter-group__title">城市</span>
-                <button
-                  v-for="loc in visibleOptions('city')"
-                  :key="loc"
-                  class="filter-tag"
-                  :class="{ 'filter-tag--active': activeFilters.city === loc }"
-                  @click="pickCity(loc)"
-                >{{ loc }}</button>
-                <!-- T68/§C：城市一组收起态只铺前 12 个（选中的那个始终可见）。 -->
-                <button
-                  v-if="filterOptions.city.length > COLLAPSE_LIMIT"
-                  class="filter-toggle"
-                  @click="toggleGroup('city')"
-                >{{ expandedGroups.city ? '收起 ▴' : `更多 ${collapsedCount('city')} ▾` }}</button>
+              <!-- T192：官方行政区划三级（省 → 地级市 → 区县）。
+                   显示源只有 utils/officialRegions.js；DB 原值（filterOptions.city /
+                   districtsByCity）只用于计数与映射，不再当标签文字渲染。
+                   未选省：市行只给一句引导，下方单独一行「热门」Top10 官方地级市。
+                   旧接口字段与 T191 的 URL 同步、时间筛选一个没动。 -->
+              <div v-if="provinceOptions.length" class="filter-group filter-group--region">
+                <span class="filter-group__title">地区</span>
+
+                <!-- 第一行：省。34 个横向滚动（标签文字与 T191 逐字一致，不挂数字）。 -->
+                <div class="region-row region-row--province">
+                  <span class="region-row__label">省</span>
+                  <button
+                    class="filter-tag"
+                    :class="{ 'filter-tag--active': !activeFilters.province }"
+                    @click="pickProvince('')"
+                  >全部地区</button>
+                  <button
+                    v-for="p in provinceOptions"
+                    :key="p.name"
+                    class="filter-tag"
+                    :class="{ 'filter-tag--active': activeFilters.province === p.name }"
+                    @click="pickProvince(p.name)"
+                  >{{ p.name }}</button>
+                </div>
+
+                <!-- 第二行：市。选省 = 该省官方地级市 ∩ DB，带岗位数；
+                     未选省 = 不铺任何 DB 原值，只给一句引导（工单截图 1 的 DOM 断言）。 -->
+                <div class="region-row region-row--city">
+                  <span class="region-row__label">市</span>
+                  <template v-if="activeFilters.province">
+                    <button
+                      v-for="c in provinceCityOptions"
+                      :key="c.name"
+                      class="filter-tag"
+                      :class="{ 'filter-tag--active': activeFilters.city === c.name }"
+                      @click="pickCity(c.name)"
+                    >{{ c.name }} <span class="filter-tag__count">{{ c.count }}</span></button>
+                    <span v-if="!provinceCityOptions.length" class="region-row__empty">
+                      该省暂无在招岗位
+                    </span>
+                  </template>
+                  <span v-else class="region-row__hint">先选省份，或点下方热门城市</span>
+                </div>
+
+                <!-- 第三行：区。官方区县 ∩ DB，官方名 + 数字。
+                     value 仍是 DB 原值（广州天河区），后端 districtPrefix 去后缀后
+                     一条 LIKE 覆盖「广州天河 / 广州天河区」两种写法 = 97 条。 -->
+                <div v-if="activeFilters.city && districtOptions.length" class="region-row region-row--district">
+                  <span class="region-row__label">区</span>
+                  <button
+                    v-for="d in districtOptions"
+                    :key="d.value"
+                    class="filter-tag filter-tag--sub"
+                    :class="{ 'filter-tag--active': activeFilters.district === d.value }"
+                    @click="pickDistrict(d.value)"
+                  >{{ d.name }} <span class="filter-tag__count">{{ d.count }}</span></button>
+                </div>
+
+                <!-- 未选省时的热门 Top10：单独一行，不混进「市」行。
+                     标签全是官方地级市短名，绝不会出现 区/县/新区/开发区。 -->
+                <div v-if="!activeFilters.province" class="region-row region-row--hot">
+                  <span class="region-row__label">热门</span>
+                  <button
+                    v-for="h in hotCityOptions"
+                    :key="`${h.province}-${h.city}`"
+                    class="filter-tag"
+                    @click="pickHotCity(h)"
+                  >{{ h.city }} <span class="filter-tag__count">{{ h.count }}</span></button>
+                </div>
+
                 <input
                   v-model="filterInput.city"
                   class="filter-input"
-                  placeholder="自定义..."
+                  placeholder="自定义城市..."
                   @keyup.enter="applyCustomFilter('city')"
                 />
-
-                <!-- T72 §3：二级下级地区。只有选中了城市才出现（见 pickCity）。
-                     标签显示名去掉了城市前缀（东莞南城街道 → 南城街道），
-                     但点下去回传的是**原值**，后端据此做前缀匹配。 -->
-                <div
-                  v-if="activeFilters.city && districtOptions(activeFilters.city).length"
-                  class="filter-subgroup"
-                >
-                  <span class="filter-subgroup__title">
-                    {{ activeFilters.city }} · 下级地区
-                  </span>
-                  <button
-                    v-for="d in districtOptions(activeFilters.city)"
-                    :key="d"
-                    class="filter-tag filter-tag--sub"
-                    :class="{ 'filter-tag--active': activeFilters.district === d }"
-                    @click="pickDistrict(d)"
-                  >{{ districtLabel(activeFilters.city, d) }}</button>
-                </div>
               </div>
 
               <div class="filter-group">
@@ -1234,6 +1479,21 @@ onBeforeUnmount(() => {
                 >{{ sourceLabel(src) || src }}</button>
               </div>
 
+              <!-- T191：按平台发布时间筛选。放在筛选条末尾，
+                   文案与悬停说明都写清口径（published_at，不是采集/更新时间）。 -->
+              <div class="filter-group">
+                <span class="filter-group__title">发布时间</span>
+                <button
+                  v-for="opt in TIME_FILTER_OPTIONS"
+                  :key="opt.value"
+                  class="filter-tag"
+                  :class="{ 'filter-tag--active': activeFilters.publishedWithinDays === opt.value }"
+                  :title="TIME_FILTER_TIP"
+                  @click="pickTime(opt.value)"
+                >{{ opt.label }}</button>
+                <span class="filter-time-note" :title="TIME_FILTER_TIP">按平台发布时间</span>
+              </div>
+
               <button
                 v-if="activeFilterCount > 0"
                 class="clear-btn"
@@ -1253,6 +1513,19 @@ onBeforeUnmount(() => {
     <!-- Job List -->
     <section class="job-list-section">
       <div class="container">
+        <!-- T201：相关性统计 + 可选筛选。
+             这两个数字是「岗位条数（行口径）」，不是分页 total（T117 聚合后的卡片数）；
+             默认不勾 = 一条结果都不删，只是把标题命中的排在前面。 -->
+        <div v-if="searchKeyword.trim()" class="relevance-bar">
+          <span class="relevance-bar__stat">
+            标题命中 <b>{{ titleHitCount }}</b> 条 · 仅内容命中 <b>{{ contentOnlyCount }}</b> 条
+          </span>
+          <el-checkbox
+            v-model="onlyTitleMatch"
+            class="relevance-bar__switch"
+            @change="handleOnlyTitleChange"
+          >只看标题命中</el-checkbox>
+        </div>
         <!-- Loading：T91 任务2 骨架屏。
              原来是「转圈 + 加载中...」——列表区高度瞬间塌成一小块，数据回来又撑开，
              整页抖一下。骨架屏用跟卡片一样的网格占位，高度不跳。 -->
@@ -1902,15 +2175,47 @@ onBeforeUnmount(() => {
   box-shadow: 0 1px 3px rgba(0,0,0,0.04);
 }
 
+/* T201：搜索框旁多了「搜索范围」下拉，容器改横向 flex。 */
 .search-wrap {
-  max-width: 480px;
+  max-width: 640px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.search-scope {
+  width: 128px;
+  flex: 0 0 128px;
 }
 
 .search-input {
+  flex: 1 1 auto;
+  min-width: 0;
   --el-input-bg-color: #fafaf9;
   --el-input-border-color: #e7e5e4;
   --el-input-hover-border-color: #d6d3d1;
   --el-input-focus-border-color: #f97316;
+}
+
+/* T201：结果头部的相关性统计行 + 「只看标题命中」开关 */
+.relevance-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 16px;
+  padding: 10px 16px;
+  background: #fff7ed;
+  border: 1px solid #fed7aa;
+  border-radius: 10px;
+  color: #7c2d12;
+  font-size: 14px;
+}
+
+.relevance-bar__stat b {
+  color: #c2410c;
+  font-weight: 600;
 }
 
 :deep(.search-input .el-input__wrapper) {
@@ -3256,5 +3561,57 @@ onBeforeUnmount(() => {
   background: #fff;
   color: #57534e;
   border: 1px solid #e7e5e4;
+}
+
+/* ===== T191：地区三级标签条 + 时间筛选 =====
+   .filter-group 本来就有 flex-wrap: wrap（T68/§C 修的），
+   region-row 用 width:100% 各自占一行，不需要覆盖 flex-direction。 */
+.region-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  width: 100%;
+  padding: 2px 0;
+}
+/* 第一行 34 个省：横向滚动，不把筛选栏撑成十几行 */
+.region-row--province {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  padding-bottom: 6px;
+  scrollbar-width: thin;
+}
+.region-row--province .filter-tag { flex: 0 0 auto; white-space: nowrap; }
+.region-row__label {
+  flex: 0 0 auto;
+  min-width: 18px;
+  color: #94a3b8;
+  font-size: 12px;
+  font-weight: 600;
+}
+.region-row__empty { color: #94a3b8; font-size: 12px; }
+/* T192：市/区/热门标签上的岗位数。数字比文字淡一档，但仍在标签内可读，
+   不与「收起 ▴」这类操作按钮混淆（它是 span，不是 button.filter-tag）。 */
+.filter-tag__count {
+  margin-left: 2px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #64748b;
+  font-variant-numeric: tabular-nums;
+}
+.filter-tag--active .filter-tag__count { color: inherit; opacity: 0.8; }
+.region-row__hint {
+  color: #94a3b8;
+  font-size: 12px;
+  padding: 2px 4px;
+}
+.region-row--hot { padding-top: 4px; }
+.region-row--hot .region-row__label { color: #cbd5e1; }
+.filter-time-note {
+  color: #94a3b8;
+  font-size: 12px;
+  margin-left: 4px;
+  border-bottom: 1px dotted #cbd5e1;
+  cursor: help;
 }
 </style>

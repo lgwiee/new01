@@ -36,19 +36,25 @@ import com.smartrecruit.job.employer.EmployerTypeConstants;
 import com.smartrecruit.job.employer.EmployerTypeResult;
 import com.smartrecruit.job.entity.Job;
 import com.smartrecruit.job.entity.JobSkill;
+import com.smartrecruit.job.entity.TitleFilterRule;
 import com.smartrecruit.job.exception.OfflineSweepGuardException;
 import com.smartrecruit.job.mapper.JobMapper;
 import com.smartrecruit.job.mapper.JobSkillMapper;
 import com.smartrecruit.job.mapper.NotificationMapper;
 import com.smartrecruit.job.mapper.SkillTagMapper;
 import com.smartrecruit.job.mapper.SpiderLogMapper;
+import com.smartrecruit.job.mapper.TitleFilterRuleMapper;
 import com.smartrecruit.job.service.JobService;
 import com.smartrecruit.job.util.CityCatalog;
 import com.smartrecruit.job.util.FreshnessUtils;
 import com.smartrecruit.job.util.JobDescriptionParser;
 import com.smartrecruit.job.util.JobListAggregator;
+import com.smartrecruit.job.util.OfficialRegionCatalog;
+import com.smartrecruit.job.util.ProvinceCityCatalog;
 import com.smartrecruit.job.util.RefreshConstants;
 import com.smartrecruit.job.util.RefreshKeywordExtractor;
+import com.smartrecruit.job.util.RelevanceMatcher;
+import com.smartrecruit.job.util.TitleFlagMatcher;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
@@ -95,6 +101,8 @@ public class JobServiceImpl implements JobService {
     private final CredibilityPersistenceService credibilityPersistence;
     /** T92：筛选项与统计的缓存（Redis 不可用时自动退化成不缓存）。 */
     private final JobCacheService jobCache;
+    /** T201：标题标记规则（只读；表未建时降级成"无规则"，不让列表接口 500）。 */
+    private final TitleFilterRuleMapper titleFilterRuleMapper;
 
     // ==================== T146：列表优化开关与缓存 ====================
 
@@ -159,6 +167,26 @@ public class JobServiceImpl implements JobService {
     private final AtomicLong listCacheHits = new AtomicLong();
     private final AtomicLong listCacheMisses = new AtomicLong();
 
+    /**
+     * T191：把 {@code province} 展开成该省的城市集合，交给 SQL 走<b>前缀 OR</b>。
+     *
+     * <p>返回 {@code null} = 没选省（SQL 不拼任何条件，行为与改前逐字一致）。
+     * 返回<b>空集合</b> = 选了一个已知但库里暂无岗位的省 —— 这个区别很重要：
+     * 若空集合也让 SQL「不拼条件」，用户筛「西藏自治区」会得到全量 1958 条，
+     * 比报错还难查。XML 里对空集合显式拼 {@code AND 1 = 0}。
+     *
+     * <p>未知省正常由 Controller 挡成 400；这里仍兜一层空集合（service 也可能被
+     * 内部调用方直接调到），保证任何路径都不会「筛了等于没筛」。
+     */
+    private List<String> provinceCitiesOf(JobQueryRequest request) {
+        String province = blankToNull(request.getProvince());
+        if (province == null) {
+            return null;
+        }
+        List<String> cities = ProvinceCityCatalog.citiesOf(province);
+        return cities == null ? List.of() : cities;
+    }
+
     @Override
     public JobListPageVO searchJobs(JobQueryRequest request) {
         int pageNo = Math.max(1, request.getPage() != null ? request.getPage() : 1);
@@ -198,10 +226,145 @@ public class JobServiceImpl implements JobService {
             result = searchJobsDeduped(request, pageNo, size);
         }
 
+        // T201：当前页逐条判定 + 行口径统计 + 请求回显。
+        // 必须在写缓存之前做，否则缓存里存的是没有 matchScope/relevance 的旧对象；
+        // 缓存 key 已含三个新参数（JobCacheService.listCacheKey），不同口径不会串。
+        decorateT201(result, request);
+
         if (cacheKey != null) {
             jobCache.set(cacheKey, result, Duration.ofSeconds(listCacheTtlSeconds));
         }
         return result;
+    }
+
+    // ==================== T201：相关性判定 / 标记 / 统计 ====================
+
+    /**
+     * 归一 keywordScope：没传 / 空串 / 非法值都按 {@code all}。
+     * Controller 已把非法值挡成 400，这里是 Service 被内部调用方直接调到时的兜底。
+     */
+    private static String t201Scope(JobQueryRequest request) {
+        RelevanceMatcher.KeywordScope scope =
+                RelevanceMatcher.KeywordScope.from(request.getKeywordScope());
+        return (scope == null ? RelevanceMatcher.KeywordScope.ALL : scope).value();
+    }
+
+    /** 「只看标题命中」：null / false 都按 false（默认全部显示，一行不删）。 */
+    private static Boolean t201OnlyTitle(JobQueryRequest request) {
+        return Boolean.TRUE.equals(request.getOnlyTitleMatch());
+    }
+
+    /**
+     * 聚合路径的组顺序：相关性 rank 升序 → 原来的 {@code published_at DESC, id DESC}。
+     * 没搜关键词时直接返回原排序键，行为逐字不变。
+     *
+     * <p>注意 {@code selectAggRows} 只取 7 个轻列、没有 description：
+     * 这不影响判定 —— WHERE 保证命中行至少命中一个字段，title/company 都没命中
+     * 的那批必然是 description 命中，{@code rankOf} 会正确落到 low(2)。
+     */
+    private static Comparator<JobListAggregator.Group> t201GroupOrder(JobQueryRequest request) {
+        String keyword = request.getKeyword();
+        if (keyword == null || keyword.isBlank()) {
+            return JobListAggregator.byPublishedOrder();
+        }
+        return Comparator
+                .comparingInt((JobListAggregator.Group g) -> RelevanceMatcher.rankOf(
+                        g.representative().getTitle(),
+                        g.representative().getCompanyName(),
+                        g.representative().getDescription(), keyword))
+                .thenComparing(JobListAggregator.byPublishedOrder());
+    }
+
+    /**
+     * 给当前页 records 填 {@code matchScope / relevance / filteredReason}，
+     * 算行口径统计，并回显本次生效的三个参数。
+     *
+     * <p><b>这里没有任何删记录的分支</b>：filteredReason 只是标记；
+     * includeFiltered=false 时连字段都不填，但岗位照常返回。
+     * 统计与列表共用同一个 {@code jobMatchConditions}，不会口径漂移。
+     */
+    private void decorateT201(JobListPageVO result, JobQueryRequest request) {
+        String scope = t201Scope(request);
+        boolean onlyTitle = Boolean.TRUE.equals(request.getOnlyTitleMatch());
+        boolean include = Boolean.TRUE.equals(request.getIncludeFiltered());
+        String keyword = blankToNull(request.getKeyword());
+
+        result.setKeywordScope(scope);
+        result.setOnlyTitleMatch(onlyTitle);
+        result.setIncludeFiltered(include);
+
+        // 没搜关键词：不判定、不统计，列表行为与改造前逐字一致（验收 4 的兜底）。
+        if (keyword == null) {
+            return;
+        }
+
+        // ---- 行口径统计（titleHitCount / contentOnlyCount） ----
+        try {
+            boolean pushdown = resolveCredibilityPushdown(request);
+            String credLevelForSql = pushdown ? blankToNull(request.getCredibilityLevel()) : null;
+            Map<String, Object> counts = jobMapper.countRelevanceBreakdown(
+                    keyword,
+                    request.getCity(),
+                    ProvinceCityCatalog.districtPrefix(request.getDistrict()),
+                    request.getExperience(),
+                    request.getSalary(),
+                    request.getEducation(),
+                    request.getIndustry(),
+                    request.getCompanyScale(),
+                    request.getSource(),
+                    credLevelForSql, pushdown,
+                    salaryNumericFilterEnabled, salaryOverlapFilterEnabled,
+                    provinceCitiesOf(request), request.getPublishedWithinDays(),
+                    scope, onlyTitle);
+            long allRows = t201AsLong(counts == null ? null : counts.get("allRows"));
+            long titleHits = t201AsLong(counts == null ? null : counts.get("titleHits"));
+            result.setTitleHitCount(titleHits);
+            result.setContentOnlyCount(Math.max(0, allRows - titleHits));
+        } catch (Exception e) {
+            // 可选配置表 / 统计 SQL 出问题都不能把列表接口带挂。
+            log.warn("[T201] 相关性统计失败，按 0 处理（列表不受影响）：{}", e.getMessage());
+        }
+
+        // ---- 当前页逐条判定 ----
+        List<TitleFilterRule> rules = include ? loadFlagRules() : List.of();
+        if (result.getRecords() == null) {
+            return;
+        }
+        for (JobListItemVO vo : result.getRecords()) {
+            RelevanceMatcher.Match m = RelevanceMatcher.judge(
+                    vo.getTitle(), vo.getCompanyName(), vo.getDescription(), keyword);
+            vo.setMatchScope(m.matchScope());
+            vo.setRelevance(m.relevance());
+            if (include) {
+                vo.setFilteredReason(TitleFlagMatcher.reasonIfFlagged(vo.getTitle(), rules));
+            }
+        }
+    }
+
+    /** 读取「启用 + flag」规则；表未建时降级成无规则，绝不让列表 500。 */
+    private List<TitleFilterRule> loadFlagRules() {
+        try {
+            List<TitleFilterRule> rules = titleFilterRuleMapper.listEnabledFlagRules();
+            return rules == null ? List.of() : rules;
+        } catch (Exception e) {
+            log.warn("[T201] 读取标题标记规则失败，按无规则处理：{}", e.getMessage());
+            return List.of();
+        }
+    }
+
+    /** 名字带 t201 前缀：类里已有一个 {@code asLong(Object)}，避免重名。 */
+    private static long t201AsLong(Object v) {
+        if (v instanceof Number) {
+            return ((Number) v).longValue();
+        }
+        if (v == null) {
+            return 0L;
+        }
+        try {
+            return Long.parseLong(v.toString());
+        } catch (NumberFormatException e) {
+            return 0L;
+        }
     }
 
     // ==================== T117：展示层聚合（dedupe=true） ====================
@@ -234,7 +397,10 @@ public class JobServiceImpl implements JobService {
         // 内存计算型筛选：带 employerType，或带 credibilityLevel 但下推被关/不可用。
         boolean needComputedFilter = employerTypeParam != null
                 || (credibilityParam != null && !pushdownCredibility);
-        String districtParam = CityCatalog.districtPrefix(request.getDistrict());
+        // T191：district 前缀改用带「去区/县后缀容错」的版本（内部仍先走 T73 §B 别名归并）。
+        String districtParam = ProvinceCityCatalog.districtPrefix(request.getDistrict());
+        List<String> provinceCities = provinceCitiesOf(request);
+        Integer publishedWithinDays = request.getPublishedWithinDays();
 
         // 下推时传给 SQL 的等级；非下推时传 null（对应 filterByCredibilityLevel=false）。
         String credLevelForSql = pushdownCredibility ? credibilityParam : null;
@@ -247,7 +413,8 @@ public class JobServiceImpl implements JobService {
             candidates = jobMapper.selectAllMatching(
                     request.getKeyword(), request.getCity(), districtParam,
                     request.getExperience(), request.getSalary(), request.getEducation(), request.getIndustry(),
-                    request.getCompanyScale(), request.getSource(), null, false, salaryNumericFilterEnabled, salaryOverlapFilterEnabled);
+                    request.getCompanyScale(), request.getSource(), null, false, salaryNumericFilterEnabled, salaryOverlapFilterEnabled,
+                    provinceCities, publishedWithinDays, t201Scope(request), t201OnlyTitle(request));
         } else {
             // 常用路径：只取聚合需要的 7 列；下推开启时带上 credibility_level 过滤，
             // 关闭时 credLevelForSql=null、filterByCredibilityLevel=false，与改前逐字一致。
@@ -255,7 +422,8 @@ public class JobServiceImpl implements JobService {
                     request.getKeyword(), request.getCity(), districtParam,
                     request.getExperience(), request.getSalary(), request.getEducation(), request.getIndustry(),
                     request.getCompanyScale(), request.getSource(), credLevelForSql, pushdownCredibility,
-                    salaryNumericFilterEnabled, salaryOverlapFilterEnabled);
+                    salaryNumericFilterEnabled, salaryOverlapFilterEnabled,
+                    provinceCities, publishedWithinDays, t201Scope(request), t201OnlyTitle(request));
         }
         long tFetch = System.currentTimeMillis() - tFetch0;
 
@@ -280,7 +448,9 @@ public class JobServiceImpl implements JobService {
 
         // ---- 3. 聚合 + 分页 ----
         long tAgg0 = System.currentTimeMillis();
-        List<JobListAggregator.Group> groups = JobListAggregator.group(filtered);
+        // T201：搜了关键词就按「相关性 → 发布时间」排组，与 dedupe=false 的 SQL 排序同口径。
+        // 没搜关键词时 t201GroupOrder 返回原来的 BY_PUBLISHED，逐字不变。
+        List<JobListAggregator.Group> groups = JobListAggregator.group(filtered, t201GroupOrder(request));
         long total = groups.size();          // 卡片数（分页总量）
         long rawTotal = filtered.size();     // 聚合前行数
         long from = (long) (pageNo - 1) * size;
@@ -382,7 +552,13 @@ public class JobServiceImpl implements JobService {
         // 两种原值 —— 直接拿规范名做前缀 `LIKE '广州番禺区%'` 会漏掉短名那一条。
         // CityCatalog.districtPrefix 把规范名换回短名（广州番禺），一条 LIKE 覆盖两种写法。
         // 未登记的地区原样返回，所以这条转换对非归并地区是**完全无行为变化**的。
-        String districtParam = CityCatalog.districtPrefix(request.getDistrict());
+        //
+        // T191 改成 ProvinceCityCatalog.districtPrefix：内部先跑上面这段 T73 归并，
+        // 再叠一层「去掉 区/县 后缀也能匹配」的容错（广州天河区 → 广州天河）。
+        // 去掉后若退化成纯城市名会保留原值，避免「长沙县」把整个长沙捞进来。
+        String districtParam = ProvinceCityCatalog.districtPrefix(request.getDistrict());
+        List<String> provinceCities = provinceCitiesOf(request);
+        Integer publishedWithinDays = request.getPublishedWithinDays();
 
         // 关键分支：**不传 T19 新参数时，走的还是 T17 那条原封不动的分页 SQL**。
         // 这不是偷懒 —— 需求书铁律要求"不传 employerType 时行为与现在完全一致"，
@@ -403,7 +579,9 @@ public class JobServiceImpl implements JobService {
                     request.getIndustry(),
                     request.getCompanyScale(),
                     request.getSource(),
-                    credLevelForSql, pushdownCredibility, salaryNumericFilterEnabled, salaryOverlapFilterEnabled
+                    credLevelForSql, pushdownCredibility, salaryNumericFilterEnabled, salaryOverlapFilterEnabled,
+                    provinceCities, publishedWithinDays,
+                    t201Scope(request), t201OnlyTitle(request)
             );
             long tCount = System.currentTimeMillis() - tCount0;
 
@@ -422,7 +600,9 @@ public class JobServiceImpl implements JobService {
                     request.getIndustry(),
                     request.getCompanyScale(),
                     request.getSource(),
-                    credLevelForSql, pushdownCredibility, salaryNumericFilterEnabled, salaryOverlapFilterEnabled
+                    credLevelForSql, pushdownCredibility, salaryNumericFilterEnabled, salaryOverlapFilterEnabled,
+                    provinceCities, publishedWithinDays,
+                    t201Scope(request), t201OnlyTitle(request)
             );
             long tMain = System.currentTimeMillis() - tMain0;
 
@@ -456,7 +636,9 @@ public class JobServiceImpl implements JobService {
                 request.getIndustry(),
                 request.getCompanyScale(),
                 request.getSource(),
-                null, false, salaryNumericFilterEnabled, salaryOverlapFilterEnabled
+                null, false, salaryNumericFilterEnabled, salaryOverlapFilterEnabled,
+                provinceCities, publishedWithinDays,
+                t201Scope(request), t201OnlyTitle(request)
         );
         long tSql = System.currentTimeMillis() - t0;
         long tDec0 = System.currentTimeMillis();
@@ -818,7 +1000,22 @@ public class JobServiceImpl implements JobService {
         // 二级 = 选中某个城市后才在前端展开的下级地区（districtsByCity）。
         // 切分用白名单 CityCatalog，不再用字符个数正则猜边界（老正则实测切坏过
         // 「郑州管城回族区→郑州管」「驻马店驿城区→驻马」「黔东南丹寨县→黔东」）。
+        // ⚠️ 本单**不改**这里：city / districtsByCity 是旧字段，必须逐字保持，
+        //    老前端（以及任何缓存/书签里的旧调用）照常走两级筛选。
         fillCityOptions(options);
+
+        // T192：新增字段的映射完备性自检。regionCounts 的 key 是 DB 原值，
+        // 官方区划表万一漏收录，这里必须打 warn 列清单，不许把那批岗位静默抹掉
+        // （计数本身照样返回，不影响页面数字，见 OfficialRegionCatalog 类注释）。
+        List<String> unmappedRegions = OfficialRegionCatalog.unmapped(options.getRegionCounts().keySet());
+        if (!unmappedRegions.isEmpty()) {
+            log.warn("T192 官方区划表未收录 {} 个 city 原值，已按市级兜底计数，请补录区划数据：{}",
+                    unmappedRegions.size(), unmappedRegions);
+        }
+
+        // T191：追加省级层。34 个省级行政区是内存常量（province-city.json），
+        // 不从 DB DISTINCT（表里根本没有 province 列），也不做全表 UPDATE。
+        options.setProvinces(ProvinceCityCatalog.provinces());
 
         // T134：经验改成固定 3 档（不再从 DB distinct 生成 —— 原来铺出 28 个标签，
         // 3-5年 与 3年以上 语义还重叠）。分档规则在 JobMapper.xml 的 jobMatchConditions 里，
@@ -889,6 +1086,9 @@ public class JobServiceImpl implements JobService {
         // LinkedHashMap 只为让"同岗位数"时的相对顺序稳定可复现（再按名称排一次兜底）
         Map<String, Integer> cityJobCount = new LinkedHashMap<>();
         Map<String, Map<String, Integer>> districtJobCount = new LinkedHashMap<>();
+        // T192：原值 → 岗位数，与上面两级选项同一个 SQL、同一个 status=1 口径。
+        // 放在 split 之前累加：即使 CityCatalog 认不出这条原值，计数也不丢。
+        Map<String, Integer> regionCounts = new LinkedHashMap<>();
         List<String> unmapped = new ArrayList<>();
 
         for (Map<String, Object> row : rows) {
@@ -900,6 +1100,7 @@ public class JobServiceImpl implements JobService {
                 continue;
             }
             int count = asInt(row.get("cnt"));
+            regionCounts.merge(raw, count, Integer::sum);
 
             CityCatalog.Split split = CityCatalog.split(raw);
             if (split == null) {
@@ -948,6 +1149,7 @@ public class JobServiceImpl implements JobService {
             districts.put(city, list);
         }
         options.setDistrictsByCity(districts);
+        options.setRegionCounts(regionCounts);
 
         if (!unmapped.isEmpty()) {
             log.warn("CityCatalog 白名单未命中 {} 个 city 原值，已按「整串当城市」兜底展示"
@@ -1728,7 +1930,7 @@ public class JobServiceImpl implements JobService {
         // 逐条 parse/classify/evaluate —— 892 条实测 5354ms，比 T92 之前的 1142ms 还慢。
         // 统计真正要的只有"等级分布"和"信号命中数"，两列就够，description / raw_text 都不需要。
         List<Map<String, Object>> rows = jobMapper.selectCredibilityStatsRows(
-                null, null, null, null, null, null, null, null, null, salaryNumericFilterEnabled, salaryOverlapFilterEnabled);
+                null, null, null, null, null, null, null, null, null, salaryNumericFilterEnabled, salaryOverlapFilterEnabled, null, null);
 
         // 没算过的岗位（level 或 signals 任一为 NULL）不能靠猜：直接按 L5 + 无信号处理
         // 会把"没回填"伪装成"这条岗位真的可疑"。所以这种时候整体退回实时计算分支 ——
@@ -1978,7 +2180,7 @@ public class JobServiceImpl implements JobService {
         String normalized = normalizeReason(reason);
         int max = limit <= 0 ? RefreshConstants.DEFAULT_BATCH : Math.min(limit, RefreshConstants.MAX_BATCH);
 
-        List<Job> all = jobMapper.selectAllMatching(null, null, null, null, null, null, null, null, null, null, false, salaryNumericFilterEnabled, salaryOverlapFilterEnabled);
+        List<Job> all = jobMapper.selectAllMatching(null, null, null, null, null, null, null, null, null, null, false, salaryNumericFilterEnabled, salaryOverlapFilterEnabled, null, null, null, false);
         LocalDateTime now = LocalDateTime.now();
 
         List<Map<String, Object>> result = new ArrayList<>();
@@ -2130,7 +2332,7 @@ public class JobServiceImpl implements JobService {
 
     @Override
     public FreshnessStatsResponse freshnessStats() {
-        List<Job> all = jobMapper.selectAllMatching(null, null, null, null, null, null, null, null, null, null, false, salaryNumericFilterEnabled, salaryOverlapFilterEnabled);
+        List<Job> all = jobMapper.selectAllMatching(null, null, null, null, null, null, null, null, null, null, false, salaryNumericFilterEnabled, salaryOverlapFilterEnabled, null, null, null, false);
         LocalDateTime now = LocalDateTime.now();
 
         FreshnessStatsResponse response = new FreshnessStatsResponse();
@@ -2203,7 +2405,7 @@ public class JobServiceImpl implements JobService {
 
     /** 取回全部在招岗位并补上计算字段（统计接口的公共前置步骤）。 */
     private List<Job> activeJobsWithComputedFields() {
-        List<Job> all = jobMapper.selectAllMatching(null, null, null, null, null, null, null, null, null, null, false, salaryNumericFilterEnabled, salaryOverlapFilterEnabled);
+        List<Job> all = jobMapper.selectAllMatching(null, null, null, null, null, null, null, null, null, null, false, salaryNumericFilterEnabled, salaryOverlapFilterEnabled, null, null, null, false);
         decorate(all, buildContext());
         return all;
     }
@@ -2226,7 +2428,7 @@ public class JobServiceImpl implements JobService {
      * <p>回填完成后（pending=0）这条不会被触发。
      */
     private List<StatRow> legacyStatRows() {
-        List<Job> all = jobMapper.selectAllMatchingForStats(null, null, null, null, null, null, null, null, null, salaryNumericFilterEnabled, salaryOverlapFilterEnabled);
+        List<Job> all = jobMapper.selectAllMatchingForStats(null, null, null, null, null, null, null, null, null, salaryNumericFilterEnabled, salaryOverlapFilterEnabled, null, null);
         decorate(all, buildContext());
         List<StatRow> rows = new ArrayList<>(all.size());
         for (Job job : all) {

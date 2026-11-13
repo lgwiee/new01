@@ -227,10 +227,92 @@
          这是**等价改写**：拼出来的 SQL 与抽之前逐字相同（T17 复验口径不受影响）。 -->
     <sql id="jobMatchConditions">
         WHERE status = 1
+
+        <!-- ==================== T191：省级筛选（服务端展开成城市前缀集合）====================
+
+             provinceCities 由 JobServiceImpl#provinceCitiesOf 从内存映射表展开：
+               province=广东省 → [广州, 深圳, 东莞, 佛山, 惠州, 江门, 肇庆, 清远]
+             SQL 侧不查字典表、不给 job 表加 province 列，只是把「一个省」翻成
+             一组与现有 city 条件同口径的前缀 LIKE，再用 OR 连起来：
+               AND (city LIKE '广州%' OR city LIKE '深圳%' OR …)
+
+             ★ 为什么是前缀 OR 而不是 IN：job.city 存的是「城市+下级地区」的无分隔符
+               拼值（广州天河区 / 广州天河 / 广州），等值 IN 一条都命中不了。
+             ★ 为什么不会重复计数：ProvinceCityCatalog 在类初始化时自检
+               「任意两个城市名不得互为前缀」，所以一个原值最多命中一个城市前缀，
+               各市之和 == 全省合计（T191 验收第 1 条要对账的正是这个）。
+
+             ★ 空集合不是「不筛」：选了一个已知但暂无在招岗位的省（如 西藏自治区），
+               若这里不拼条件会返回全量岗位 —— 「筛了等于没筛」比报错更难查。
+               所以显式拼 AND 1 = 0，如实返回 0 条。
+
+             ⚠️ provinceCities == null 表示**未选省**：不拼任何条件，与 T191 之前逐字一致。
+               所有 include 本片段的 mapper 方法都必须传这个参数（哪怕传 null），
+               否则 OGNL 求 provinceCities 时会抛 Parameter not found。 -->
+        <if test="provinceCities != null">
+            <choose>
+                <when test="provinceCities.size() > 0">
+                    AND (
+                    <foreach collection="provinceCities" item="pc" separator=" OR ">
+                        city LIKE CONCAT(#{pc}, '%')
+                    </foreach>
+                    )
+                </when>
+                <otherwise>
+                    AND 1 = 0
+                </otherwise>
+            </choose>
+        </if>
+
+        <!-- ==================== T191：按平台发布时间筛选 ====================
+
+             只允许 7 / 14 / 30（Controller 校验，其它值 400）。
+             published_at IS NULL 的行：NULL >= 常量 的结果是 NULL，WHERE 不成立，
+             **自然不匹配** —— 工单要求「如实排除」，这里不写 OR IS NULL 的兜底，
+             也不把 NULL 假装成今天。
+
+             ⚠️ 刻意不用 updated_at / last_seen_at：实测 status=1 共 1958 条，
+                这两列「30 天内」都是 1958（全部），拿它们筛等于没筛；
+                published_at 30 天内 1638 条，才有区分度。
+             ⚠️ 用 DATE_SUB(NOW(), INTERVAL #{...} DAY) 而不是字符串拼接：
+                参数仍走 JDBC 占位符，不存在注入面；项目里 selectStaleIds 已验证过这种写法。 -->
+        <if test="publishedWithinDays != null">
+            AND published_at >= DATE_SUB(NOW(), INTERVAL #{publishedWithinDays} DAY)
+        </if>
+
+        <!-- ==================== T201：搜索范围 keywordScope ====================
+
+             默认 all ⇒ <otherwise> 里的条件与改造前**逐字相同**（三字段 OR），
+             这是验收 4「默认结果集与改造前完全一致」的保证；不删任何结果。
+
+             ⚠️ 新分支全部包在 keyword != null 这一层<if>里面：统计类调用
+                （selectCredibilityStatsRows / selectAllMatchingForStats，以及
+                freshnessStats 等）传的 keyword 恒为 null，根本不会求值
+                keywordScope / onlyTitleMatch —— 所以它们的 Mapper 签名一个都不用改，
+                也就不会碰到 T191/T192 那批未提交代码。
+             ⚠️ Service 会把 keywordScope 归一成非 null 再传；这里仍写 != null 判断，
+                是为了让任何老调用方（不传这两个参数）也安全地走 all 分支。 -->
         <if test="keyword != null and keyword != ''">
-            AND (title LIKE CONCAT('%', #{keyword}, '%')
-                 OR company_name LIKE CONCAT('%', #{keyword}, '%')
-                 OR description LIKE CONCAT('%', #{keyword}, '%'))
+            <choose>
+                <when test="keywordScope != null and keywordScope == 'title'">
+                    AND title LIKE CONCAT('%', #{keyword}, '%')
+                </when>
+                <when test="keywordScope != null and keywordScope == 'title_company'">
+                    AND (title LIKE CONCAT('%', #{keyword}, '%')
+                         OR company_name LIKE CONCAT('%', #{keyword}, '%'))
+                </when>
+                <otherwise>
+                    AND (title LIKE CONCAT('%', #{keyword}, '%')
+                         OR company_name LIKE CONCAT('%', #{keyword}, '%')
+                         OR description LIKE CONCAT('%', #{keyword}, '%'))
+                </otherwise>
+            </choose>
+            <!-- T201「只看标题命中」：用户主动勾选才生效的可选筛选（默认不勾 = 全部显示）。
+                 与 keywordScope 独立：scope=all 时勾它也能只留标题命中。
+                 scope=title 时再加这条是幂等的，不会多筛掉任何一行。 -->
+            <if test="onlyTitleMatch != null and onlyTitleMatch">
+                AND title LIKE CONCAT('%', #{keyword}, '%')
+            </if>
         </if>
         <!-- city 列存的是「城市+下级地区」拼接值（如 长沙岳麓区、东莞南城街道、长沙县），
              而前端一级筛选传的是纯城市名（如 长沙），用 = 精确匹配会一条都查不到，
@@ -389,6 +471,32 @@
         </if>
     </sql>
 
+    <!-- ==================== T201：相关性优先排序 ====================
+
+         搜了关键词 ⇒ 标题命中(0) → 公司名命中(1) → 仅内容命中(2)，
+         同级再按 published_at DESC, id DESC（与改造前同一套次级键，全序稳定）。
+         没搜关键词 ⇒ ORDER BY 与改造前**逐字一致**，一行不动。
+
+         为什么放在 SQL 而不是 Service 里排：分页在 SQL 里发生，
+         只在内存里对当前页排序会得到「第 1 页混着 low、第 5 页才有 high」的假排序。
+
+         ⚠️ dedupe=true 走的是内存聚合（JobListAggregator.group 会按代表行重排），
+            所以 Service 侧还会用同一套 rank 重排组；两处口径由 RelevanceMatcher 统一。 -->
+    <sql id="t201OrderBy">
+        <choose>
+            <when test="keyword != null and keyword != ''">
+                ORDER BY
+                    CASE WHEN title LIKE CONCAT('%', #{keyword}, '%') THEN 0
+                         WHEN company_name LIKE CONCAT('%', #{keyword}, '%') THEN 1
+                         ELSE 2 END,
+                    published_at DESC, id DESC
+            </when>
+            <otherwise>
+                ORDER BY published_at DESC, id DESC
+            </otherwise>
+        </choose>
+    </sql>
+
     <!-- T92：列表路径的列清单。
          原来两条查询都是 SELECT *，加了 credibility_signals（JSON，回填后平均 1~2KB/条）
          之后，列表每查一页就会把这份"只有统计接口才需要"的 JSON 一起拉回来 ——
@@ -421,12 +529,31 @@
         SELECT <include refid="jobListColumns"/> FROM job
         <include refid="jobMatchConditions"/>
         <include refid="credibilityLevelPushdown"/>
-        ORDER BY published_at DESC, id DESC
+        <include refid="t201OrderBy"/>
     </select>
 
     <!-- T95 任务2：与 searchJobs 同口径的 COUNT(*)，用于把 count 与主查询拆开计时。 -->
     <select id="countSearchJobs" resultType="long">
         SELECT COUNT(*) FROM job
+        <include refid="jobMatchConditions"/>
+        <include refid="credibilityLevelPushdown"/>
+    </select>
+
+    <!-- ==================== T201：相关性统计（行口径） ====================
+
+         一次 SQL 同时给分母和分子，复用同一个 jobMatchConditions ⇒ 与列表结果集
+         **同口径**，不会出现「统计 923、列表里却只有 897」的漂移。
+           · allRows   = 命中行的条数（无其它筛选时 = rawTotal）
+           · titleHits = 其中标题命中的条数，与
+             SELECT COUNT(*) FROM job WHERE status=1 AND title LIKE '%kw%' 对账
+           · contentOnlyCount 由 Service 算 allRows - titleHits
+
+         为什么不给卡片口径：total 是 T117 聚合后的卡片数，拿它减 SQL 行数
+         两种口径混算必然出错。前端那句「标题命中 N 条」用的是这里的行口径。 -->
+    <select id="countRelevanceBreakdown" resultType="java.util.Map">
+        SELECT COUNT(*) AS allRows,
+               SUM(CASE WHEN title LIKE CONCAT('%', #{keyword}, '%') THEN 1 ELSE 0 END) AS titleHits
+        FROM job
         <include refid="jobMatchConditions"/>
         <include refid="credibilityLevelPushdown"/>
     </select>
@@ -452,7 +579,7 @@
         FROM job
         <include refid="jobMatchConditions"/>
         <include refid="credibilityLevelPushdown"/>
-        ORDER BY published_at DESC, id DESC
+        <include refid="t201OrderBy"/>
     </select>
 
     <!-- 聚合分页切出当前页之后，按 id 把那 20 条补齐成完整列表行。
@@ -472,7 +599,7 @@
         SELECT <include refid="jobListColumns"/> FROM job
         <include refid="jobMatchConditions"/>
         <include refid="credibilityLevelPushdown"/>
-        ORDER BY published_at DESC, id DESC
+        <include refid="t201OrderBy"/>
     </select>
 
     <!-- T92b：统计专用（冷路径）。原来的 selectAllMatchingForStats 是 SELECT *，

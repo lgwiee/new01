@@ -48,6 +48,43 @@ public class FilterOptionsResponse {
     private List<String> city;
 
     /**
+     * T191：**省级**层，形如
+     * {@code [{"name":"广东省","cities":["广州","深圳","东莞"]}, ...]}，固定 34 个省级行政区。
+     *
+     * <p><b>追加字段，旧字段一个字不动</b>：{@code city}（68 个一级城市）与
+     * {@code districtsByCity}（城市 → 区县）保持原样，老前端照常能用两级筛选，
+     * 新前端才读这个字段渲染第一行「省」。
+     *
+     * <p>{@code cities} 只列<b>库里真有在招岗位</b>的城市（详见
+     * {@code ProvinceCityCatalog} 的类注释）；暂无数据的省给空数组，前端据此提示，
+     * 不渲染一行空气泡、也不让用户点一个必然 0 结果的城市。
+     *
+     * <p>⚠️ 返回这个新字段必须配合 Redis key 升到 {@code job:filter-options:v2}：
+     * 旧 key 里缓存的是没有 {@code provinces} 的旧对象，反序列化后这个字段会是 null，
+     * 新前端第一行就空了 —— 而且 TTL 30 分钟，靠等是等不掉的。
+     */
+    private List<ProvinceOption> provinces;
+
+    /**
+     * T192：{@code job.city} <b>原值 → 在招岗位数</b>，例：
+     * {@code {"广州天河区": 50, "广州天河": 47, "佛山顺德区": 22, ...}}。
+     *
+     * <p>口径与 {@code city} / {@code districtsByCity} 完全一致（同一个
+     * {@code selectCityValueCounts()}，{@code status=1}），只是把「数」也一并返回，
+     * 前端才能在官方区划标签后缀岗位数（广州 304 / 天河区 97）。
+     *
+     * <p><b>追加字段，旧字段一个字不动</b>：老前端不认识它就当没看见，
+     * 仍然用 {@code city} / {@code districtsByCity} 走两级筛选。
+     * 前端只把它当计数用，<b>绝不把这里的 key 当标签文字渲染</b> ——
+     * 显示名一律取自官方区划表（T192 修的就是把 DB 原值直接铺出来这个病）。
+     *
+     * <p>⚠️ 与 T191 同理：追加字段必须把 Redis key 升到
+     * {@code job:filter-options:v3}，否则旧缓存反序列化后这里会是 null，
+     * 而前端退回内置快照，数字会停留在旧快照不再更新。
+     */
+    private Map<String, Integer> regionCounts;
+
+    /**
      * T72 §3：**二级**「下级地区」，按一级城市分组。
      *
      * <p>形如 {@code {"东莞": ["东莞南城街道","东莞大朗镇"], "长沙": ["长沙岳麓区","长沙县"]}}。

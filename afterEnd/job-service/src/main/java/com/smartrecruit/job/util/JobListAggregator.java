@@ -74,6 +74,22 @@ public final class JobListAggregator {
      * @return 分组列表，已按展示顺序排序；输入为空时返回空列表（不返回 null）
      */
     public static List<Group> group(List<Job> rows) {
+        return group(rows, BY_PUBLISHED);
+    }
+
+    /**
+     * T201：带自定义组顺序的聚合。
+     *
+     * <p>列表搜了关键词时，SQL 已经把候选行按相关性排好了，但
+     * {@code group()} 原来固定按 {@code published_at} 重排 —— 不加重载的话
+     * 聚合路径会把「标题命中在前」冲掉，只有 {@code dedupe=false} 的路径生效，
+     * 两条路径给出不同顺序。调用方传
+     * {@code rank 升序 → byPublishedOrder()} 即可让两边口径一致。
+     *
+     * <p>原 {@link #group(List)} 仍固定用 {@link #byPublishedOrder()}，
+     * 所有老调用方（含统计）行为<b>逐字不变</b>。
+     */
+    public static List<Group> group(List<Job> rows, Comparator<Group> groupOrder) {
         if (rows == null || rows.isEmpty()) {
             return List.of();
         }
@@ -135,8 +151,13 @@ public final class JobListAggregator {
             groups.add(new Group(representative, members.size(), otherCities, otherCityCount, sameCityOthers));
         }
 
-        groups.sort(BY_PUBLISHED);
+        groups.sort(groupOrder == null ? BY_PUBLISHED : groupOrder);
         return groups;
+    }
+
+    /** T201：暴露原有的组排序键，供 Service 在相关性之后作为次级键拼接。 */
+    public static Comparator<Group> byPublishedOrder() {
+        return BY_PUBLISHED;
     }
 
     /**
