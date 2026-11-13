@@ -7,3 +7,9 @@
 frontEnd/dist.tmp-old/
 frontEnd/dist.bak-*/
 afterEnd/*.bak-*
+# 出图脚本产出（脚本入库，图片不入库；需要时本地重跑脚本）
+tools/figures/out/
+
+# T193 验收过程的临时 dump（证据在报告 md 里）
+afterEnd/sql/_t193_*.txt
+afterEnd/sql/t193_final_db_evidence.sql
