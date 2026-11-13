@@ -10,7 +10,9 @@ import CredibilityLegend from '@/components/business/CredibilityLegend.vue'
 import CompanyVerifyPanel from '@/components/business/CompanyVerifyPanel.vue'
 import LinkCheckPanel from '@/components/business/LinkCheckPanel.vue'
 // T190 ⑤：展示映射统一到 utils/jobDisplay.js
-import { sourceLabelForList as sourceLabel, credibilityClass } from '@/utils/jobDisplay'
+// T204 A1：补 sourceFullLabel —— 弹窗「该岗位来自 X」原先直接打印 selectedJob.source（zhilian），
+// 必须走这份全称映射（boss→BOSS 直聘 / zhilian→智联招聘），与已删整页同一张表。
+import { sourceLabelForList as sourceLabel, sourceFullLabel, credibilityClass } from '@/utils/jobDisplay'
 // T192：官方行政区划是唯一显示源；DB 原值只用于计数与映射，不再直接显示。
 import {
   aggregateRegionCounts, resolveRawCity, cityOptionsOf, districtOptionsOf,
@@ -1084,6 +1086,25 @@ function isStale(job) {
   return lv === 'STALE' || lv === 'VERY_STALE'
 }
 
+// ==================== T204 C9：整页 time-meta 用到的两个 helper ====================
+// 逐字搬自已删除的 JobDetail.vue（formatDateTime:57 / freshnessTextOf:64），
+// 一行没改。**不要**与上面的 freshnessText() 合并 —— 那是列表卡片的短句
+// （「数据采集于 3 天前」），这里是详情的时间行后缀（「3 天前采集」），
+// 两处文案当初就是分开写的，合并会静默改掉其中一处的显示文本。
+function formatDateTime(v) {
+  if (!v) return '未知'
+  // 后端返回的是 LocalDateTime，形如 "2026-09-15T15:39:12"
+  return String(v).replace('T', ' ').slice(0, 19)
+}
+
+/** T43：文案必须说"采集" —— 后端 freshnessDays 记的是采集时间，说成"更新"就是撒谎。 */
+function freshnessTextOf(j) {
+  const d = j?.freshnessDays
+  if (d === null || d === undefined) return ''
+  if (d <= 0) return '今天采集'
+  return `${d} 天前采集`
+}
+
 /** 来源标签文案。T23/P3：智联接入后这里会显示"智联"。 */
 // T190 ⑤：sourceLabel 已收进 utils/jobDisplay.js（顶部 import），文案与兜底逐字未改。
 
@@ -1787,6 +1808,42 @@ onBeforeUnmount(() => {
                   </div>
                 </section>
 
+                <!-- T204 C9 ①：整页的 detail-badges 搬进来 —— 可信度徽标 + 「L1–L5 是什么意思」
+                     图例入口 + 来源标签。数据和样式与已删整页逐字相同。
+                     employer-tag 没搬：弹窗下面已有独立的「招聘方身份」小节展示同一个值，
+                     再放一处等于同屏重复同一句话，不是"搬内容"而是"内容翻倍"。 -->
+                <div class="detail-badges">
+                  <span v-if="selectedJob.credibilityLevel" :class="credibilityClass(selectedJob.credibilityLevel)">
+                    {{ selectedJob.credibilityLevel }} {{ selectedJob.credibilityLabel }}
+                  </span>
+                  <CredibilityLegend v-if="selectedJob.credibilityLevel" variant="icon" />
+                  <span v-if="sourceLabel(selectedJob.source)" class="source-tag">{{ sourceLabel(selectedJob.source) }}</span>
+                </div>
+
+                <!-- T204 C9 ②：整页的 time-meta 搬进来。三个时间各归各位、不许混用：
+                     平台发布于 = BOSS 上挂出来的时间；首次采集 = 我们第一次入库（新鲜度口径）；
+                     最近更新 = 这一行最后被写入的时间（回填/上下线都会刷它，不承担新鲜度口径）。 -->
+                <dl class="time-meta">
+                  <div class="time-meta__row">
+                    <dt>平台发布于</dt>
+                    <dd>{{ formatDateTime(selectedJob.publishedAt) }}</dd>
+                  </div>
+                  <div class="time-meta__row">
+                    <dt>首次采集</dt>
+                    <dd>
+                      {{ formatDateTime(selectedJob.createdAt) }}
+                      <span v-if="freshnessTextOf(selectedJob)" class="time-meta__fresh"
+                            :class="{ 'time-meta__fresh--stale': isStale(selectedJob) }">
+                        · {{ freshnessTextOf(selectedJob) }}
+                      </span>
+                    </dd>
+                  </div>
+                  <div class="time-meta__row">
+                    <dt>最近更新</dt>
+                    <dd>{{ formatDateTime(selectedJob.updatedAt) }}</dd>
+                  </div>
+                </dl>
+
                 <!-- T85 追加（2026-10-17）：弹窗补「去官网投递」。
                      T190：整页 JobDetail.vue 已删除，卡片弹窗是唯一实现；
                      数据不用另取：selectedJob 就是 JobDetailResponse（含 sourceUrl）。 -->
@@ -1799,7 +1856,7 @@ onBeforeUnmount(() => {
                     <el-icon><Search /></el-icon> 先检查这个链接
                   </button>
                   <span class="detail-apply-note">
-                    该岗位来自 {{ selectedJob.source || '招聘平台' }}，投递在对方官网完成
+                    该岗位来自 {{ sourceFullLabel(selectedJob.source) }}，投递在对方官网完成
                   </span>
                 </div>
                 <div v-else class="detail-apply-row">
@@ -1941,7 +1998,7 @@ onBeforeUnmount(() => {
     <!-- T86-P1：碰壁处「提交这个岗位或行业」弹窗（复用详情弹窗样式） -->
     <Teleport to="body">
       <Transition name="detail-fade">
-        <div v-if="showSubmitDialog" class="detail-overlay" @click.self="closeSubmit">
+        <div v-if="showSubmitDialog" class="submit-overlay" @click.self="closeSubmit">
           <!-- T97：投稿弹窗用的是 `detail-panel--form` 修饰类（不是裸 detail-panel）。
                原因见样式区的注释：裸面板 padding 为 0、关闭按钮绝对定位浮在最上层，
                表单塞进去会被 X 压住标题、长文案贴边被裁。 -->
@@ -3068,7 +3125,10 @@ onBeforeUnmount(() => {
 }
 
 /* ========== Detail Modal ========== */
-.detail-overlay {
+/* T204 C10：岗位详情弹窗用 .detail-overlay；投稿弹窗改用 .submit-overlay。
+   两者视觉完全一致，所以共用同一份声明（并列选择器），不复制第二份 —— 复制会漂移。 */
+.detail-overlay,
+.submit-overlay {
   position: fixed;
   inset: 0;
   z-index: 1000;
@@ -3153,7 +3213,8 @@ onBeforeUnmount(() => {
 
 /* 窄屏：面板吃满高度、内边距收窄，但关闭按钮那 52px 的让位不能省 */
 @media (max-width: 480px) {
-  .detail-overlay {
+  .detail-overlay,
+  .submit-overlay {
     padding: 16px;
   }
 
@@ -3225,6 +3286,42 @@ onBeforeUnmount(() => {
 .detail-section {
   margin-bottom: 24px;
 }
+
+/* ===== T204 C9：整页搬来的 detail-badges / time-meta，样式逐字复制，未做视觉改动 ===== */
+/* T104：align-items:center —— 16px 的 ⓘ 与 20px 的徽标同一基线，否则图标会贴顶 */
+.detail-badges {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 16px 0 0;
+}
+
+/* T23/P0：三个时间并排列出，dt 是固定宽度的标签，dd 是值。 */
+.time-meta {
+  margin-top: 14px;
+  padding: 12px 16px;
+  background: #fafaf9;
+  border: 1px solid #f0eeec;
+  border-radius: 10px;
+}
+.time-meta__row {
+  display: flex;
+  gap: 12px;
+  font-size: 13px;
+  line-height: 22px;
+}
+.time-meta__row dt {
+  width: 76px;
+  flex: none;
+  color: #a8a29e;
+}
+.time-meta__row dd {
+  margin: 0;
+  color: #57534e;
+}
+.time-meta__fresh { color: #b8b2ac; }
+.time-meta__fresh--stale { color: #b45309; }
 
 .detail-section:last-child {
   margin-bottom: 0;

@@ -723,7 +723,7 @@ onUnmounted(() => {
     <!-- Detail Modal -->
     <Teleport to="body">
       <Transition name="detail-fade">
-        <div v-if="showDetail" class="detail-overlay" @click.self="closeDetail">
+        <div v-if="showDetail" class="resume-detail-overlay" @click.self="closeDetail">
           <div class="detail-panel">
             <button class="detail-close" @click="closeDetail">
               <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
@@ -1371,7 +1371,10 @@ onUnmounted(() => {
 }
 
 /* ========== Detail Modal ========== */
-.detail-overlay {
+/* T204 C10：类名从 .detail-overlay 改为 .resume-detail-overlay —— 原来它和
+   岗位详情弹窗 / 投稿弹窗共用同一个类名，grep 出来分不清是谁的样式。
+   视觉声明一字未改。 */
+.resume-detail-overlay {
   position: fixed;
   inset: 0;
   z-index: 1000;

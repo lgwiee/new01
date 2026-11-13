@@ -76,11 +76,28 @@ onMounted(() => {
   // 通知页读到/读完后会广播一次未读数，这里直接采用广播里的值 ——
   // 不重新发请求，避免"页面已经说 2，徽标还去拉回来一个 3"的竞态。
   window.addEventListener('notification:unread-changed', onUnreadChanged)
+  // T204 N2：切回这个标签页时刷新一次。
+  // watch(route.path) 只能覆盖"换了页面"，覆盖不到"页面没换、只是把窗口切走又切回来"——
+  // 那段时间里别人发来的通知，徽标会一直停在旧数字上。
+  // 用 visibilitychange 而不是定时器：不做任何事的时候一次请求都不发。
+  document.addEventListener('visibilitychange', onVisibilityChange)
 })
 
 onUnmounted(() => {
   window.removeEventListener('notification:unread-changed', onUnreadChanged)
+  document.removeEventListener('visibilitychange', onVisibilityChange)
 })
+
+/**
+ * 标签页由隐藏变为可见时拉一次未读数（T204 N2）。
+ *
+ * <p>为什么不在 hidden 时也拉：隐藏状态下用户看不到徽标，那一次请求纯属浪费。
+ * <p>为什么不做防抖：visibilitychange 的触发频率由用户切窗口主导，不存在连发；
+ * 加一层时间窗反而会让"切回来立刻看到新数字"变成"等 1 秒才变"。
+ */
+function onVisibilityChange () {
+  if (document.visibilityState === 'visible') loadUnread()
+}
 
 /**
  * 接收通知页广播的未读数。

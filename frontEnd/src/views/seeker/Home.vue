@@ -554,7 +554,7 @@ const toggleTheme = () => {
     <!-- T86 P2：「提交岗位或行业」面板（与 JobList 空态同款，无 prefill） -->
     <Teleport to="body">
       <Transition name="detail-fade">
-        <div v-if="showSubmitDialog" class="detail-overlay" @click.self="closeSubmit">
+        <div v-if="showSubmitDialog" class="submit-overlay" @click.self="closeSubmit">
           <!-- T97：同 JobList —— 表单必须落在 `detail-panel--form` 里，
                裸 detail-panel 是给岗位详情设计的（零内边距 + 浮层关闭按钮）。 -->
           <div class="detail-panel detail-panel--form">
@@ -1517,8 +1517,10 @@ const toggleTheme = () => {
   height: 15px;
 }
 
-/* 提交面板弹层（与 JobList 同款，本地 scoped 复用） */
-.detail-overlay {
+/* 提交面板弹层（与 JobList 同款，本地 scoped 复用）
+   T204 C10：类名从 .detail-overlay 改为 .submit-overlay —— 原来三个不同弹窗共用一个类名，
+   排查样式时根本分不清说的是哪个弹窗。视觉声明一字未改。 */
+.submit-overlay {
   position: fixed;
   inset: 0;
   z-index: 1000;
@@ -1599,7 +1601,7 @@ const toggleTheme = () => {
 
 /* 窄屏：内容再多也在面板内滚动，关闭按钮钉在右上不动 */
 @media (max-width: 480px) {
-  .detail-overlay {
+  .submit-overlay {
     padding: 16px;
   }
 
