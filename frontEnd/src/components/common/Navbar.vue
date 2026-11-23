@@ -279,6 +279,9 @@ const navLinks = [
   { path: '/seeker/applications', label: '我的投递' },
   { path: '/seeker/stories', label: '经历素材' },
   { path: '/seeker/questions', label: '面试题库' },
+  // T212：求职时间线入口。放在「面试题库」旁边 —— 同属"准备"类，
+  // 一个回答"考什么"，一个回答"什么时候做什么"，连着读才顺。
+  { path: '/seeker/career-map', label: '求职时间线' },
   { path: '/seeker/resume', label: '简历管理' },
   { path: '/seeker/tools', label: '工具' }
 ]

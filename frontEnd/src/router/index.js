@@ -66,6 +66,13 @@ const routes = [
         component: () => import('@/views/seeker/QuestionBank.vue')
       },
       {
+        // T212：求职时间线（12 条路径 × 9 个阶段的静态知识表，零接口）。
+        // 与「面试题库」相邻：一个管"怎么考"，一个管"什么时候该做什么"。
+        path: 'seeker/career-map',
+        name: 'CareerMap',
+        component: () => import('@/views/seeker/CareerMap.vue')
+      },
+      {
         // T67 §C：站内通知（铃铛入口 + 列表 + 标记已读）
         path: 'seeker/notifications',
         name: 'Notifications',
