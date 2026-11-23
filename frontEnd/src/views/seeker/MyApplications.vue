@@ -10,7 +10,7 @@
  * 与每条投递的 nextStates）。前端只负责把允许的按钮画出来，
  * 于是"点了不该点的按钮 → 后端 400 → 用户困惑"这种情况从设计上就不会出现。
  */
-import { ref, reactive, computed, onMounted } from 'vue'
+import { ref, reactive, computed, onMounted, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus/es/components/message/index.mjs'
 import {
@@ -21,6 +21,9 @@ import {
   getApplicationHealth,
   getApplicationOptions
 } from '@/api/application'
+// T211：打招呼语草稿。只生成、不发送 —— 系统不登录任何招聘平台，也没有"发送"入口。
+import { draftGreeting } from '@/api/match'
+import ResumePicker from '@/components/business/ResumePicker.vue'
 
 const router = useRouter()
 
@@ -39,6 +42,94 @@ const healthLoading = ref(false)
 const showAdd = ref(false)
 const addForm = reactive({ jobId: '', source: 'MANUAL', note: '' })
 const addSubmitting = ref(false)
+
+// ==================== T211：打招呼语草稿 ====================
+// 这一段只做两件事：生成、复制。**没有"发送"按钮**，也不会调用任何平台接口 ——
+// 草稿的用途是让用户自己粘到 BOSS/智联的聊天框里，发不发、怎么改，全由用户决定。
+const greetResumeId = ref(null)
+const greetingLoading = ref(false)
+const greeting = ref(null)
+const greetingError = ref('')
+const greetingCopied = ref(false)
+
+function resetGreeting () {
+  greeting.value = null
+  greetingError.value = ''
+  greetingCopied.value = false
+  greetingLoading.value = false
+}
+
+async function generateGreeting () {
+  const jobId = Number(addForm.jobId)
+  if (!jobId) {
+    ElMessage.warning('请先在上面填写岗位 ID')
+    return
+  }
+  if (!greetResumeId.value) {
+    ElMessage.warning('请先选择一份已解析的简历')
+    return
+  }
+  greetingLoading.value = true
+  greetingError.value = ''
+  greeting.value = null
+  greetingCopied.value = false
+  try {
+    const res = await draftGreeting(greetResumeId.value, jobId)
+    if (res?.code === 200) {
+      greeting.value = res.data || null
+    } else {
+      greetingError.value = res?.message || '生成失败'
+    }
+  } catch (e) {
+    greetingError.value = e?.response?.data?.message || '生成失败，请稍后重试'
+  } finally {
+    greetingLoading.value = false
+  }
+}
+
+/**
+ * 复制草稿。
+ *
+ * <p>复制成功的事件名固定为 {@code draft_copied}（工单口径，先控制台 + 自定义事件，不落库）：
+ * 它是"用户拿走了草稿"的唯一凭据 —— 我们没有"已发送"的概念，也不该有。
+ */
+async function copyGreeting () {
+  const text = greeting.value?.text
+  if (!text) return
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text)
+    } else {
+      // http://127.0.0.1 属于安全上下文，正常都走上面那支；这里只兜底老内核/被策略禁用的情况
+      const ta = document.createElement('textarea')
+      ta.value = text
+      ta.style.position = 'fixed'
+      ta.style.opacity = '0'
+      document.body.appendChild(ta)
+      ta.select()
+      document.execCommand('copy')
+      document.body.removeChild(ta)
+    }
+    greetingCopied.value = true
+    const detail = {
+      event: 'draft_copied',
+      jobId: Number(addForm.jobId),
+      resumeId: greetResumeId.value,
+      fallback: !!greeting.value?.fallback,
+      length: text.length
+    }
+    console.info('[T211] draft_copied', detail)
+    window.dispatchEvent(new CustomEvent('draft_copied', { detail }))
+    ElMessage.success('已复制，去平台的聊天框里粘贴发送')
+  } catch (e) {
+    ElMessage.error('复制失败，请手动选中草稿文本复制')
+  }
+}
+
+// 关闭弹窗就清空草稿：草稿是按"岗位 + 简历"生成的，留着上一条会误导用户直接用。
+watch(showAdd, (open) => {
+  if (!open) resetGreeting()
+})
 
 /** 状态码 → 配色。纯展示，不影响任何判断逻辑。 */
 const STATUS_COLORS = {
@@ -434,6 +525,45 @@ onMounted(async () => {
         加入后状态是「待投递」。同一个岗位只能有一条 —— 重复添加会被拒绝，
         这是流水线去重的第一层。
       </p>
+
+      <!-- T211：打招呼语草稿（只生成 + 复制，没有"发送"） -->
+      <div class="greet">
+        <div class="greet__head">
+          <span class="greet__title">打招呼语</span>
+          <span class="greet__badge">只生成，不代发</span>
+        </div>
+        <div class="greet__row">
+          <ResumePicker v-model="greetResumeId" size="small" placeholder="选一份简历" />
+          <el-button :loading="greetingLoading" @click="generateGreeting">生成打招呼语</el-button>
+        </div>
+        <p class="greet__hint">
+          草稿按上面填的岗位 + 所选简历生成，只供你自己复制粘贴到平台聊天框。
+          系统不登录招聘平台、不读取 Cookie、也不会替你发送。
+        </p>
+        <div v-if="greetingError" class="greet__error">{{ greetingError }}</div>
+        <div v-if="greeting" class="greet__result">
+          <el-input
+            v-model="greeting.text"
+            type="textarea"
+            :rows="4"
+            maxlength="120"
+            show-word-limit
+          />
+          <div class="greet__actions">
+            <el-button size="small" type="primary" plain :disabled="!greeting.text" @click="copyGreeting">
+              复制
+            </el-button>
+            <span v-if="greetingCopied" class="greet__copied">已复制</span>
+          </div>
+          <!-- fallback=true 是后端模板兜底（模型不可用 / 输出被拦截 / 技能完全不重合）：
+               必须让用户知道这不是模型写的，否则他会以为这就是"AI 的水平"。 -->
+          <p v-if="greeting.note" class="greet__note">{{ greeting.note }}</p>
+          <p v-if="(greeting.usedFacts || []).length" class="greet__facts">
+            来自你简历：{{ greeting.usedFacts.join(' · ') }}
+          </p>
+        </div>
+      </div>
+
       <template #footer>
         <el-button @click="showAdd = false">取消</el-button>
         <el-button type="primary" :loading="addSubmitting" @click="submitAdd">加入</el-button>
@@ -508,6 +638,79 @@ onMounted(async () => {
   color: #a8a29e;
   font-size: 13px;
   margin: 0;
+}
+
+/* ===== T211：打招呼语草稿 =====
+   视觉上刻意"轻"：它是投递流程的附属动作，不该比「加入」按钮更抢眼。
+   颜色全部走设计变量（本文件此前一处硬编码色都没有，不能从这一单开始破例）。 */
+.greet {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px dashed var(--sr-border);
+}
+.greet__head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.greet__title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--sr-text-strong);
+}
+.greet__badge {
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--sr-bg-secondary);
+  border: 1px solid var(--sr-border);
+  color: var(--sr-text-muted);
+  font-size: 11px;
+}
+.greet__row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.greet__hint {
+  margin: 8px 0 0;
+  color: var(--sr-text-muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.greet__error {
+  margin-top: 10px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--sr-danger-bg);
+  border: 1px solid var(--sr-danger-border);
+  color: var(--sr-danger-text);
+  font-size: 13px;
+}
+.greet__result { margin-top: 10px; }
+.greet__actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 8px;
+}
+.greet__copied { color: var(--sr-success-text); font-size: 12px; }
+.greet__note {
+  margin: 8px 0 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--sr-accent-wash);
+  border: 1px solid var(--sr-accent-wash-strong);
+  color: var(--sr-accent-dark);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.greet__facts {
+  margin: 8px 0 0;
+  color: var(--sr-text-muted);
+  font-size: 12px;
+  line-height: 1.6;
 }
 
 .health {

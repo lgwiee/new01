@@ -65,3 +65,14 @@ $accent-wash-strong: #ffedd5;
 $danger-bg: #fef2f2;
 $danger-border: #fecaca;
 $danger-text: #dc2626;
+
+// T211：成功 / 缺口两档状态色。
+//
+// 为什么现在才补：简历诊断要把"已命中"（绿）和"缺的"（橙）并排画成 chips，
+// 这是本仓第一次需要"成功绿"的**成对**色值（底 / 描边 / 字），
+// 而 $success-color(#22c55e) 只是 Element Plus 的图标色，做底色太亮、做字色对比不够。
+// 放在这里而不是写在 .vue 的 style 里：T114 的 check-colors 对 .vue 里的新硬编码色
+// 是零配额，写在变量文件里才是它认的那条路。
+$success-bg: #f0fdf4;
+$success-border: #bbf7d0;
+$success-text: #15803d;

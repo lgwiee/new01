@@ -4,6 +4,9 @@ import com.smartrecruit.common.result.Result;
 import com.smartrecruit.common.result.ResultCode;
 import com.smartrecruit.common.security.TokenAuth;
 import com.smartrecruit.common.utils.JwtUtils;
+import com.smartrecruit.match.dto.DiagnoseResponse;
+import com.smartrecruit.match.dto.GreetingDraftRequest;
+import com.smartrecruit.match.dto.GreetingDraftResponse;
 import com.smartrecruit.match.dto.MatchExplainRequest;
 import com.smartrecruit.match.dto.MatchExplainResponse;
 import com.smartrecruit.match.dto.MatchRequest;
@@ -13,6 +16,8 @@ import com.smartrecruit.match.dto.RecommendItem;
 import com.smartrecruit.match.dto.RecommendRequest;
 import com.smartrecruit.match.entity.MatchRecord;
 import com.smartrecruit.match.feign.dto.ResumeDTO;
+import com.smartrecruit.match.service.DiagnoseService;
+import com.smartrecruit.match.service.GreetingDraftService;
 import com.smartrecruit.match.service.MatchService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -28,6 +33,12 @@ import java.util.Objects;
 public class MatchController {
 
     private final MatchService matchService;
+
+    /** T211：简历诊断（JD 覆盖度）。纯计算，v1 不调模型。 */
+    private final DiagnoseService diagnoseService;
+
+    /** T211：招呼语草稿（只生成，不发送）。 */
+    private final GreetingDraftService greetingDraftService;
 
     /**
      * 单次匹配计算（不落库）（T56/#5）。
@@ -283,6 +294,83 @@ public class MatchController {
         }
 
         return Result.success(matchService.explain(authorization, probe.getData(), request));
+    }
+
+    /**
+     * 简历诊断（T211 / 照 {@code docs/prompts/03-resume-diagnose.md} 实现）。
+     *
+     * <p>回答三个问题：岗位要求的技能命中哪些、缺哪些、覆盖率多少。
+     * <b>覆盖率是纯集合运算</b>（{@code Σweight(hit) / Σweight(job)}），可以用 SQL 复核；
+     * v1 <b>不调模型</b>，{@code advice} 恒为空数组，前端在没有 advice 时不渲染建议区。
+     *
+     * <p><b>为什么放在本类而不是新开一个 Controller</b>：这里已经有现成的
+     * {@link #resumeDenial} 四态判定（401 / 403 / 404 / 503）。诊断与
+     * {@code /explain}、{@code /recommend/{resumeId}/{jobId}} 读的是同一份简历、同一套归属规则，
+     * 另起一份判定就是给自己留一个"两处逻辑漂移"的口子。
+     *
+     * <p><b>路径不会和 {@code GET /{matchId}} 抢</b>：{@code /diagnose} 是字面量路径，
+     * Spring 的路径匹配对字面量的优先级高于路径变量，所以它不会被当成 {@code matchId=diganose}。
+     *
+     * <p>返回里的三种"没有"必须区分开（详见 {@link com.smartrecruit.match.dto.DiagnoseResponse}）：
+     * 岗位无技能 → {@code coverage=null + reason=no_job_skill}（<b>不许拿标题猜技能</b>）；
+     * 简历无技能 → {@code coverage=0} + 一条"先完善技能"的 advice。
+     */
+    @GetMapping("/diagnose")
+    public Result<DiagnoseResponse> diagnose(@RequestParam(value = "resumeId", required = false) Long resumeId,
+                                            @RequestParam(value = "jobId", required = false) Long jobId,
+                                            @RequestHeader(value = JwtUtils.HEADER_NAME, required = false)
+                                            String authorization) {
+        Long currentUserId = resolveUserId(authorization);
+        if (currentUserId == null) {
+            return TokenAuth.unauthorized();
+        }
+        // 与 /explain 同一顺序：先鉴权、再校验参数，避免未登录者探测参数形状。
+        if (resumeId == null || jobId == null) {
+            return Result.error(ResultCode.BAD_REQUEST.getCode(), "resumeId 与 jobId 都不能为空");
+        }
+
+        Result<ResumeDTO> probe = matchService.loadResume(resumeId);
+        Result<DiagnoseResponse> denial = resumeDenial(probe, authorization, resumeId, currentUserId);
+        if (denial != null) {
+            return denial;
+        }
+
+        return Result.success(diagnoseService.diagnose(probe.getData(), jobId));
+    }
+
+    /**
+     * 打招呼语草稿（T211 / 照 {@code docs/prompts/05-greeting-draft.md} 实现）。
+     *
+     * <p><b>只生成、不发送</b>：返回一段 60~120 字的文案给用户复制，系统不代发、
+     * 不登录任何招聘平台、不读 Cookie、不模拟点击。这一点写在这里是因为它是本端点的红线，
+     * 不是"暂时没做"。
+     *
+     * <p><b>永不 500</b>：模型超时 / 输出含手机号邮箱薪资 / 技能完全不重合 ——
+     * 一律返回模板兜底（{@code fallback=true} 且带 {@code note}），HTTP 200。
+     *
+     * <p>身份与归属判定与 {@code /explain} 完全相同（同一份 {@link #resumeDenial}），
+     * 因为生成草稿要用到简历里的技能与经历，拿别人的 resumeId 生成是越权取材。
+     */
+    @PostMapping("/greeting-draft")
+    public Result<GreetingDraftResponse> greetingDraft(@RequestBody(required = false) GreetingDraftRequest request,
+                                                       @RequestHeader(value = JwtUtils.HEADER_NAME, required = false)
+                                                       String authorization) {
+        Long currentUserId = resolveUserId(authorization);
+        if (currentUserId == null) {
+            return TokenAuth.unauthorized();
+        }
+        if (request == null || request.getResumeId() == null || request.getJobId() == null) {
+            return Result.error(ResultCode.BAD_REQUEST.getCode(), "resumeId 与 jobId 都不能为空");
+        }
+
+        Result<ResumeDTO> probe = matchService.loadResume(request.getResumeId());
+        Result<GreetingDraftResponse> denial =
+                resumeDenial(probe, authorization, request.getResumeId(), currentUserId);
+        if (denial != null) {
+            return denial;
+        }
+
+        return Result.success(greetingDraftService.draft(authorization, probe.getData(), request.getJobId()));
     }
 
     /**

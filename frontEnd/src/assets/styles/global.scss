@@ -59,6 +59,12 @@
   --sr-danger-bg: #{$danger-bg};
   --sr-danger-border: #{$danger-border};
 
+  // T211：成功绿三档（简历诊断的「已命中」chips）。与 danger 那三档同构，
+  // 因为它们的用法也是"底 + 描边 + 字"三件套，缺哪一个都得在页面里再写死一个色值。
+  --sr-success-text: #{$success-text};
+  --sr-success-bg: #{$success-bg};
+  --sr-success-border: #{$success-border};
+
   --sr-radius-sm: #{$radius-sm};
   --sr-radius-md: #{$radius-md};
   --sr-radius-lg: #{$radius-lg};

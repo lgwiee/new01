@@ -2,8 +2,10 @@ package com.smartrecruit.match.mapper;
 
 import com.smartrecruit.match.scoring.model.JobSkillRow;
 import com.smartrecruit.match.scoring.model.ResumeSkillRow;
+import com.smartrecruit.match.scoring.model.SkillFrequencyRow;
 import com.smartrecruit.match.scoring.model.SkillRelationRow;
 import com.smartrecruit.match.scoring.model.SkillTagRow;
+import com.smartrecruit.match.scoring.model.WorkFactRow;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
@@ -69,4 +71,46 @@ public interface ScoringDataMapper {
     /** 某份简历的工作内容描述，拼进 resumeText。 */
     @Select("SELECT description FROM resume_work_experience WHERE resume_id = #{resumeId}")
     List<String> selectResumeWorkDescriptions(@Param("resumeId") Long resumeId);
+
+    // ==================== T211：简历诊断 / 招呼语草稿新增的只读查询 ====================
+    //
+    // 三个方法都只读、都按"一对简历×岗位"取数，不参与批量推荐那条路径：
+    // 诊断与草稿是用户点一次算一次的单条操作，绝不能复用 selectAllJobSkills
+    // （那会把全库 7300+ 行 job_skill 拉回来，只为算一个岗位的 11 个技能）。
+
+    /**
+     * 单个岗位的技能要求（含权重），顺序即 {@code job_skill.id} 升序。
+     *
+     * <p>顺序有意义：诊断接口对"同权重的缺失技能"要按 skill 在 {@code job_skill}
+     * 里出现的频次再排一次，而频次相同时保持 JD 原始排位（id 升序）作为最终兜底，
+     * 这样同一对简历-岗位每次调用得到完全相同的顺序（可复现）。
+     */
+    @Select("SELECT js.job_id AS job_id, js.skill_id AS skill_id, st.tag_name AS skill_name, js.weight AS weight "
+            + "FROM job_skill js JOIN skill_tag st ON st.id = js.skill_id "
+            + "WHERE js.job_id = #{jobId} ORDER BY js.id")
+    List<JobSkillRow> selectJobSkills(@Param("jobId") Long jobId);
+
+    /**
+     * 指定技能在全库岗位里的出现频次，用于"缺失技能排序"的第二关键字。
+     *
+     * <p>只查传进来的那几个 skillId（一个岗位 ~10 个），不做整表 GROUP BY：
+     * 整表聚合会给每次诊断稳定地加一条扫 7300 行的 SQL，而结果只有排序时会用到。
+     * 调用方必须保证 {@code skillIds} 非空 —— MyBatis 的 {@code foreach} 在空集合上会
+     * 拼出 {@code IN ()} 这种非法 SQL，本方法的调用点已在那里挡了一次。
+     */
+    @Select("<script>SELECT skill_id AS skill_id, COUNT(*) AS cnt FROM job_skill "
+            + "WHERE skill_id IN "
+            + "<foreach collection='skillIds' item='id' open='(' separator=',' close=')'>#{id}</foreach> "
+            + "GROUP BY skill_id</script>")
+    List<SkillFrequencyRow> selectSkillFrequencies(@Param("skillIds") List<Long> skillIds);
+
+    /**
+     * 某份简历最近的一段工作经历（职位 / 公司 / 时间段），按 id 倒序取一条。
+     *
+     * <p>招呼语草稿只需要"最近一段"，不需要全部经历 —— 给模型的事实越少，
+     * 它自由发挥的空间越小（这是"不许编造"的第一道物理约束，比提示词更可靠）。
+     */
+    @Select("SELECT company_name, position, duration FROM resume_work_experience "
+            + "WHERE resume_id = #{resumeId} ORDER BY id DESC LIMIT 1")
+    List<WorkFactRow> selectLatestWorkFact(@Param("resumeId") Long resumeId);
 }

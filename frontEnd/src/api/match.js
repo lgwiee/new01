@@ -45,3 +45,28 @@ export const toggleIgnore = (matchId) =>
  */
 export const explainMatch = (resumeId, jobId) =>
   request.post('/match/explain', { resumeId, jobId })
+
+// ============================================================
+// T211：简历诊断 + 招呼语草稿
+// ============================================================
+
+/**
+ * 简历诊断（JD 覆盖率）。
+ *
+ * 后端返回 `{coverage, hitSkills[], missingSkills[], reason, advice[], disclaimer}`：
+ *  - `reason === 'no_job_skill'` 表示岗位没有技能标签，覆盖率**算不出来**（此时 coverage 为 null），
+ *    不是"你 0 分"，页面必须分开显示这两件事；
+ *  - `advice` 为空数组表示本次没有建议（v1 不调模型），页面不渲染建议区。
+ */
+export const diagnoseResume = (resumeId, jobId) =>
+  request.get('/match/diagnose', { params: { resumeId, jobId } })
+
+/**
+ * 打招呼语草稿（**只生成，不发送**）。
+ *
+ * 后端承诺永不失败：模型不可用 / 输出被拦截 / 技能完全不重合 → `fallback: true` + `note`，
+ * 文案照样返回。所以调用方只需要区分 fallback，不需要 try/catch 出错误态。
+ * 本函数不会、也不应该触发任何招聘平台的发送动作。
+ */
+export const draftGreeting = (resumeId, jobId) =>
+  request.post('/match/greeting-draft', { resumeId, jobId })

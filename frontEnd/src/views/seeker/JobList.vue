@@ -4,6 +4,10 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus/es/components/message/index.mjs'
 import { getJobList, getFilterOptions, getJobDetail, getJobCredibility, getMyOfflineReport, reportJobOffline } from '@/api/job'
 import JobSubmitPanel from '@/components/business/JobSubmitPanel.vue'
+// T211：简历诊断要"选一份简历"再算覆盖率 —— 复用素材库/智能匹配同一个选择器，
+// 免得这里再写一份"解析中置灰、默认选第一份可用"的判据（T105 的教训）。
+import ResumePicker from '@/components/business/ResumePicker.vue'
+import { diagnoseResume } from '@/api/match'
 // T104：信任度 L1–L5 解释悬窗（筛选标签行末尾，文字形态）
 import CredibilityLegend from '@/components/business/CredibilityLegend.vue'
 // T190 ①：整页删除后，原本只在整页里的三块搬进弹窗
@@ -44,6 +48,58 @@ const pageSize = ref(10)
 const showDetail = ref(false)
 const selectedJob = ref(null)
 const detailLoading = ref(false)
+
+// ==================== T211：简历诊断（JD 覆盖率） ====================
+// 三个状态分开存，是为了让"算不出来"和"你 0 分"在界面上也分开：
+//   diagnoseResult.reason === 'no_job_skill' → 岗位没有技能标签，覆盖率无意义；
+//   diagnoseResult.coverage === 0           → 算得出来，就是一项没命中。
+const diagnoseResumeId = ref(null)
+const diagnoseLoading = ref(false)
+const diagnoseResult = ref(null)
+const diagnoseError = ref('')
+
+function resetDiagnose () {
+  diagnoseResult.value = null
+  diagnoseError.value = ''
+  diagnoseLoading.value = false
+}
+
+async function runDiagnose () {
+  const jobId = selectedJob.value?.id
+  const resumeId = diagnoseResumeId.value
+  if (!jobId) return
+  if (!resumeId) {
+    // 只在弹窗内用 ElMessage 之外的可见提示（detail panel 内已有 diagnose__hint）
+    diagnoseError.value = '请先选择一份已解析的简历'
+    return
+  }
+  diagnoseLoading.value = true
+  diagnoseError.value = ''
+  diagnoseResult.value = null
+  try {
+    const res = await diagnoseResume(resumeId, jobId)
+    if (res?.code === 200) {
+      diagnoseResult.value = res.data || {}
+    } else {
+      diagnoseError.value = res?.message || '诊断失败'
+    }
+  } catch (e) {
+    // 失败不能白屏：面板留在原地，给一句原因 + 重试入口
+    diagnoseError.value = e?.response?.data?.message || '诊断请求失败，请稍后重试'
+  } finally {
+    diagnoseLoading.value = false
+  }
+}
+
+/** 覆盖率百分比（后端给的是 0~1 的小数，保留两位）。 */
+const diagnosePercent = computed(() => {
+  const c = diagnoseResult.value?.coverage
+  if (typeof c !== 'number') return null
+  return Math.round(c * 100)
+})
+
+/** 建议区只在后端真的给了 advice 时才渲染（v1 不调模型，通常为空）。 */
+const diagnoseAdvice = computed(() => diagnoseResult.value?.advice || [])
 
 // T86-P1：碰壁处出口 —— 用户自定义行业无匹配 / 搜索 0 结果时，给"自己补数据"的两条路。
 const showSubmitDialog = ref(false)
@@ -855,6 +911,8 @@ async function openDetail(id) {
   verification.value = null
   linkCheckVisible.value = false
   reportDialogVisible.value = false
+  // T211：切岗位必须清掉上一条的覆盖率与错误态，否则弹窗里会显示"上一个岗位的诊断结果"
+  resetDiagnose()
   reportState.value = {
     reported: false, status: null, remainingToday: 10,
     banned: false, bannedForever: false, bannedUntil: null, message: ''
@@ -883,6 +941,7 @@ async function openDetail(id) {
 function closeDetail() {
   showDetail.value = false
   selectedJob.value = null
+  resetDiagnose()
   document.body.style.overflow = ''
   clearOpenQuery()
 }
@@ -1864,6 +1923,92 @@ onBeforeUnmount(() => {
                 </div>
                 <LinkCheckPanel v-if="linkCheckVisible && selectedJob.sourceUrl"
                                 :url="selectedJob.sourceUrl" auto-check />
+
+                <!-- T211：简历诊断（JD 覆盖率）。
+                     放在「去官网投递」下面而不是弹窗顶部：它不是投递的必要步骤，
+                     抢了顶部就等于把"看看我差什么"当成了主行动。
+                     三种结论在界面上必须能区分：算不出来（no_job_skill）/ 0 分 / 有覆盖率。 -->
+                <section class="detail-section diagnose">
+                  <h4 class="detail-section__title">简历诊断</h4>
+                  <div class="diagnose__bar">
+                    <ResumePicker v-model="diagnoseResumeId" size="small" placeholder="选择一份已解析的简历" />
+                    <button
+                      class="diagnose__btn"
+                      :disabled="!diagnoseResumeId || diagnoseLoading"
+                      @click="runDiagnose"
+                    >{{ diagnoseLoading ? '诊断中…' : '诊断我的简历' }}</button>
+                  </div>
+                  <p v-if="!diagnoseResumeId" class="diagnose__hint">
+                    还没有可用简历：先在「简历上传」里传一份并等解析完成，再回来诊断。
+                  </p>
+
+                  <div v-if="diagnoseLoading" class="diagnose__loading" aria-busy="true">
+                    正在按岗位技能逐项比对…
+                  </div>
+
+                  <div v-if="diagnoseError && !diagnoseLoading" class="diagnose__error">
+                    <span>{{ diagnoseError }}</span>
+                    <button class="diagnose__retry" @click="runDiagnose">重试</button>
+                  </div>
+
+                  <template v-if="diagnoseResult && !diagnoseLoading">
+                    <!-- ① 岗位没有技能标签：覆盖率算不出来（不是 0 分） -->
+                    <p v-if="diagnoseResult.reason === 'no_job_skill'" class="diagnose__nojob">
+                      该岗位缺少技能信息，无法诊断。换一个带技能标签的岗位试试。
+                    </p>
+                    <template v-else>
+                      <div class="diagnose__coverage">
+                        <div class="diagnose__coverage-head">
+                          <span class="diagnose__coverage-label">岗位技能覆盖率</span>
+                          <span class="diagnose__coverage-value">{{ diagnosePercent }}%</span>
+                        </div>
+                        <div class="diagnose__progress" role="progressbar"
+                             :aria-valuenow="diagnosePercent" aria-valuemin="0" aria-valuemax="100">
+                          <div class="diagnose__progress-fill" :style="{ width: (diagnosePercent || 0) + '%' }"></div>
+                        </div>
+                        <div class="diagnose__coverage-meta">
+                          命中 {{ (diagnoseResult.hitSkills || []).length }} 项 ·
+                          缺 {{ (diagnoseResult.missingSkills || []).length }} 项
+                        </div>
+                      </div>
+
+                      <div v-if="(diagnoseResult.hitSkills || []).length" class="diagnose__group">
+                        <div class="diagnose__group-title diagnose__group-title--hit">
+                          已命中 {{ diagnoseResult.hitSkills.length }} 项
+                        </div>
+                        <div class="diagnose__chips">
+                          <span
+                            v-for="s in diagnoseResult.hitSkills"
+                            :key="'hit-' + s.id"
+                            class="diagnose__chip diagnose__chip--hit"
+                            :title="'岗位权重 ' + s.weight"
+                          >{{ s.name }}</span>
+                        </div>
+                      </div>
+
+                      <div v-if="(diagnoseResult.missingSkills || []).length" class="diagnose__group">
+                        <div class="diagnose__group-title diagnose__group-title--miss">
+                          缺 {{ diagnoseResult.missingSkills.length }} 项
+                        </div>
+                        <div class="diagnose__chips">
+                          <span
+                            v-for="s in diagnoseResult.missingSkills"
+                            :key="'miss-' + s.id"
+                            class="diagnose__chip diagnose__chip--miss"
+                            :title="'岗位权重 ' + s.weight"
+                          >{{ s.name }}</span>
+                        </div>
+                      </div>
+
+                      <!-- 建议区：后端没给 advice 就整块不出现（v1 不调模型，通常为空） -->
+                      <ul v-if="diagnoseAdvice.length" class="diagnose__advice">
+                        <li v-for="(line, i) in diagnoseAdvice" :key="i">{{ line }}</li>
+                      </ul>
+                    </template>
+
+                    <p class="diagnose__disclaimer">{{ diagnoseResult.disclaimer }}</p>
+                  </template>
+                </section>
 
                 <!-- T190 ①：企业主体核验（含「用天眼AI核验」），原本只有整页有 -->
                 <CompanyVerifyPanel
@@ -3537,6 +3682,130 @@ onBeforeUnmount(() => {
 .detail-apply-btn:hover { background: #1d55e0; }
 .detail-apply-note { color: #5b6b82; font-size: 12px; }
 .detail-apply-note--muted { color: #9aa7bd; }
+
+/* ===== T211：简历诊断面板 =====
+   绿 = 已命中（能力项），橙 = 该补（缺口项）。两档都用设计变量
+   （--sr-success-* / --sr-accent-*），本文件不新增任何硬编码色值 ——
+   T114 的 check-colors 对 .vue 里的新色值是零配额，新色该加到 variables.scss。
+
+   配色只表达"有没有"，不表达"好坏"：缺 3 项不等于差，所以橙色取自品牌橙的深一档，
+   而不是把缺失画成告警红。 */
+.diagnose__bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+.diagnose__btn {
+  padding: 8px 16px;
+  border-radius: 8px;
+  border: 1px solid var(--sr-accent-wash-strong);
+  background: var(--sr-accent-wash);
+  color: var(--sr-accent-dark);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.18s ease;
+}
+.diagnose__btn:hover:not(:disabled) { border-color: var(--sr-accent); }
+.diagnose__btn:disabled { opacity: 0.55; cursor: not-allowed; }
+.diagnose__hint { margin: 4px 0 0; color: var(--sr-text-muted); font-size: 12px; }
+.diagnose__loading { margin-top: 10px; color: var(--sr-text-body); font-size: 13px; }
+.diagnose__error {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 10px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--sr-danger-bg);
+  border: 1px solid var(--sr-danger-border);
+  color: var(--sr-danger-text);
+  font-size: 13px;
+}
+.diagnose__retry {
+  padding: 3px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--sr-danger-border);
+  background: var(--sr-bg-card);
+  color: var(--sr-danger-text);
+  font-size: 12px;
+  cursor: pointer;
+}
+.diagnose__nojob {
+  margin: 10px 0 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--sr-bg-secondary);
+  color: var(--sr-text-body);
+  font-size: 13px;
+}
+.diagnose__coverage { margin-top: 12px; }
+.diagnose__coverage-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+.diagnose__coverage-label { color: var(--sr-text-body); font-size: 13px; }
+.diagnose__coverage-value {
+  color: var(--sr-text-strong);
+  font-size: 20px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.diagnose__progress {
+  height: 8px;
+  margin-top: 6px;
+  border-radius: 999px;
+  background: var(--sr-border);
+  overflow: hidden;
+}
+.diagnose__progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--sr-success-text);
+  transition: width 0.3s ease;
+}
+.diagnose__coverage-meta { margin-top: 6px; color: var(--sr-text-muted); font-size: 12px; }
+.diagnose__group { margin-top: 12px; }
+.diagnose__group-title { font-size: 12px; font-weight: 600; margin-bottom: 6px; }
+.diagnose__group-title--hit { color: var(--sr-success-text); }
+.diagnose__group-title--miss { color: var(--sr-accent-dark); }
+.diagnose__chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.diagnose__chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  line-height: 18px;
+  border: 1px solid transparent;
+}
+.diagnose__chip--hit {
+  background: var(--sr-success-bg);
+  border-color: var(--sr-success-border);
+  color: var(--sr-success-text);
+}
+.diagnose__chip--miss {
+  background: var(--sr-accent-wash);
+  border-color: var(--sr-accent-wash-strong);
+  color: var(--sr-accent-dark);
+}
+.diagnose__advice {
+  margin: 12px 0 0;
+  padding-left: 18px;
+  color: var(--sr-text-body);
+  font-size: 13px;
+  line-height: 1.7;
+}
+.diagnose__disclaimer {
+  margin: 12px 0 0;
+  color: var(--sr-text-muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
 
 /* ===== T190 ④：弹窗骨架屏（复用列表骨架的呼吸动画，不新增视觉语言）===== */
 .detail-skeleton {
