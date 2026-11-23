@@ -23,7 +23,30 @@ export const getCollectErrorDict = () => request.get('/admin/collect-errors')
  */
 export const getCrawlBudget = () => request.get('/admin/crawl-budget')
 // 岗位管理
-export const getJobManageList = (params) => request.get('/job/admin/list', { params })
+/**
+ * 管理端岗位列表。
+ *
+ * <p>⚠️ T208：这里**必须**单独放宽 timeout，不能沿用 `request.js` 的 10s 全局默认值。
+ *
+ * <p>实测（2026-11-13，本机，经网关 / nginx / 直连 8083 三路一致）：**不带任何筛选条件**时
+ * 这个接口要 <b>10.2～10.6 秒</b>才返回。慢的是那条 `SELECT COUNT(*) FROM job`（无 WHERE
+ * ⇒ 全聚簇索引扫描 26.5 MB），而本机 `innodb_buffer_pool_size` 只有 <b>8 MB</b>，装不下
+ * ⇒ 每次都得回磁盘读。对照：带上 keyword / status / source / hasReport 任一个条件时走二级索引，
+ * 26～275 ms 就回来 —— 所以"点一下筛选就正常"不是筛选修好了什么，只是不再扫全表。
+ *
+ * <p>后果（T208 的空表现象）：axios 在 10 秒整 abort，XHR `readyState=4 / status=0`，
+ * 错误对象 `code=ECONNABORTED`、`message="timeout of 10000ms exceeded"`、
+ * <b>`e.response` 是 undefined</b> —— 于是 `JobManage.vue` 的 catch 只能弹一句
+ * 「加载岗位列表失败」，`tableData` 一次都没被赋值，表格保持 0 行。
+ * 同一个 URL 手动 `fetch` 却是 200 + records=10，因为 fetch 没有 10 秒超时：
+ * 这就是"接口明明是好的、页面却永远空表"的全部原因。
+ *
+ * <p>为什么只改这一个接口、不改 `request.js` 的全局默认值：其它接口 10 秒绰绰有余，
+ * 全局放宽只会把真正的挂死从 10 秒拖成 30 秒黑屏，属于用一处慢查询绑架全站。
+ * 后端那条 count 该修（加条件/加索引/调缓冲池），但那是另一单的事 —— 本单不动后端。
+ */
+export const getJobManageList = (params) =>
+  request.get('/job/admin/list', { params, timeout: 30000 })
 export const deleteJob = (id) => request.delete(`/job/${id}`)
 export const updateJobStatus = (id, status) => request.put(`/job/${id}/status`, { status })
 export const getJobTypeDistribution = () => request.get('/job/type-distribution')

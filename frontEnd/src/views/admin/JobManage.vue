@@ -201,7 +201,15 @@ const loadData = async () => {
       loadVerificationForPage(tableData.value)
     }
   } catch (e) {
-    ElMessage.error('加载岗位列表失败')
+    // T208：改前这里对任何失败都只弹一句「加载岗位列表失败」，把"请求超时"和"接口真的报错"
+    // 压成了同一句话 —— 看到「加载失败」人会去查接口，而实际是**请求根本没等到响应**。
+    // 真正的根因是 axios 的 10s 超时早于后端返回（不带筛选时实测 10.2～10.6s），
+    // 时间窗已在这个接口上单独放宽到 30s（见 api/admin.js 的 getJobManageList）。
+    // 再超时就是真的异常，这时必须把"等了多久"说出来，而不是让人对着空表格猜。
+    const isTimeout = e?.code === 'ECONNABORTED' || /timeout/i.test(e?.message || '')
+    ElMessage.error(isTimeout
+      ? '加载岗位列表超时：接口 30 秒内没有返回，请稍后重试'
+      : '加载岗位列表失败')
   } finally {
     loading.value = false
   }
