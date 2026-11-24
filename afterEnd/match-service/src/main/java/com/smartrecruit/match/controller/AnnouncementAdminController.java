@@ -1,5 +1,6 @@
 package com.smartrecruit.match.controller;
 
+import com.smartrecruit.common.audit.annotation.AuditAction;
 import com.smartrecruit.common.result.Result;
 import com.smartrecruit.common.result.ResultCode;
 import com.smartrecruit.common.security.TokenAuth;
@@ -87,6 +88,7 @@ public class AnnouncementAdminController {
     }
 
     /** 定时未发的公告，由管理员手动点「立即发送」。 */
+    @AuditAction(action = "ANNOUNCEMENT_SEND", level = "D", target = "ANNOUNCEMENT", targetIdParam = "id")
     @PostMapping("/announcements/{id}/send")
     public Result<AnnouncementView> send(
             @PathVariable Long id,
@@ -105,6 +107,7 @@ public class AnnouncementAdminController {
     }
 
     /** 撤回：只置状态，读取侧统一过滤，用户端不再显示。 */
+    @AuditAction(action = "ANNOUNCEMENT_REVOKE", level = "D", target = "ANNOUNCEMENT", targetIdParam = "id")
     @PostMapping("/announcements/{id}/revoke")
     public Result<AnnouncementView> revoke(
             @PathVariable Long id,

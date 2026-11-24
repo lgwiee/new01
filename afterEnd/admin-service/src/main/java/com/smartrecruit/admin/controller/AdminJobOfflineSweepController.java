@@ -1,6 +1,7 @@
 package com.smartrecruit.admin.controller;
 
 import com.smartrecruit.admin.client.JobFeignClient;
+import com.smartrecruit.common.audit.annotation.AuditAction;
 import com.smartrecruit.common.result.Result;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -90,6 +91,7 @@ public class AdminJobOfflineSweepController {
      * 注意 {@code candidates} 是全量候选、{@code offline} 是这一轮实际改的行数 ——
      * 单轮上限 {@code STALE_BATCH_LIMIT=500}，所以差额要看 {@code remaining}，不是漏更新。
      */
+    @AuditAction(action = "OFFLINE_SWEEP", level = "D", target = "JOB")
     @PostMapping("/offline-sweep")
     public ResponseEntity<Result<Map<String, Object>>> sweep(
             @RequestParam(name = "days", required = false, defaultValue = "30") int days,

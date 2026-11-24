@@ -57,6 +57,16 @@
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-web</artifactId>
         </dependency>
+
+        <!-- T217：编译 @Aspect / ProceedingJoinPoint 需要 aspectjweaver。
+             刻意设为 provided：common 被五个服务依赖，但只有 admin/job/match
+             在 pom 里显式加 spring-boot-starter-aop 才会真正启用切面；
+             provided 不会传递给 user/resume，避免把审计 bean 带进无关服务。 -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-aop</artifactId>
+            <scope>provided</scope>
+        </dependency>
     </dependencies>
 
     <!--

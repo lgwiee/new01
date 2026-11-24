@@ -7,6 +7,7 @@ import com.smartrecruit.admin.dto.CrawlStartRequest;
 import com.smartrecruit.admin.dto.UserStatusRequest;
 import com.smartrecruit.admin.entity.CrawlTask;
 import com.smartrecruit.admin.service.CrawlTaskService;
+import com.smartrecruit.common.audit.annotation.AuditAction;
 import com.smartrecruit.common.result.Result;
 import com.smartrecruit.common.utils.JwtUtils;
 import lombok.RequiredArgsConstructor;
@@ -99,6 +100,7 @@ public class AdminController {
      * <p>能进到这个方法的请求本身已经通过了 {@code /api/admin/**} 的管理员过滤，
      * 所以这里拿到的 token 必然是管理员的 —— 不需要也不应该额外签一个身份。
      */
+    @AuditAction(action = "SPIDER_START", level = "D", target = "CRAWL_TASK")
     @PostMapping("/spider/start")
     public Result<CrawlTask> startSpider(@RequestBody CrawlStartRequest request,
                                          @RequestHeader(value = JwtUtils.HEADER_NAME, required = false)
@@ -108,6 +110,7 @@ public class AdminController {
     }
 
     /** 请求停止任务。当前页处理完才真正停下，避免留下写了一半的数据 */
+    @AuditAction(action = "SPIDER_STOP", level = "D", target = "CRAWL_TASK", targetIdParam = "id")
     @PostMapping("/spider/{id}/stop")
     public Result<Void> stopSpider(@PathVariable Long id) {
         crawlTaskService.stop(id);
@@ -155,6 +158,7 @@ public class AdminController {
     }
 
     /** 修改用户状态（拉黑 / 恢复），转发给 user-service 执行 */
+    @AuditAction(action = "USER_STATUS_UPDATE", level = "D", target = "USER", targetIdParam = "id")
     @PutMapping("/users/{id}")
     public Result<Void> updateUserStatus(@PathVariable Long id,
                                          @RequestBody UserStatusRequest request) {

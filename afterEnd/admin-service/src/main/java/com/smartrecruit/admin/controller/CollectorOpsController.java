@@ -2,6 +2,7 @@ package com.smartrecruit.admin.controller;
 
 import com.smartrecruit.admin.service.CollectorOpsService;
 import com.smartrecruit.admin.task.CollectorWatchdog;
+import com.smartrecruit.common.audit.annotation.AuditAction;
 import com.smartrecruit.common.result.Result;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -56,6 +57,7 @@ public class CollectorOpsController {
      * 启动采集端：未运行时执行白名单脚本 {@code E:\ds\start-collector.ps1}
      * 并轮询健康检查最多 60s；已在运行则直接返回（幂等）。
      */
+    @AuditAction(action = "COLLECTOR_START", level = "D", target = "CRAWL_TASK")
     @PostMapping("/start")
     public Result<Map<String, Object>> start() {
         return Result.success(collectorOpsService.start());
@@ -65,6 +67,7 @@ public class CollectorOpsController {
      * T95 任务3：记录「人工停止」标记。看门狗在标记后 10 分钟内不会自动拉起采集端，
      * 便于维护 / 排错时临时关掉采集端而不被看门狗立刻拉起。
      */
+    @AuditAction(action = "COLLECTOR_STOP", level = "D", target = "CRAWL_TASK")
     @PostMapping("/stop")
     public Result<Map<String, Object>> stop() {
         collectorOpsService.markManualStop();

@@ -1,6 +1,7 @@
 package com.smartrecruit.job.controller;
 
 import com.baomidou.mybatisplus.core.metadata.IPage;
+import com.smartrecruit.common.audit.annotation.AuditAction;
 import com.smartrecruit.common.result.Result;
 import com.smartrecruit.common.result.ResultCode;
 import com.smartrecruit.common.security.TokenAuth;
@@ -84,6 +85,7 @@ public class OfflineReportAdminController {
      * <p>body 可省略；{@code {"note":"…"}} 会写进 {@code review_note}，
      * 默认写 {@code user_report}（与 {@code job.offline_reason} 同值，便于对账）。
      */
+    @AuditAction(action = "JOB_CONFIRM_OFFLINE", level = "D", target = "REPORT", targetIdParam = "id")
     @PostMapping("/{id}/confirm-offline")
     public Result<OfflineReportRow> confirmOffline(
             @PathVariable Long id,
@@ -100,6 +102,7 @@ public class OfflineReportAdminController {
     /**
      * 驳回（不下架）。{@code malicious=true} 会进入恶意计数 —— 可能触发通知与封禁。
      */
+    @AuditAction(action = "JOB_REPORT_REJECT", level = "D", target = "REPORT", targetIdParam = "id")
     @PostMapping("/{id}/reject")
     public Result<OfflineReportRow> reject(
             @PathVariable Long id,

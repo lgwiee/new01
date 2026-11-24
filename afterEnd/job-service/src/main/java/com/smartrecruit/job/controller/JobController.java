@@ -2,6 +2,7 @@ package com.smartrecruit.job.controller;
 
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.fasterxml.jackson.core.type.TypeReference;
+import com.smartrecruit.common.audit.annotation.AuditAction;
 import com.smartrecruit.common.result.Result;
 import com.smartrecruit.common.result.ResultCode;
 import com.smartrecruit.common.security.TokenAuth;
@@ -239,6 +240,7 @@ public class JobController {
      * <p>不传 limit 时按 {@code CredibilityPersistenceService#BACKFILL_MAX_BATCH} 上限跑一批，
      * 剩得多就多调几次（返回里的 {@code pending} 会告诉你要不要再调）。
      */
+    @AuditAction(action = "JOB_CREDIBILITY_BACKFILL", level = "D", target = "JOB")
     @PostMapping("/admin/backfill-credibility")
     public Result<Map<String, Object>> backfillCredibility(@RequestParam(required = false) Integer limit) {
         int handled = jobService.backfillCredibility(limit == null ? 0 : limit);
@@ -264,6 +266,7 @@ public class JobController {
         return Result.success();
     }
 
+    @AuditAction(action = "JOB_STATUS_UPDATE", level = "D", target = "JOB", targetIdParam = "jobId")
     @PutMapping("/{jobId}/status")
     public Result<Void> updateStatus(@PathVariable Long jobId,
                                      @RequestBody JobStatusRequest request) {

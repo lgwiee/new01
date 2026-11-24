@@ -1,6 +1,7 @@
 package com.smartrecruit.admin.controller;
 
 import com.smartrecruit.admin.client.JobJdBackfillClient;
+import com.smartrecruit.common.audit.annotation.AuditAction;
 import com.smartrecruit.common.result.Result;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -58,6 +59,7 @@ public class AdminJobBackfillController {
      * <b>状态码原样透传 job-service 的</b>（用 ResponseEntity 接），不在这里统一改成 200 ——
      * 前端靠 202 判断"该去轮询了"。
      */
+    @AuditAction(action = "JOB_JD_BACKFILL", level = "D", target = "JOB")
     @PostMapping("/backfill-jd")
     public ResponseEntity<Result<Map<String, Object>>> backfillJd(
             @RequestBody(required = false) Map<String, Object> body) {

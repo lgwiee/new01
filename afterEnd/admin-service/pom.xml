@@ -53,6 +53,12 @@
             <version>0.0.1-SNAPSHOT</version>
         </dependency>
 
+        <!-- T217：让 common 里的 AdminAuditAspect 在本服务生效 -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-aop</artifactId>
+        </dependency>
+
         <!-- Lombok -->
         <dependency>
             <groupId>org.projectlombok</groupId>
