@@ -1,6 +1,4 @@
-package com.smartrecruit.job.util;
-
-import com.smartrecruit.job.entity.TitleFilterRule;
+package com.smartrecruit.common.utils;
 
 import java.util.List;
 import java.util.Locale;
@@ -8,14 +6,17 @@ import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
 
 /**
- * T201：标题规则的<b>纯判定</b>（不查库、不改数据、不删结果）。
+ * 标题规则的<b>纯判定</b>（不查库、不改数据、不删结果）。
+ *
+ * <p>T216：从 {@code com.smartrecruit.job.util} 原样迁到 common，供查询侧与采集入库侧共用。
+ * 方法签名、正则 flag、大小写口径、返回值与 T201 版本逐字一致，行为不变。
  *
  * <p>拆成纯函数是为了能单测：规则本身来自可配置表，但"一条规则命中不命中标题"
  * 与 Spring / MyBatis 无关，用不着起容器。
  *
- * <p><b>边界</b>：命中只返回一个标记字符串，调用方把它写进
- * {@code JobListItemVO.filteredReason}；本类不返回"是否删除"，
- * 项目里也不存在消费这个判定去删行的代码。
+ * <p><b>边界</b>：命中只返回一个标记字符串，查询侧调用方把它写进
+ * {@code JobListItemVO.filteredReason}；采集侧调用方用它决定是否记 title_flag_log。
+ * 本类不返回"是否删除"，也不直接删任何数据。
  */
 public final class TitleFlagMatcher {
 
@@ -58,7 +59,8 @@ public final class TitleFlagMatcher {
      *
      * <p>只处理 {@code flag}：Mapper 已经把范围收窄到 action='flag'，
      * 这里再判一次 enabled 是为了单测能直接构造规则对象验证停用规则不生效。
-     * <b>没有 drop 分支</b> —— 本单不按规则删任何结果。
+     * <b>没有 drop 分支</b> —— T201 查询侧不按规则删任何结果；
+     * T216 采集侧的 drop 拦截由 admin-service 的 enforce 开关决定，不在这里。
      */
     public static String reasonIfFlagged(String title, List<TitleFilterRule> rules) {
         if (rules == null || rules.isEmpty()) {

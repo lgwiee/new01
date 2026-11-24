@@ -9,11 +9,17 @@ import com.smartrecruit.admin.client.JobFeignClient;
 import com.smartrecruit.admin.config.CrawlTimingProperties;
 import com.smartrecruit.admin.dto.CrawlStartRequest;
 import com.smartrecruit.admin.entity.CrawlTask;
+import com.smartrecruit.admin.entity.TitleFlagLog;
 import com.smartrecruit.admin.mapper.CrawlTaskMapper;
+import com.smartrecruit.admin.mapper.TitleFlagLogMapper;
 import com.smartrecruit.admin.service.CrawlTaskService;
+import com.smartrecruit.admin.service.TitleRuleCache;
+import com.smartrecruit.admin.service.TitleRuleEvaluator;
 import com.smartrecruit.common.result.Result;
+import com.smartrecruit.common.utils.TitleFilterRule;
 import jakarta.annotation.PreDestroy;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
@@ -49,6 +55,19 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
     private final CollectorClient collectorClient;
     private final JobFeignClient jobFeignClient;
     private final ObjectMapper objectMapper;
+
+    /**
+     * T216：规则缓存与命中日志写入（同任务同规则由 DB 唯一键聚合）。
+     *
+     * <p>用字段注入而不是加进构造器：本类现有单测都是按 5 参构造器 new 出来的，
+     * 改构造器会一次性打断十几个历史测试；而这两个依赖缺失时按"无规则"降级，
+     * 正好与改造前行为一致。
+     */
+    @Autowired(required = false)
+    private TitleRuleCache titleRuleCache;
+
+    @Autowired(required = false)
+    private TitleFlagLogMapper titleFlagLogMapper;
 
     /**
      * T115：详情间隔与批大小的唯一来源。
@@ -103,6 +122,16 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
      */
     @Value("${job.crawl.detail-via-collector.enabled:false}")
     private boolean detailViaCollectorEnabled;
+
+    /**
+     * T216：drop 规则的预留开关，默认 false。
+     *
+     * <p>默认关闭时即使库里出现 {@code action='drop'} 的启用规则，也只记标题命中日志、
+     * 照常入库；只有显式打开才真的不入库。当前库里 drop=0 条，
+     * 所以默认值下线上行为与改造前逐字一致。
+     */
+    @Value("${title.filter.enforce:false}")
+    private boolean titleFilterEnforce;
 
     /**
      * 单线程执行器：同一时刻只跑一个采集任务，后来的排队。
@@ -457,7 +486,7 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
                             taskId, page, items.size(), attemptedThisPage, failedThisPage,
                             abortReason == null ? "未触发" : abortReason);
 
-                    Map<String, Object> result = ingest(items, authorization);
+                    Map<String, Object> result = ingest(items, authorization, taskId);
                     inserted += intOf(result, "inserted");
                     duplicated += intOf(result, "duplicated");
                     failed += intOf(result, "failed");
@@ -473,7 +502,7 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
                     }
                 } else if (!withDetail) {
                     // ── 旧路径：不带详情时一字未改（工单验收第 3 条要求"耗时不变"）──
-                    Map<String, Object> result = ingest(items, authorization);
+                    Map<String, Object> result = ingest(items, authorization, taskId);
                     inserted += intOf(result, "inserted");
                     duplicated += intOf(result, "duplicated");
                     failed += intOf(result, "failed");
@@ -858,7 +887,7 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
         }
 
         try {
-            Map<String, Object> result = ingest(batch, authorization);
+            Map<String, Object> result = ingest(batch, authorization, taskId);
             outcome.inserted = intOf(result, "inserted");
             outcome.duplicated = intOf(result, "duplicated");
             outcome.failed = intOf(result, "failed");
@@ -926,6 +955,12 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
         return String.valueOf(value).trim();
     }
 
+    /** 采集端两种岗位 id 键都出现过：BOSS 是 job_id，T116 起另有 source_job_id。 */
+    private static String firstText(Object first, Object fallback) {
+        String a = textOf(first);
+        return a.isEmpty() ? textOf(fallback) : a;
+    }
+
     /**
      * 把这一页的原始数据交给 job-service 入库。
      *
@@ -945,7 +980,67 @@ public class CrawlTaskServiceImpl implements CrawlTaskService {
      *
      * @param authorization 发起请求的原始 Authorization 头；为 null 时下游按匿名处理
      */
-    private Map<String, Object> ingest(List<Map<String, Object>> items, String authorization)
+    private Map<String, Object> ingest(List<Map<String, Object>> items, String authorization, Long taskId)
+            throws JsonProcessingException {
+        List<TitleFilterRule> flagRules = List.of();
+        List<TitleFilterRule> dropRules = List.of();
+        if (titleRuleCache != null) {
+            try {
+                flagRules = titleRuleCache.flagRules();
+                dropRules = titleRuleCache.dropRules();
+            } catch (RuntimeException e) {
+                // 缓存层自己已经降级过；这里再兜一层，保证采集链路绝不会因规则读失败而断。
+                log.warn("[T216] 标题规则读取异常，按无规则入库：taskId={}, 原因={}", taskId, e.getMessage());
+            }
+        }
+
+        // 没有任何启用规则：走原路径，连新对象都不多造一个 —— 行为逐字不变。
+        if (flagRules.isEmpty() && dropRules.isEmpty()) {
+            return doIngest(items, authorization);
+        }
+
+        List<Map<String, Object>> toIngest = new ArrayList<>(items.size());
+        int skipped = 0;
+        for (Map<String, Object> item : items) {
+            String title = textOf(item.get("title"));
+            TitleRuleEvaluator.Decision decision = TitleRuleEvaluator.evaluate(
+                    title, flagRules, dropRules, titleFilterEnforce);
+            // 顺序很重要：先记命中，再决定是否入库。
+            // 否则 enforce=true 时被 drop 拦下的那几条会 continue 掉，"拦了什么"完全没留痕。
+            if (titleFlagLogMapper != null) {
+                String sourceJobId = firstText(item.get("job_id"), item.get("source_job_id"));
+                for (TitleFilterRule rule : decision.hits()) {
+                    try {
+                        // 聚合靠 DB 的 UNIQUE(task_id, rule_id)，这里只负责 upsert，
+                        // 不在应用层按 taskId 建 Map（那样单行/批量两条路径容易漏记）。
+                        titleFlagLogMapper.upsert(new TitleFlagLog(
+                                null, taskId, rule.getId(), truncate(rule.getPattern(), 64),
+                                rule.getAction(), truncate(sourceJobId, 128), null,
+                                truncate(title, 255)));
+                    } catch (RuntimeException e) {
+                        // 标记是旁路数据：写失败只告警，绝不能让已抓到的岗位丢掉。
+                        log.warn("[T216] 标题命中日志写入失败（不影响入库）：taskId={}, ruleId={}, 原因={}",
+                                taskId, rule.getId(), e.getMessage());
+                    }
+                }
+            }
+            if (decision.skipIngest()) {
+                skipped++;
+                log.info("[T216] drop 规则命中且 enforce=true，跳过入库：taskId={}, title={}", taskId, title);
+                continue;
+            }
+            toIngest.add(item);
+        }
+        if (toIngest.isEmpty()) {
+            // 只有 enforce=true 且本批全被 drop 命中才会走到；原路径不会收到空数组。
+            log.info("[T216] 本批全部被 drop 规则拦下，不调用入库接口：taskId={}, 条数={}", taskId, skipped);
+            return Collections.emptyMap();
+        }
+        return doIngest(toIngest, authorization);
+    }
+
+    /** 真正调 job-service 入库；这一段与 T216 之前逐字一致。 */
+    private Map<String, Object> doIngest(List<Map<String, Object>> items, String authorization)
             throws JsonProcessingException {
         Map<String, Object> body = new HashMap<>();
         body.put("rawText", objectMapper.writeValueAsString(items));

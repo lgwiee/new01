@@ -1,7 +1,7 @@
 package com.smartrecruit.job.mapper;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
-import com.smartrecruit.job.entity.TitleFilterRule;
+import com.smartrecruit.common.utils.TitleFilterRule;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Select;
 

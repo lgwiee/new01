@@ -1,4 +1,4 @@
-package com.smartrecruit.job.entity;
+package com.smartrecruit.common.utils;
 
 import com.baomidou.mybatisplus.annotation.IdType;
 import com.baomidou.mybatisplus.annotation.TableField;
@@ -7,13 +7,11 @@ import com.baomidou.mybatisplus.annotation.TableName;
 import lombok.Data;
 
 /**
- * T201：标题标记规则（表 {@code title_filter_rule}）。
+ * 标题标记规则（表 {@code title_filter_rule}）。T216 从 job-service 迁到 common，
+ * 让查询侧（job-service）与采集入库侧（admin-service）共用同一份模型与匹配逻辑。
  *
- * <p><b>只标记，不删结果</b>：本单把命中的岗位在响应里写上
- * {@code filteredReason="title_blacklist"}，岗位照常返回。
- * {@code action} 列保留 {@code drop} 取值，但初始 15 条规则全是 {@code flag}，
- * 且读取方 {@code TitleFilterRuleMapper} 只查 {@code action='flag'} 的启用规则 ——
- * 代码里不存在「按规则删结果 / 不抓详情」的分支。
+ * <p><b>字段与注解与 T201 原版逐字一致</b> —— MyBatis-Plus 的映射行为不变。
+ * action 列保留 {@code drop} 取值；当前库里 15 条全是 {@code flag}。
  *
  * <p>建表与初始数据见 {@code afterEnd/sql/t201_title_filter_rule.sql}（可重复执行）。
  */
@@ -31,7 +29,7 @@ public class TitleFilterRule {
     @TableField("match_type")
     private String matchType;
 
-    /** flag | drop（drop 当前无启用规则，见类注释） */
+    /** flag | drop（drop 默认不启用，见 TitleFlagMatcher / admin 侧开关） */
     @TableField("action")
     private String action;
 

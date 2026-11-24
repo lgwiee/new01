@@ -1,7 +1,8 @@
 package com.smartrecruit.job.util;
 
 import com.smartrecruit.job.entity.Job;
-import com.smartrecruit.job.entity.TitleFilterRule;
+import com.smartrecruit.common.utils.TitleFilterRule;
+import com.smartrecruit.common.utils.TitleFlagMatcher;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
