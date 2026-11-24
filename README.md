@@ -72,7 +72,7 @@ final-project-training/
 ├── docs/                     # 项目文档（本目录）
 │   ├── 01-系统架构与设计.md
 │   ├── 02-本地部署与运维.md
-│   └── 03-接口清单.md         # 148 个接口，自动生成
+│   └── 03-接口清单.md         # 152 个接口，自动生成
 ├── smart_resume.sql          # 全库结构 + 种子
 └── index.html
 ```
@@ -112,7 +112,7 @@ E:\ds\boss-preflight.ps1        # 采集前硬门：cookie 四件套 / bridge �
 |---|---|
 | [docs/01-系统架构与设计.md](docs/01-系统架构与设计.md) | 模块职责、关键链路、评测口径、设计取舍 |
 | [docs/02-本地部署与运维.md](docs/02-本地部署与运维.md) | 依赖、启动、配置、**8 个高频故障与修法** |
-| [docs/03-接口清单.md](docs/03-接口清单.md) | 148 个接口（方法/路径/鉴权），自动生成（`python tools/gen_api_doc.py`） |
+| [docs/03-接口清单.md](docs/03-接口清单.md) | 152 个接口（方法/路径/鉴权），自动生成（`python tools/gen_api_doc.py`） |
 | [docs/prompts/](docs/prompts/README.md) | AI 提示词资产（结构门 / 结构化解析 / 简历诊断 / 匹配理由 / 招呼语草稿） |
 | [tools/mcp_server/](tools/mcp_server/tsg_mcp_server.py) | MCP Server（3 个只读工具，零依赖 stdio；冒烟 `python tools/mcp_server/mcp_smoke.py`） |
 
@@ -130,8 +130,8 @@ E:\ds\boss-preflight.ps1        # 采集前硬门：cookie 四件套 / bridge �
 - 检索指标（**采样池内两段口径**）：`@5 4/41`、`@10 9/41`、`@20 18/41`
 - 全库口径（只作对照）：`@5 3/41`、`@10 6/41`、`@20 13/41`
 - ⚠️ 另有 fixture 口径（4 画像 / 应推 53 / @20 32/53），**禁止与真实 GT 混报**
-- **单测口径（2026-11-13 全量实测）**：`mvn -o test` 默认 **446 用例**（442 通过 / 4 跳过 / 0 失败），
-  70 个测试类、8 个模块全 SUCCESS；`RecallEvaluator`（GT 评测）与 `T161HybridSpike`（已废弃 spike）
+- **单测口径（2026-11-24 全量实测）**：`mvn -o test` 默认 **496 用例**（492 通过 / 4 跳过 / 0 失败），
+  82 个测试类、8 个模块全 SUCCESS；`RecallEvaluator`（GT 评测）与 `T161HybridSpike`（已废弃 spike）
   类名不匹配 surefire 默认规则，**不计入**默认口径 —— 评测需服务在跑，单独 `-Dtest=RecallEvaluator` 执行
 
 ## 8. 开发约定
