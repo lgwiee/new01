@@ -13,3 +13,6 @@ tools/figures/out/
 # T193 验收过程的临时 dump（证据在报告 md 里）
 afterEnd/sql/_t193_*.txt
 afterEnd/sql/t193_final_db_evidence.sql
+
+# Python 缓存（MCP server 冒烟脚本会生成）
+__pycache__/
