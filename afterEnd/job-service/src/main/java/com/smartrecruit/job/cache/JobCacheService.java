@@ -68,10 +68,25 @@ public class JobCacheService {
     /** T146 任务2：列表聚合结果缓存前缀。完整 key = 前缀 + 全部影响结果的入参 + poolVersion 的 JSON。 */
     public static final String K_LIST_PREFIX = "job:list:";
 
+    /**
+     * T219：管理端「无筛选」列表的 COUNT(*) 结果。
+     *
+     * <p>profiling 实测这个 count 稳定 1.30~1.36s（连续 9 次），占默认列表端到端耗时的 90%；
+     * 而列表宽行 filesort 只有 0.115s、标注数统计只有 0.0016s。根因不是 SQL 写法：
+     * {@code innodb_buffer_pool_size=8MB} 装不下 28MB 的 job 表，无条件 count 每次读盘；
+     * 带 status 条件只走 1MB 覆盖索引，实测 3.9ms。
+     *
+     * <p>因此只缓存最贵的这一种口径；带筛选的请求一律回源 —— 既不缓存陈旧结果，
+     * 也不让「改了筛选却拿到默认页的数」这种串味有机会发生。
+     */
+    public static final String K_ADMIN_DEFAULT_COUNT = "job:admin:count:default";
+
     public static final Duration TTL_FILTER_OPTIONS = Duration.ofMinutes(30);
     public static final Duration TTL_CREDIBILITY_STATS = Duration.ofMinutes(5);
     /** T96：数据质量卡片。60 秒 —— 卡片看的是量级，不需要实时；入库会走 evictOnJobChange 失效。 */
     public static final Duration TTL_DATA_QUALITY = Duration.ofSeconds(60);
+    /** T219：管理端默认列表的 total 卡片。与数据质量卡片同档：看量级，不看秒级实时。 */
+    public static final Duration TTL_ADMIN_DEFAULT_COUNT = Duration.ofSeconds(60);
 
     private final StringRedisTemplate redis;
     private final ObjectMapper objectMapper;
@@ -126,6 +141,9 @@ public class JobCacheService {
             // 60 秒 TTL 之外必须主动删 —— 否则管理员刚采完数据看到的还是旧数，
             // 会以为采集没生效。
             redis.delete(K_DATA_QUALITY);
+            // T219：total 是 T117 聚合口径的卡片数字，岗位一变就不能再拿旧值。
+            // 与上面两个 key 共用同一个失效入口，入库/上下线/删除/投稿审核均已调用本方法。
+            redis.delete(K_ADMIN_DEFAULT_COUNT);
         } catch (Exception e) {
             log.warn("失效缓存失败（下次回源）：{}", e.getMessage());
         }
