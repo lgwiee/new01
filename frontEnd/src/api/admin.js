@@ -183,3 +183,21 @@ export const uploadReleasePackage = (formData, onUploadProgress) =>
  */
 export const rebuildReleaseManifest = (notes) =>
   request.post('/admin/release/manifest', { notes }, { timeout: 120000 })
+
+// ── T218：审计日志查询（对应 T217 的 GET /api/admin/audit-logs）─────────
+/**
+ * 查询危险操作留痕。
+ *
+ * <p>契约见 T217 工单第四节：`GET /admin/audit-logs?action=&operatorId=&from=&to=&page=1&size=20`，
+ * 返回 `{records:[{id,operatorName,action,level,targetType,targetId,result,createdAt}],total,page,size}`。
+ * 沿用 AdminOnlyAuthFilter：role=1 才 200，普通用户 403。
+ *
+ * <p>两个刻意的"不"：
+ * <ul>
+ *   <li>params 字段 T217 明确不返回（只存不读），前端也不请求它；</li>
+ *   <li>契约里没有 error_msg。失败详情是页面展开行的兼容项，后端补上
+ *       `errorMsg` 或 `error_msg` 任一命名就会显示，不补也不影响主流程。</li>
+ * </ul>
+ * 空值由调用方（AuditLogs.vue）剔除，不把 '' 当有效筛选条件传给后端。
+ */
+export const getAuditLogs = (params) => request.get('/admin/audit-logs', { params })

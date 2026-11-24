@@ -161,6 +161,13 @@ const routes = [
         component: () => import('@/views/admin/NotificationSend.vue')
       },
       {
+        // T218：管理端「审计日志」—— 紧跟「通知发放」，与 T217 的 admin_audit_log 配套。
+        // 懒加载 + AdminLayout 子路由，权限靠 /api/admin/** 的 AdminOnlyAuthFilter。
+        path: 'audit-logs',
+        name: 'AdminAuditLogs',
+        component: () => import('@/views/admin/AuditLogs.vue')
+      },
+      {
         path: 'users',
         name: 'AdminUsers',
         component: () => import('@/views/admin/UserManage.vue')

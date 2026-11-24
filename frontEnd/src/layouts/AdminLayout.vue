@@ -23,7 +23,8 @@ import {
   WarningFilled,
   Box,
   Bell,
-  BellFilled
+  BellFilled,
+  Document
 } from '@element-plus/icons-vue'
 
 const router = useRouter()
@@ -47,6 +48,8 @@ const menuItems = [
   { path: '/admin/release', label: '发布管理', icon: Box },
   // T193 §C：管理端唯一的通知发放入口
   { path: '/admin/notifications', label: '通知发放', icon: Bell },
+  // T218：审计日志 —— 工单指定放在「通知发放」之后；Document 图标对应"记录/台账"。
+  { path: '/admin/audit-logs', label: '审计日志', icon: Document },
   { path: '/admin/users', label: '用户管理', icon: UserFilled }
 ]
 
