@@ -282,6 +282,8 @@ const navLinks = [
   // T212：求职时间线入口。放在「面试题库」旁边 —— 同属"准备"类，
   // 一个回答"考什么"，一个回答"什么时候做什么"，连着读才顺。
   { path: '/seeker/career-map', label: '求职时间线' },
+  // T221：AI 找岗（透明投递队列）。放在「系统能力」之前。
+  { path: '/seeker/apply-queue', label: 'AI 找岗' },
   // T214 P1-5b：系统能力（MCP 工具清单），紧跟「求职时间线」之后。
   { path: '/seeker/capabilities', label: '系统能力' },
   { path: '/seeker/resume', label: '简历管理' },

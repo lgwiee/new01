@@ -59,6 +59,10 @@ public class RouteConfig {
                 .route("match-feedback", r -> r
                         .path("/api/feedback/**")
                         .uri("lb://match-service"))
+                // T221 透明投递队列（AI 找岗），落 match-service。
+                .route("match-apply", r -> r
+                        .path("/api/apply/**")
+                        .uri("lb://match-service"))
                 .build();
     }
 }

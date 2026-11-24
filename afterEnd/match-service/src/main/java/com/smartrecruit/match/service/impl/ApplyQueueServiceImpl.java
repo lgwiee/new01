@@ -1,0 +1,456 @@
+package com.smartrecruit.match.service.impl;
+
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.smartrecruit.match.client.CollectorApplyClient;
+import com.smartrecruit.match.client.CollectorJobItem;
+import com.smartrecruit.match.dto.ApplyQueueDraftResponse;
+import com.smartrecruit.match.dto.ApplyQueueGreetingRequest;
+import com.smartrecruit.match.dto.ApplyQueuePage;
+import com.smartrecruit.match.dto.ApplyQueueScoreDetail;
+import com.smartrecruit.match.dto.ApplyQueueSearchRequest;
+import com.smartrecruit.match.dto.ApplyQueueSearchResult;
+import com.smartrecruit.match.dto.ApplyQueueSendRequest;
+import com.smartrecruit.match.dto.ApplyQueueStats;
+import com.smartrecruit.match.dto.ApplyQueueStatusRequest;
+import com.smartrecruit.match.dto.ApplyQueueView;
+import com.smartrecruit.match.dto.GreetingDraftResponse;
+import com.smartrecruit.match.entity.ApplyActionLog;
+import com.smartrecruit.match.entity.ApplyQueue;
+import com.smartrecruit.match.feign.dto.ResumeDTO;
+import com.smartrecruit.match.idempotency.ConfirmTokenService;
+import com.smartrecruit.match.mapper.ApplyActionLogMapper;
+import com.smartrecruit.match.mapper.ApplyQueueMapper;
+import com.smartrecruit.match.mapper.ScoringDataMapper;
+import com.smartrecruit.match.scoring.ApplyQueueScorer;
+import com.smartrecruit.match.service.ApplyQueueService;
+import com.smartrecruit.match.service.GreetingDraftService;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.stereotype.Service;
+
+import java.nio.charset.StandardCharsets;
+import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+/**
+ * T221 审阅队列实现。
+ *
+ * <p><b>最重要的一条纪律</b>：AI 在这里只做检索、打分、起草；
+ * {@link #send} 是唯一能写 SENT 的地方，而且必须同时满足
+ * 「用户点过通过」「请求体 confirm=true」「采集端回读 DOM 成功」三件事。
+ * 没有任何定时投递、批量发送或静默代发。
+ */
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class ApplyQueueServiceImpl implements ApplyQueueService {
+
+    static final String PENDING = "PENDING";
+    static final String APPROVED = "APPROVED";
+    static final String REJECTED = "REJECTED";
+    static final String SENT = "SENT";
+    static final String FAILED = "FAILED";
+
+    private static final int DEFAULT_LIMIT = 10;
+    private static final int MAX_LIMIT = 50;
+    private static final int MAX_GREETING_CHARS = 120;
+
+    private final ApplyQueueMapper queueMapper;
+    private final ApplyActionLogMapper actionLogMapper;
+    private final ScoringDataMapper scoringDataMapper;
+    private final GreetingDraftService greetingDraftService;
+    private final CollectorApplyClient collector;
+    private final ConfirmTokenService confirmTokens;
+
+    // ==================== ① 检索入库 ====================
+
+    @Override
+    public ApplyQueueSearchResult search(Long userId, String authorization, ApplyQueueSearchRequest request) {
+        String keyword = request == null ? null : trim(request.getKeyword());
+        if (!hasText(keyword)) {
+            throw new IllegalArgumentException("搜索关键词不能为空");
+        }
+        int limit = request.getLimit() == null ? DEFAULT_LIMIT : request.getLimit();
+        if (limit < 1 || limit > MAX_LIMIT) {
+            throw new IllegalArgumentException("检索数量必须在 1~" + MAX_LIMIT + " 之间");
+        }
+        String city = trim(request.getCity());
+
+        ResumeDTO resume = queueMapper.selectLatestResumeByUserId(userId);
+        List<String> resumeSkills = loadResumeSkillNames(resume);
+        String expectedCity = resume == null ? null : resume.getExpectedCity();
+        String expectedSalary = resume == null ? null : resume.getExpectedSalary();
+
+        List<CollectorJobItem> found = collector.search(keyword, city, limit);
+        String batchId = UUID.randomUUID().toString().replace("-", "").substring(0, 32);
+        int newCount = 0;
+        List<ApplyQueueView> items = new ArrayList<>();
+
+        for (CollectorJobItem job : found) {
+            String jobUrl = resolveJobUrl(job);
+            ApplyQueueScorer.Breakdown score = ApplyQueueScorer.score(keyword, expectedCity, expectedSalary,
+                    resumeSkills, job.getTitle(), job.getCity(), job.getDistrict(),
+                    job.getSalary(), job.getSkills());
+
+            ApplyQueue row = new ApplyQueue();
+            row.setUserId(userId);
+            row.setJobUrl(jobUrl);
+            row.setJobId(matchLocalJob(job));
+            row.setTitle(trimTo(job.getTitle(), 128));
+            row.setCompany(trimTo(job.getCompany(), 128));
+            row.setCity(trimTo(job.getCity(), 64));
+            row.setSalary(trimTo(job.getSalary(), 64));
+            row.setPlatform("BOSS");
+            row.setScore(score.total);
+            row.setReason(trimTo(score.reason, 500));
+            row.setHitSkills(join(score.hitSkills));
+            row.setMissSkills(join(score.missSkills));
+            row.setStatus(PENDING);
+            row.setBatchId(batchId);
+            try {
+                queueMapper.insert(row);
+                newCount++;
+            } catch (DuplicateKeyException e) {
+                // 同用户同链接已入队：保留原来的审阅状态（含用户已经跳过的），不覆盖。
+                row = queueMapper.selectOne(new LambdaQueryWrapper<ApplyQueue>()
+                        .eq(ApplyQueue::getUserId, userId)
+                        .eq(ApplyQueue::getJobUrl, jobUrl)
+                        .last("LIMIT 1"));
+                if (row == null) {
+                    log.warn("唯一键冲突但没查到原行，跳过该条：userId={}, jobUrl={}", userId, jobUrl);
+                    continue;
+                }
+            }
+            items.add(toView(row));
+        }
+
+        record(userId, null, "SEARCH", "batchId=" + batchId + ", found=" + found.size()
+                + ", new=" + newCount + ", keyword=" + keyword + ", city=" + city);
+        log.info("T221 检索完成：userId={}, batchId={}, found={}, new={}", userId, batchId, found.size(), newCount);
+
+        ApplyQueueSearchResult result = new ApplyQueueSearchResult();
+        result.setBatchId(batchId);
+        result.setFound(found.size());
+        result.setNewCount(newCount);
+        result.setItems(items);
+        return result;
+    }
+
+    // ==================== ② 列表 / 统计 ====================
+
+    @Override
+    public ApplyQueuePage list(Long userId, String status, String batchId, int page, int size) {
+        int p = Math.max(1, page);
+        int s = size < 1 ? 20 : Math.min(size, 100);
+        List<ApplyQueue> all = queueMapper.selectRanked(userId, emptyToNull(status), emptyToNull(batchId));
+        int from = Math.min((p - 1) * s, all.size());
+        int to = Math.min(from + s, all.size());
+
+        List<ApplyQueueView> views = new ArrayList<>();
+        for (ApplyQueue row : all.subList(from, to)) {
+            views.add(toView(row));
+        }
+        ApplyQueuePage result = new ApplyQueuePage();
+        result.setRecords(views);
+        result.setTotal(all.size());
+        result.setPage(p);
+        result.setSize(s);
+        return result;
+    }
+
+    @Override
+    public ApplyQueueStats stats(Long userId) {
+        ApplyQueueStats stats = new ApplyQueueStats();
+        for (Map<String, Object> row : queueMapper.countByStatus(userId)) {
+            int count = row.get("cnt") instanceof Number n ? n.intValue() : 0;
+            switch (String.valueOf(row.get("status"))) {
+                case PENDING -> stats.setPending(count);
+                case APPROVED -> stats.setApproved(count);
+                case SENT -> stats.setSent(count);
+                case REJECTED -> stats.setRejected(count);
+                case FAILED -> stats.setFailed(count);
+                default -> { /* 未知状态不进统计卡，但记录照常显示 */ }
+            }
+        }
+        return stats;
+    }
+
+    // ==================== ③ 通过 / 跳过 ====================
+
+    @Override
+    public ApplyQueueView changeStatus(Long userId, Long id, ApplyQueueStatusRequest request) {
+        String target = request == null ? null : request.getStatus();
+        if (!APPROVED.equals(target) && !REJECTED.equals(target)) {
+            throw new IllegalArgumentException("只支持 APPROVED（通过）或 REJECTED（跳过）");
+        }
+        ApplyQueue row = requireOwned(userId, id);
+        if (SENT.equals(row.getStatus()) || REJECTED.equals(row.getStatus())) {
+            throw new IllegalArgumentException("当前状态「" + row.getStatus() + "」不能再改成「" + target + "」");
+        }
+        String before = row.getStatus();
+        row.setStatus(target);
+        queueMapper.updateById(row);
+        record(userId, id, APPROVED.equals(target) ? "APPROVE" : "REJECT", before + " -> " + target);
+        return toView(row);
+    }
+
+    // ==================== ④ 招呼语起草 / 改写 ====================
+
+    @Override
+    public ApplyQueueDraftResponse draft(Long userId, String authorization, Long id) {
+        ApplyQueue row = requireOwned(userId, id);
+        ApplyQueueDraftResponse response = new ApplyQueueDraftResponse();
+
+        // 能命中我们库里的岗位 → 复用 T211（同一套事实约束与 Guard，不另起一份口径）。
+        if (row.getJobId() != null) {
+            ResumeDTO resume = queueMapper.selectLatestResumeByUserId(userId);
+            if (resume != null) {
+                GreetingDraftResponse draft = greetingDraftService.draft(authorization, resume, row.getJobId());
+                String text = trimTo(draft.getText(), MAX_GREETING_CHARS);
+                row.setGreeting(text);
+                queueMapper.updateById(row);
+                record(userId, id, "DRAFT", "T211 reuse, jobId=" + row.getJobId()
+                        + ", fallback=" + draft.isFallback());
+                response.setGreeting(text);
+                response.setUsedFacts(draft.getUsedFacts() == null ? Collections.emptyList() : draft.getUsedFacts());
+                response.setFallback(draft.isFallback());
+                response.setNote(draft.getNote());
+                return response;
+            }
+        }
+
+        // 未命中库内岗位：T211 需要库内 jobId 才能取岗位技能，这里用已算出的命中技能
+        // 拼一段中性模板。不调 AI、不消耗用户额度，且用户可以任意改写。
+        String text = trimTo(templateGreeting(row), MAX_GREETING_CHARS);
+        row.setGreeting(text);
+        queueMapper.updateById(row);
+        record(userId, id, "DRAFT", "template fallback (no local jobId)");
+        response.setGreeting(text);
+        response.setUsedFacts(splitSkills(row.getHitSkills()));
+        response.setFallback(true);
+        response.setNote("该岗位尚未命中系统内岗位，已用命中技能生成中性招呼语；可以直接修改后再发送。");
+        return response;
+    }
+
+    @Override
+    public ApplyQueueView updateGreeting(Long userId, Long id, ApplyQueueGreetingRequest request) {
+        String greeting = request == null ? null : request.getGreeting();
+        if (!hasText(greeting)) {
+            throw new IllegalArgumentException("招呼语不能为空");
+        }
+        if (greeting.codePointCount(0, greeting.length()) > MAX_GREETING_CHARS) {
+            throw new IllegalArgumentException("招呼语不能超过 " + MAX_GREETING_CHARS + " 字");
+        }
+        ApplyQueue row = requireOwned(userId, id);
+        if (SENT.equals(row.getStatus())) {
+            throw new IllegalArgumentException("已经发送的招呼语不能再改");
+        }
+        row.setGreeting(greeting);
+        queueMapper.updateById(row);
+        record(userId, id, "GREETING_EDIT", "length=" + greeting.codePointCount(0, greeting.length()));
+        return toView(row);
+    }
+
+    // ==================== ⑤ 真实发送（唯一的 SENT 写入口） ====================
+
+    @Override
+    public ApplyQueueView send(Long userId, Long id, ApplyQueueSendRequest request) {
+        // 闸门 1：用户在弹窗里点过「确认发送这一条」。缺 true 一律不发。
+        if (request == null || !Boolean.TRUE.equals(request.getConfirm())) {
+            throw new IllegalArgumentException("必须显式确认（confirm=true）后才能发送");
+        }
+        ApplyQueue row = requireOwned(userId, id);
+        // 闸门 2：必须先「通过」。FAILED 允许重试，但重试仍要走这一步和上面的确认。
+        if (!APPROVED.equals(row.getStatus()) && !FAILED.equals(row.getStatus())) {
+            throw new IllegalArgumentException("只有「已通过」或「发送失败」的记录可以发送");
+        }
+        if (!hasText(row.getGreeting())) {
+            throw new IllegalArgumentException("请先生成招呼语再发送");
+        }
+        if (!hasText(row.getJobUrl())) {
+            throw new IllegalArgumentException("该岗位没有可用链接，不能发送");
+        }
+        // 闸门 3：24 小时同链接去重（采集端也会挡一道）。
+        ApplyQueue recent = queueMapper.findRecentSent(userId, row.getJobUrl());
+        if (recent != null && !recent.getId().equals(id)) {
+            throw new IllegalArgumentException("该岗位 24 小时内已经发送过，不能重复投递");
+        }
+
+        // 契约 §2：调采集端之前先写 APPLY_SEND_START
+        record(userId, id, "APPLY_SEND_START", "jobUrl=" + trimTo(row.getJobUrl(), 200)
+                + "；签发一次性 token（不落库、不复用）");
+
+        // 当场签发 token：绑 jobUrl+exp（采集端只认这套 HMAC），不落库、不复用。
+        // 无状态 token 没有"服务端作废"动作 —— 一次性由采集端的 24h 发送记录保证。
+        String token = confirmTokens.issue(row.getJobUrl());
+        CollectorApplyClient.SendResult result = collector.send(row.getJobUrl(), row.getGreeting(), token);
+        String sendNote = null;
+
+        if (result.isSent()) {
+            // 200 + sent=true：本次真实发出并回读到 DOM
+            row.setStatus(SENT);
+            row.setSentAt(LocalDateTime.now());
+            row.setFailReason(null);
+            record(userId, id, "APPLY_SEND_OK", "SUCCESS how=" + result.getHow()
+                    + "；at=" + result.getAt() + "；snippet=" + trimTo(result.getSnippet(), 60));
+        } else if (result.isAlreadySent()) {
+            // 409：采集端说 24h 内已发过 → 契约要求置 SENT，回执带上说明（不是本次新发）
+            row.setStatus(SENT);
+            row.setSentAt(LocalDateTime.now());
+            row.setFailReason(null);
+            sendNote = "24 小时内已发过：" + trimTo(result.getReason(), 120);
+            record(userId, id, "APPLY_SEND_OK", "ALREADY_SENT(409)：" + trimTo(result.getReason(), 160));
+        } else {
+            // 400/403/500/502 或 200+sent=false：失败，failReason 用采集端中文原文
+            row.setStatus(FAILED);
+            row.setFailReason(trimTo(result.getReason(), 255));
+            record(userId, id, "APPLY_SEND_FAIL", trimTo(result.getReason(), 160)
+                    + "；token 已作废，重试需用户重新确认");
+        }
+        queueMapper.updateById(row);
+        log.info("T221 发送结局：userId={}, queueId={}, sent={}, alreadySent={}",
+                userId, id, result.isSent(), result.isAlreadySent());
+        ApplyQueueView view = toView(row);
+        view.setSendNote(sendNote);
+        return view;
+    }
+
+    // ==================== 内部工具 ====================
+
+    private ApplyQueue requireOwned(Long userId, Long id) {
+        if (id == null) {
+            throw new IllegalArgumentException("队列记录 id 不能为空");
+        }
+        ApplyQueue row = queueMapper.selectById(id);
+        if (row == null) {
+            throw new IllegalArgumentException("队列记录不存在：id=" + id);
+        }
+        if (!userId.equals(row.getUserId())) {
+            throw new IllegalArgumentException("无权操作他人的投递队列");
+        }
+        return row;
+    }
+
+    private List<String> loadResumeSkillNames(ResumeDTO resume) {
+        if (resume == null || resume.getId() == null) {
+            return Collections.emptyList();
+        }
+        List<String> names = new ArrayList<>();
+        for (var row : scoringDataMapper.selectResumeSkills(resume.getId())) {
+            if (row != null && hasText(row.getSkillName())) {
+                names.add(row.getSkillName());
+            }
+        }
+        return names;
+    }
+
+    private Long matchLocalJob(CollectorJobItem job) {
+        if (job == null || !hasText(job.getTitle())) {
+            return null;
+        }
+        return queueMapper.findLocalJobId(trimTo(job.getTitle(), 128), trimTo(job.getCompany(), 128));
+    }
+
+    /**
+     * 岗位没有原始链接时用稳定合成键，避开 MySQL 唯一键允许多 NULL 的坑
+     * —— 否则同一条无链接岗位每次检索都会重复入队。
+     */
+    private static String resolveJobUrl(CollectorJobItem job) {
+        if (hasText(job.getSourceUrl())) {
+            return trimTo(job.getSourceUrl(), 512);
+        }
+        String seed = job.getTitle() + "|" + job.getCompany() + "|" + job.getCity()
+                + "|" + job.getPlatformJobId();
+        return "synthetic:" + UUID.nameUUIDFromBytes(seed.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static String templateGreeting(ApplyQueue row) {
+        String title = hasText(row.getTitle()) ? row.getTitle().trim() : "这个岗位";
+        List<String> hits = splitSkills(row.getHitSkills());
+        if (hits.isEmpty()) {
+            return "你好，我对" + title + "岗位很感兴趣。希望能有机会进一步沟通，"
+                    + "了解岗位的具体职责和要求，也方便的话我会介绍自己的经历。";
+        }
+        return "你好，我对" + title + "岗位很感兴趣。我的经历涉及" + String.join("、", hits.subList(0, Math.min(3, hits.size())))
+                + "，与岗位要求有一定契合，希望能进一步沟通，了解岗位的具体情况。";
+    }
+
+    private void record(Long userId, Long queueId, String action, String detail) {
+        try {
+            ApplyActionLog logRow = new ApplyActionLog();
+            logRow.setUserId(userId);
+            logRow.setQueueId(queueId);
+            logRow.setAction(action);
+            logRow.setDetail(trimTo(detail, 500));
+            actionLogMapper.insert(logRow);
+        } catch (Exception e) {
+            // 留痕失败不能把主流程带崩（用户已经点完确认了），但要留下可排查的日志。
+            log.warn("T221 操作留痕写入失败：userId={}, queueId={}, action={}", userId, queueId, action, e);
+        }
+    }
+
+    private static ApplyQueueView toView(ApplyQueue row) {
+        ApplyQueueView view = new ApplyQueueView();
+        view.setId(row.getId());
+        view.setTitle(row.getTitle());
+        view.setCompany(row.getCompany());
+        view.setCity(row.getCity());
+        view.setSalary(row.getSalary());
+        view.setScore(row.getScore());
+        view.setReason(row.getReason());
+        view.setHitSkills(splitSkills(row.getHitSkills()));
+        view.setMissSkills(splitSkills(row.getMissSkills()));
+        view.setStatus(row.getStatus());
+        view.setGreeting(row.getGreeting());
+        view.setJobUrl(row.getJobUrl());
+        view.setSentAt(row.getSentAt());
+        view.setFailReason(row.getFailReason());
+        view.setJobId(row.getJobId());
+        ApplyQueueScoreDetail detail = ApplyQueueScorer.parseScoreDetail(row.getReason());
+        view.setScoreDetail(detail);
+        return view;
+    }
+
+    private static List<String> splitSkills(String joined) {
+        if (!hasText(joined)) {
+            return Collections.emptyList();
+        }
+        List<String> out = new ArrayList<>();
+        for (String part : Arrays.asList(joined.split("[,，、]"))) {
+            if (hasText(part)) {
+                out.add(part.trim());
+            }
+        }
+        return out;
+    }
+
+    private static String join(List<String> values) {
+        return values == null || values.isEmpty() ? null : String.join(",", values);
+    }
+
+    private static String trimTo(String value, int max) {
+        if (value == null) {
+            return null;
+        }
+        String v = value.trim();
+        return v.length() <= max ? v : v.substring(0, max);
+    }
+
+    private static String trim(String value) {
+        return value == null ? null : value.trim();
+    }
+
+    private static String emptyToNull(String value) {
+        return value == null || value.isBlank() ? null : value.trim();
+    }
+
+    private static boolean hasText(String value) {
+        return value != null && !value.isBlank();
+    }
+}

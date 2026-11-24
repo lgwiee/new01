@@ -20,6 +20,12 @@ const routes = [
         component: () => import('@/views/seeker/JobList.vue')
       },
       {
+        // T221：AI 找岗（透明投递队列）。AI 检索/打分/起草，逐条由用户确认后才真实发送。
+        path: 'seeker/apply-queue',
+        name: 'ApplyQueue',
+        component: () => import('@/views/seeker/ApplyQueue.vue')
+      },
+      {
         // T190: 整页 JobDetail.vue 已删除，卡片弹窗是唯一实现。
         // 保留这条路由做重定向存根：站内旧链接 / 通知 / 外部收藏不会 404，
         // 由 JobList 读 ?open=<id> 自动弹出对应岗位（关闭时会把 query 去掉）。
