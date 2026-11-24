@@ -73,6 +73,13 @@ const routes = [
         component: () => import('@/views/seeker/CareerMap.vue')
       },
       {
+        // T214 P1-5b：系统能力清单（MCP 工具）。静态页，数据取自 utils/capabilities.js，
+        // 与 MCP Server 的 TOOLS 通过对拍脚本校验，防止页面/服务端漂移。
+        path: 'seeker/capabilities',
+        name: 'Capabilities',
+        component: () => import('@/views/seeker/Capabilities.vue')
+      },
+      {
         // T67 §C：站内通知（铃铛入口 + 列表 + 标记已读）
         path: 'seeker/notifications',
         name: 'Notifications',

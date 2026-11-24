@@ -8,6 +8,8 @@ import com.smartrecruit.common.security.TokenAuth;
 import com.smartrecruit.common.utils.JwtUtils;
 import com.smartrecruit.match.dto.QuestionDetailView;
 import com.smartrecruit.match.dto.QuestionPageView;
+import com.smartrecruit.match.dto.QuestionPickView;
+import com.smartrecruit.match.dto.QuestionView;
 import com.smartrecruit.match.service.QuestionService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -18,7 +20,10 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -67,6 +72,104 @@ public class QuestionController {
             return TokenAuth.unauthorized();
         }
         return Result.success(questionService.list(direction, difficulty, page, size));
+    }
+
+    // ==================== T214 P1-6：按技能抽题 ====================
+
+    /** 抽题默认条数（与 MCP Server 的 question_pick 工具一致）。 */
+    private static final int DEFAULT_PICK_COUNT = 5;
+
+    /** 抽题上限，防止一次把整库拉走。 */
+    private static final int MAX_PICK_COUNT = 20;
+
+    /**
+     * 按标签关键词 / 方向抽题（岗位详情「相关面试题」用）。
+     *
+     * <p><b>为什么是独立端点而不是复用 list</b>：list 是分页接口，标签关键词匹配
+     * （tags 或题干包含）不是它的筛选维度；把它塞进 list 会改变既有接口的语义。
+     * 这里单独开一个只读端点，{@code /api/question} 的行为一个字不动。
+     *
+     * <p><b>为什么走内存过滤、不写新 SQL</b>：题库是随仓库走的静态种子，当前 47 题，
+     * 一次 list 全取（size=50 &gt; 47）在内存里筛足够快，且 avoids 为 47 行数据
+     * 新增一条 SQL + Mapper 方法 + 单测 mock 面 —— 收益远小于代价。
+     *
+     * <p>过滤规则与 MCP Server 的 {@code tool_question_pick} 逐条对齐：
+     * tag 不区分大小写、命中 tags 或题干任一即可；direction 精确匹配（忽略大小写）；
+     * 两者都给时是「与」关系。count 默认 5，收敛到 1~20。
+     */
+    @GetMapping("/pick")
+    public Result<QuestionPickView> pick(
+            @RequestParam(value = "tag", required = false) String tag,
+            @RequestParam(value = "direction", required = false) String direction,
+            @RequestParam(value = "count", defaultValue = "5") int count,
+            @RequestHeader(value = JwtUtils.HEADER_NAME, required = false) String authorization) {
+        Long userId = TokenAuth.userId(authorization);
+        if (userId == null) {
+            return TokenAuth.unauthorized();
+        }
+        // size=50 一次取全（题库 47 题，MAX_PAGE_SIZE=50）；不传 direction/difficulty 避免
+        // 把这些筛选维度偷偷带进来 —— 本接口的筛选口径由 tag + direction 两个参数决定。
+        QuestionPageView page = questionService.list(null, null, 1, 50);
+        return Result.success(pickFrom(page, tag, direction, count));
+    }
+
+    /**
+     * 纯过滤函数：从全量题库视图里按 tag / direction / count 抽出结果。
+     *
+     * <p>刻意做成包级可见的静态方法，让单测可以**不连数据库、不造 JWT、不起 Spring**
+     * 直接对拍过滤口径（tag 大小写、题干命中、direction 精确匹配、count 截断）。
+     */
+    static QuestionPickView pickFrom(QuestionPageView page, String tag, String direction, int count) {
+        QuestionPickView view = new QuestionPickView();
+        List<QuestionPickView.QuestionPickItem> items = new ArrayList<>();
+
+        long total = page == null ? 0 : page.getTotal();
+        List<QuestionView> records = page == null ? null : page.getRecords();
+
+        String tagKey = tag == null ? "" : tag.trim().toLowerCase(Locale.ROOT);
+        String dirKey = direction == null ? "" : direction.trim().toUpperCase(Locale.ROOT);
+        int limit = count <= 0 ? DEFAULT_PICK_COUNT : Math.min(count, MAX_PICK_COUNT);
+
+        if (records != null) {
+            for (QuestionView q : records) {
+                // tag：tags 或题干包含即可（都不区分大小写）
+                if (!tagKey.isEmpty()) {
+                    String inTags = q.getTags() == null ? "" : q.getTags().toLowerCase(Locale.ROOT);
+                    String inQuestion = q.getQuestion() == null ? "" : q.getQuestion().toLowerCase(Locale.ROOT);
+                    if (!inTags.contains(tagKey) && !inQuestion.contains(tagKey)) {
+                        continue;
+                    }
+                }
+                // direction：精确匹配码（库里存的是 JAVA_BASIC / DATABASE 等 code）
+                if (!dirKey.isEmpty()) {
+                    String code = q.getDirection() == null ? "" : q.getDirection().trim().toUpperCase(Locale.ROOT);
+                    if (!dirKey.equals(code)) {
+                        continue;
+                    }
+                }
+                items.add(toPickItem(q));
+                if (items.size() >= limit) {
+                    break;
+                }
+            }
+        }
+
+        view.setItems(items);
+        view.setMatched(items.size());
+        view.setTotal(total);
+        return view;
+    }
+
+    /** QuestionView → 抽题项；方向/难度用服务层已翻译好的中文标签，回退到原始码。 */
+    private static QuestionPickView.QuestionPickItem toPickItem(QuestionView q) {
+        QuestionPickView.QuestionPickItem item = new QuestionPickView.QuestionPickItem();
+        item.setId(q.getId());
+        item.setQuestion(q.getQuestion());
+        item.setDirection(q.getDirectionLabel() != null ? q.getDirectionLabel() : q.getDirection());
+        item.setDifficulty(q.getDifficultyLabel() != null ? q.getDifficultyLabel() : q.getDifficulty());
+        item.setTags(q.getTags());
+        item.setHasOptions(q.isHasOptions());
+        return item;
     }
 
     /**

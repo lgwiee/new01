@@ -8,6 +8,8 @@ import JobSubmitPanel from '@/components/business/JobSubmitPanel.vue'
 // 免得这里再写一份"解析中置灰、默认选第一份可用"的判据（T105 的教训）。
 import ResumePicker from '@/components/business/ResumePicker.vue'
 import { diagnoseResume } from '@/api/match'
+// T214 P1-6：岗位详情「相关面试题」——按岗位 top2 技能抽题 + 点开取答案
+import { getQuestion, pickQuestions } from '@/api/question'
 // T104：信任度 L1–L5 解释悬窗（筛选标签行末尾，文字形态）
 import CredibilityLegend from '@/components/business/CredibilityLegend.vue'
 // T190 ①：整页删除后，原本只在整页里的三块搬进弹窗
@@ -890,6 +892,83 @@ const emptyPrefill = computed(() => {
   return emptyKeyword.value || ''
 })
 
+// ==================== T214 P1-6：相关面试题 ====================
+// 取岗位 top2 技能，各抽 5 题，合并去重后展示；没匹配到就整块不渲染（不留空态）。
+// 竞态：与详情弹窗共用 detailSeq —— 连开两个岗位时，旧岗位的抽题结果不许串进来。
+const relatedQuestions = ref([])
+const relatedLoading = ref(false)
+/** 当前展开答案的题 id（null = 全部收起）；答案走既有 getQuestion 按需取。 */
+const expandedQuestionId = ref(null)
+const questionDetail = ref(null)
+const questionDetailLoading = ref(false)
+
+function resetRelatedQuestions () {
+  relatedQuestions.value = []
+  relatedLoading.value = false
+  expandedQuestionId.value = null
+  questionDetail.value = null
+  questionDetailLoading.value = false
+}
+
+/**
+ * 按岗位技能抽题。top2 技能各调一次 /api/question/pick?count=5，
+ * 按 id 去重合并（一个技能可能同时命中同一道题）。任一失败都静默跳过 ——
+ * 这是详情里的加分块，拿不到不该拖累正文，更不该弹错。
+ */
+async function loadRelatedQuestions (job, seq) {
+  const skills = (job?.skills || []).filter((s) => typeof s === 'string' && s.trim()).slice(0, 2)
+  if (!skills.length) return
+  relatedLoading.value = true
+  try {
+    const results = await Promise.all(skills.map((skill) =>
+      pickQuestions({ tag: skill.trim(), count: 5 }).catch(() => null)
+    ))
+    if (seq !== detailSeq) return
+    const merged = []
+    const seen = new Set()
+    for (const res of results) {
+      for (const q of (res?.data?.items || [])) {
+        if (q.id != null && !seen.has(q.id)) {
+          seen.add(q.id)
+          merged.push(q)
+        }
+      }
+    }
+    relatedQuestions.value = merged
+  } finally {
+    if (seq === detailSeq) relatedLoading.value = false
+  }
+}
+
+/** 点题目：展开则按需取答案/选项，再点收起（同一时刻只展开一道）。 */
+async function toggleQuestion (q) {
+  if (expandedQuestionId.value === q.id) {
+    resetQuestionDetail()
+    return
+  }
+  expandedQuestionId.value = q.id
+  questionDetail.value = null
+  questionDetailLoading.value = true
+  try {
+    const res = await getQuestion(q.id)
+    // 题目可能已被切走：只认当前展开的那道，避免串答案
+    if (expandedQuestionId.value !== q.id) return
+    questionDetail.value = res?.code === 200 ? res.data
+      : { ...q, _error: res?.message || '读取答案失败' }
+  } catch (e) {
+    if (expandedQuestionId.value !== q.id) return
+    questionDetail.value = { ...q, _error: e?.response?.data?.message || '读取答案失败' }
+  } finally {
+    if (expandedQuestionId.value === q.id) questionDetailLoading.value = false
+  }
+}
+
+function resetQuestionDetail () {
+  expandedQuestionId.value = null
+  questionDetail.value = null
+  questionDetailLoading.value = false
+}
+
 // ==================== T143：详情弹窗的同一类竞态 ====================
 // 点开 A 卡片 → 还没回来就点开 B（或者连点两张卡片），B 先回、A 后回 ⇒ 弹窗里显示的是 A，
 // 而用户明明最后点的是 B。与列表完全同源的 last-write-wins 问题，只是症状轻一些。
@@ -913,6 +992,8 @@ async function openDetail(id) {
   reportDialogVisible.value = false
   // T211：切岗位必须清掉上一条的覆盖率与错误态，否则弹窗里会显示"上一个岗位的诊断结果"
   resetDiagnose()
+  // T214：相关面试题也是弹窗局部状态，切岗位必须一起清掉
+  resetRelatedQuestions()
   reportState.value = {
     reported: false, status: null, remainingToday: 10,
     banned: false, bannedForever: false, bannedUntil: null, message: ''
@@ -923,9 +1004,11 @@ async function openDetail(id) {
     if (seq !== detailSeq) return
     selectedJob.value = res.data
     const jobId = res.data?.id || id
-    // 这两块只影响次要区域，不 await：拿不到也不该拖慢正文渲染
+    // 这几块只影响次要区域，不 await：拿不到也不该拖慢正文渲染
     loadDetailVerification(jobId, seq)
     loadReportState(jobId, seq)
+    // T214：按岗位 top2 技能抽相关面试题（无技能岗位内部直接跳过）
+    loadRelatedQuestions(res.data, seq)
   } catch (e) {
     if (isCanceled(e, controller)) return
     if (seq !== detailSeq) return
@@ -942,6 +1025,7 @@ function closeDetail() {
   showDetail.value = false
   selectedJob.value = null
   resetDiagnose()
+  resetRelatedQuestions()
   document.body.style.overflow = ''
   clearOpenQuery()
 }
@@ -2008,6 +2092,53 @@ onBeforeUnmount(() => {
 
                     <p class="diagnose__disclaimer">{{ diagnoseResult.disclaimer }}</p>
                   </template>
+                </section>
+
+                <!-- T214 P1-6：相关面试题（top2 技能抽题）。没匹配到就整块不渲染，不留空态 -->
+                <section v-if="relatedQuestions.length" class="detail-section related-questions">
+                  <h4 class="detail-section__title">
+                    相关面试题
+                    <span class="related-questions__hint">根据该岗位技能抽取 · 点击展开答案</span>
+                  </h4>
+                  <div class="rq-list">
+                    <div v-for="q in relatedQuestions" :key="q.id" class="rq-item">
+                      <button class="rq-q" @click="toggleQuestion(q)">
+                        <span class="rq-q__mark">{{ expandedQuestionId === q.id ? '−' : '+' }}</span>
+                        <span class="rq-q__text">{{ q.question }}</span>
+                        <span class="rq-q__tags">
+                          <span v-if="q.direction" class="rq-tag">{{ q.direction }}</span>
+                          <span v-if="q.difficulty" class="rq-tag rq-tag--diff">{{ q.difficulty }}</span>
+                        </span>
+                      </button>
+                      <div v-if="expandedQuestionId === q.id" class="rq-answer">
+                        <p v-if="questionDetailLoading" class="rq-answer__loading">加载答案中…</p>
+                        <template v-else-if="questionDetail">
+                          <p v-if="questionDetail._error" class="rq-answer__error">{{ questionDetail._error }}</p>
+                          <template v-else>
+                            <!-- 选择题：列出 A/B/C/D 选项并标出正确答案 -->
+                            <div v-if="questionDetail.options?.length" class="rq-options">
+                              <div
+                                v-for="opt in questionDetail.options"
+                                :key="opt.key"
+                                class="rq-option"
+                                :class="{ 'is-correct': opt.key === questionDetail.correctOption }"
+                              >
+                                <b>{{ opt.key }}.</b> {{ opt.text }}
+                              </div>
+                            </div>
+                            <div class="rq-answer__block">
+                              <b>参考答案</b>
+                              <p>{{ questionDetail.answer || '（题库里这道题暂时没有答案）' }}</p>
+                            </div>
+                            <div v-if="questionDetail.analysis" class="rq-answer__block">
+                              <b>解析 · 面试官想听什么</b>
+                              <p>{{ questionDetail.analysis }}</p>
+                            </div>
+                          </template>
+                        </template>
+                      </div>
+                    </div>
+                  </div>
                 </section>
 
                 <!-- T190 ①：企业主体核验（含「用天眼AI核验」），原本只有整页有 -->
@@ -3481,6 +3612,149 @@ onBeforeUnmount(() => {
   margin: 0 0 12px;
   padding-bottom: 8px;
   border-bottom: 1px solid #f5f5f4;
+}
+
+/* ---------- T214 P1-6：相关面试题 ---------- */
+.related-questions__hint {
+  font-size: 11px;
+  font-weight: 400;
+  color: #a8a29e;
+  letter-spacing: 0;
+  text-transform: none;
+  margin-left: 8px;
+}
+
+.rq-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.rq-item {
+  border: 1px solid #e7e5e4;
+  border-radius: 10px;
+  background: #ffffff;
+  overflow: hidden;
+}
+
+.rq-q {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+  text-align: left;
+  padding: 11px 13px;
+  border: none;
+  background: none;
+  font-family: inherit;
+  font-size: 13px;
+  color: #292524;
+  cursor: pointer;
+  line-height: 1.6;
+  transition: background 0.15s;
+}
+
+.rq-q:hover {
+  background: #fffbf5;
+}
+
+.rq-q__mark {
+  flex-shrink: 0;
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  background: #fff7ed;
+  color: #ea580c;
+  font-size: 14px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+}
+
+.rq-q__text {
+  flex: 1;
+  min-width: 0;
+}
+
+.rq-q__tags {
+  flex-shrink: 0;
+  display: inline-flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.rq-tag {
+  font-size: 11px;
+  color: #ea580c;
+  background: #fff7ed;
+  border-radius: 9999px;
+  padding: 2px 8px;
+  white-space: nowrap;
+}
+
+.rq-tag--diff {
+  color: #0e7490;
+  background: #ecfeff;
+}
+
+.rq-answer {
+  padding: 4px 13px 13px 41px;
+  border-top: 1px solid #f5f5f4;
+  background: #fafaf9;
+}
+
+.rq-answer__loading,
+.rq-answer__error {
+  font-size: 12px;
+  margin: 8px 0 0;
+  color: #a8a29e;
+}
+
+.rq-answer__error {
+  color: #b91c1c;
+}
+
+.rq-options {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 10px 0;
+}
+
+.rq-option {
+  font-size: 12px;
+  color: #44403c;
+  line-height: 1.6;
+  padding: 7px 10px;
+  border: 1px solid #e7e5e4;
+  border-radius: 8px;
+  background: #ffffff;
+}
+
+.rq-option.is-correct {
+  border-color: #86efac;
+  background: #f0fdf4;
+  color: #15803d;
+}
+
+.rq-answer__block {
+  margin-top: 10px;
+}
+
+.rq-answer__block b {
+  font-size: 12px;
+  color: #78716c;
+}
+
+.rq-answer__block p {
+  font-size: 12px;
+  color: #44403c;
+  line-height: 1.75;
+  margin: 4px 0 0;
+  white-space: pre-wrap;
 }
 
 .detail-info-row {

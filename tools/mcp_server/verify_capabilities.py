@@ -34,7 +34,10 @@ def load_front_tools():
         return None
     code = ("import('file:///%s').then(m => process.stdout.write(JSON.stringify(m.MCP_TOOLS || [])))"
             % CAPS.replace("\\", "/"))
-    out = subprocess.run(["node", "-e", code], capture_output=True, text=True, timeout=30)
+    out = subprocess.run(["node", "-e", code], capture_output=True, timeout=30)
+    out = subprocess.CompletedProcess(out.args, out.returncode,
+                                       out.stdout.decode("utf-8", "replace"),
+                                       out.stderr.decode("utf-8", "replace"))
     if out.returncode != 0:
         raise RuntimeError("node 读取 capabilities.js 失败：%s" % out.stderr.strip()[:200])
     return {t["name"]: t.get("permission", "?") for t in json.loads(out.stdout)}

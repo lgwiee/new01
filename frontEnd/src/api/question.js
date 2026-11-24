@@ -30,3 +30,13 @@ export const getQuestion = (id) => request.get(`/question/${id}`)
 
 /** 方向 / 难度字典（中文标签由后端提供，前端不维护第二份）。 */
 export const getQuestionOptions = () => request.get('/question/options')
+
+/**
+ * 按技能关键词抽题（T214 P1-6，岗位详情「相关面试题」用）。
+ *
+ * 与 MCP Server 的 question_pick 同一口径：tags 或题干命中 tag（不区分大小写）、
+ * direction 精确匹配码、count 1~20。返回 {items, matched, total}，items 不含答案。
+ *
+ * @param {{tag?:string, direction?:string, count?:number}} params
+ */
+export const pickQuestions = (params = {}) => request.get('/question/pick', { params })
