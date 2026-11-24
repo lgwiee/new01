@@ -1,4 +1,5 @@
 import request from './request'
+import { postWithRequestId } from './idempotency'
 
 /**
  * 岗位列表。T143 起支持 `signal`（AbortSignal）。
@@ -137,7 +138,11 @@ export const refreshLinkBlocklist = () => request.post('/job/link-check/refresh'
  * @param {string} [reason] 原因码：page_unreachable / filled / cancelled / other（或自由文本）
  */
 export const reportJobOffline = (jobId, reason) =>
-  request.post(`/job/${jobId}/offline-report`, { reason })
+  postWithRequestId(
+    `offline-report:${jobId}`,
+    { reason },
+    (body) => request.post(`/job/${jobId}/offline-report`, body)
+  )
 
 /**
  * 查"我对这个岗位的标注状态"：已标注？今天还剩几次？是否被封禁？

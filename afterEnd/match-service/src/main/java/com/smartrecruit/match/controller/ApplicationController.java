@@ -1,5 +1,6 @@
 package com.smartrecruit.match.controller;
 
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.smartrecruit.common.enums.ApplicationSource;
 import com.smartrecruit.common.enums.ApplicationStatus;
 import com.smartrecruit.common.result.Result;
@@ -9,6 +10,7 @@ import com.smartrecruit.match.dto.ApplicationCreateRequest;
 import com.smartrecruit.match.dto.ApplicationHealthReport;
 import com.smartrecruit.match.dto.ApplicationStatusUpdateRequest;
 import com.smartrecruit.match.dto.ApplicationView;
+import com.smartrecruit.match.idempotency.IdempotencyService;
 import com.smartrecruit.match.service.ApplicationService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -44,6 +46,8 @@ import java.util.Map;
 public class ApplicationController {
 
     private final ApplicationService applicationService;
+    /** T215：POST /api/application 的请求幂等（带 requestId 才生效）。 */
+    private final IdempotencyService idempotency;
 
     /**
      * 我的投递列表（列表页 + 看板数据源）。
@@ -61,7 +65,15 @@ public class ApplicationController {
         return Result.success(applicationService.list(userId, status));
     }
 
-    /** 把岗位加进投递流水线（同岗位已存在会被拒）。 */
+    /**
+     * 把岗位加进投递流水线（同岗位已存在会被拒）。
+     *
+     * <p><b>T215 幂等边界</b>：带 requestId 时，同一 (用户, requestId) 10 分钟内
+     * 直接回放首次的 Result JSON，业务动作只执行一次；不带时一行代码都没多走 ——
+     * 仍然直接调 service，保持 T215 之前的行为。
+     *
+     * <p>注意幂等包在<b>鉴权之后</b>：没登录的请求拿不到 userId，也就碰不到 Redis。
+     */
     @PostMapping
     public Result<ApplicationView> create(
             @RequestBody ApplicationCreateRequest request,
@@ -70,7 +82,12 @@ public class ApplicationController {
         if (userId == null) {
             return Result.error(ResultCode.UNAUTHORIZED);
         }
-        return Result.success(applicationService.create(userId, request));
+        return idempotency.execute(
+                "application",
+                userId,
+                request == null ? null : request.getRequestId(),
+                new TypeReference<Result<ApplicationView>>() { },
+                () -> Result.success(applicationService.create(userId, request)));
     }
 
     /**

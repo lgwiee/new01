@@ -1,6 +1,7 @@
 package com.smartrecruit.job.controller;
 
 import com.baomidou.mybatisplus.core.metadata.IPage;
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.smartrecruit.common.result.Result;
 import com.smartrecruit.common.result.ResultCode;
 import com.smartrecruit.common.security.TokenAuth;
@@ -31,6 +32,7 @@ import com.smartrecruit.job.dto.OfflineReportStatusResponse;
 import com.smartrecruit.job.dto.RefreshRequest;
 import com.smartrecruit.job.entity.Job;
 import com.smartrecruit.job.exception.OfflineReportException;
+import com.smartrecruit.job.idempotency.IdempotencyService;
 import com.smartrecruit.job.exception.SubmitRateLimitedException;
 import com.smartrecruit.job.util.ProvinceCityCatalog;
 import com.smartrecruit.job.util.RefreshConstants;
@@ -60,6 +62,8 @@ public class JobController {
     private final JobSubmitService jobSubmitService;
     /** T107：用户标注"这个岗位已下架"（只进核实队列，不直接改岗位状态）。 */
     private final JobOfflineReportService offlineReportService;
+    /** T215：POST /api/job/{jobId}/offline-report 的请求幂等（带 requestId 才生效）。 */
+    private final IdempotencyService idempotency;
 
     /**
      * 求职端岗位列表（T91 起瘦身：返回 {@link JobListItemVO}，不含 rawText ——
@@ -325,8 +329,15 @@ public class JobController {
             return TokenAuth.unauthorized();
         }
         try {
-            return Result.success(offlineReportService.report(jobId, userId,
-                    body == null ? null : body.getReason()));
+            // T215：带 requestId 时回放首次 Result JSON；不带则原样走 T107 业务去重。
+            // 幂等包在 401 判断之后 —— 匿名请求碰不到 Redis。
+            return idempotency.execute(
+                    "offline-report",
+                    userId,
+                    body == null ? null : body.getRequestId(),
+                    new TypeReference<Result<OfflineReportResponse>>() { },
+                    () -> Result.success(offlineReportService.report(jobId, userId,
+                            body == null ? null : body.getReason())));
         } catch (OfflineReportException e) {
             // 只接自己那一个异常类型：429 是"今天标够了"，403 是"你被限制了"，
             // 两者的用户动作完全不同（明天再来 vs 找管理员），不能混成一个 500。

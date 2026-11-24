@@ -21,6 +21,34 @@ const errorMsg = ref('')
 const loading = ref(true)
 const copiedKey = ref('')
 
+// T215：本机采集端协议握手。只判断"够不够新"，不读 /api/session/status
+// 那一大坨登录态字段（里面有 cookie 名、账号昵称，握手根本用不上）。
+const PROTOCOL_URL = 'http://127.0.0.1:8000/api/protocol'
+const LOCAL_PROTOCOL = 2
+const protocolState = ref('checking') // checking / ready / outdated
+const protocolDetail = ref('')
+
+const checkProtocol = async () => {
+  protocolState.value = 'checking'
+  protocolDetail.value = ''
+  // 本机没装采集端时连接会立刻失败；真跑了但卡住时不能让页面一直转，3 秒后掐断。
+  const ctrl = new AbortController()
+  const timer = setTimeout(() => ctrl.abort(), 3000)
+  try {
+    const res = await fetch(PROTOCOL_URL, { cache: 'no-store', signal: ctrl.signal })
+    if (!res.ok) throw new Error(`HTTP ${res.status}`)
+    const data = await res.json()
+    if (data?.protocol !== LOCAL_PROTOCOL) throw new Error(`protocol=${data?.protocol}`)
+    protocolState.value = 'ready'
+    protocolDetail.value = `appVersion ${data.appVersion || '—'} · apiVersion ${data.apiVersion || '—'}`
+  } catch (e) {
+    protocolState.value = 'outdated'
+    protocolDetail.value = (e && e.message) || '未知错误'
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 const files = computed(() =>
   manifest.value && Array.isArray(manifest.value.files) ? manifest.value.files : []
 )
@@ -125,7 +153,10 @@ const loadManifest = async () => {
   }
 }
 
-onMounted(loadManifest)
+onMounted(() => {
+  loadManifest()
+  checkProtocol()
+})
 
 const copyHash = async (file) => {
   if (!file) return
@@ -154,6 +185,21 @@ const kindLabel = (f) => {
 
 <template>
   <div class="tool-dl">
+    <!-- T215：本机采集端协议握手。准备状态与过旧状态文案固定，不随下载清单变化 -->
+    <div class="tool-dl__protocol" :class="`tool-dl__protocol--${protocolState}`" role="status">
+      <template v-if="protocolState === 'ready'">
+        <b>采集端已就绪</b>
+        <span class="tool-dl__protocolDetail">{{ protocolDetail }}</span>
+      </template>
+      <template v-else-if="protocolState === 'outdated'">
+        <b>本机采集工具版本过旧，请重新下载安装包</b>
+        <span class="tool-dl__protocolDetail">检查 {{ PROTOCOL_URL }} 失败：{{ protocolDetail }}</span>
+      </template>
+      <template v-else>
+        <b>正在检查本机采集端…</b>
+      </template>
+    </div>
+
     <!-- ① T185：推荐「一键安装」（单文件 setup）—— 放最上面、视觉最突出 -->
     <!--    整卡 v-if：setup 条目缺失/字段不全时**什么都不渲染**，不留空白卡 -->
     <section v-if="!loading && setupFile" class="tool-dl__card tool-dl__card--hero">
@@ -341,6 +387,39 @@ const kindLabel = (f) => {
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+
+/* T215：协议握手状态条，三种状态用边框+底色区分，浅色主题下文字始终可读 */
+.tool-dl__protocol {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  border: 1px solid #e7e5e4;
+  background: #ffffff;
+  border-radius: 10px;
+  padding: 10px 14px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: #57534e;
+}
+
+.tool-dl__protocol--ready {
+  border-color: #bbf7d0;
+  background: #f0fdf4;
+  color: #15803d;
+}
+
+.tool-dl__protocol--outdated {
+  border-color: #fecaca;
+  background: #fef2f2;
+  color: #b91c1c;
+}
+
+.tool-dl__protocolDetail {
+  font-size: 12px;
+  opacity: 0.85;
+  font-family: Consolas, Monaco, monospace;
+  word-break: break-all;
 }
 
 .tool-dl__card {

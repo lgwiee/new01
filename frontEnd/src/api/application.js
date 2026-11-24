@@ -1,4 +1,5 @@
 import request from './request'
+import { postWithRequestId } from './idempotency'
 
 // ============================================================
 // 投递流水线（T16/P3）
@@ -11,9 +12,18 @@ import request from './request'
 export const getApplications = (status) =>
   request.get('/application', { params: status ? { status } : {} })
 
-/** 把岗位加进投递流水线（同岗位已存在会被后端拒绝） */
+/**
+ * 把岗位加进投递流水线（同岗位已存在会被后端拒绝）。
+ *
+ * T215：带 requestId 发出。同一岗位的重试复用同一个 ID，成功后清空；
+ * 不带/老调用方感知不到 —— 后端对 requestId 也是可选的。
+ */
 export const createApplication = (payload) =>
-  request.post('/application', payload)
+  postWithRequestId(
+    `application:${payload && payload.jobId != null ? payload.jobId : 'unknown'}`,
+    payload,
+    (body) => request.post('/application', body)
+  )
 
 /**
  * 状态切换。

@@ -27,4 +27,14 @@ public class ApplicationCreateRequest {
     private String status;
 
     private String note;
+
+    /**
+     * T215 幂等键，可选。前端用 {@code crypto.randomUUID()} 生成一次，
+     * 网络失败重试时复用同一个值，成功后清空。
+     *
+     * <p>不带时行为与 T215 之前完全一致（零 Redis 交互、每次都走业务校验）。
+     * 身份仍然只从 Authorization 头取 —— 这里加的是"这次请求的编号"，
+     * 不是"谁在提交"，不会变成越权入口。
+     */
+    private String requestId;
 }
