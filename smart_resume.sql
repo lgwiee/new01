@@ -195,8 +195,8 @@ CREATE TABLE `resume`  (
 -- ----------------------------
 -- Records of resume
 -- ----------------------------
-INSERT INTO `resume` VALUES (19, 5, 1, 'https://yujinnian.oss-cn-guangzhou.aliyuncs.com/resumes/22b53573-f6b5-478a-b0a3-9f6dfbf24943.pdf', 1, '范志豪', 'Qdy552618@163.com', '13800138001', '实践经验：丰富的领导，组织，策划，管理，沟通，合作，学习，创新能力。职业技能：精通Java，具备良好的面向对象编程思想；精通MySOL数据库管理，熟悉SOL语句的。', '湖南长沙市', NULL, '2026-06-25 21:03:06', '2026-06-25 21:03:25');
-INSERT INTO `resume` VALUES (21, 2, 1, 'https://yujinnian.oss-cn-guangzhou.aliyuncs.com/resumes/84d61966-adac-4b17-9a47-318a38011f4c.pdf', 1, '范志豪', 'Qdy552618@163.com', '13800138001', '实践经验：丰富的领导、组织、策划、管理、沟通、合作、学习、创新能力。职业技能：精通Java，具备良好的面向对象编程思想，精通MySQL数据库管理，熟悉SQL语句的', '湖南长沙市', NULL, '2026-06-26 17:03:32', '2026-06-26 17:03:52');
+INSERT INTO `resume` (id,user_id,version,file_url,parse_status,full_name,email,phone,summary,expected_city,expected_salary,created_at,updated_at) VALUES (19, 5, 1, 'https://yujinnian.oss-cn-guangzhou.aliyuncs.com/resumes/22b53573-f6b5-478a-b0a3-9f6dfbf24943.pdf', 1, '范志豪', 'Qdy552618@163.com', '13800138001', '实践经验：丰富的领导，组织，策划，管理，沟通，合作，学习，创新能力。职业技能：精通Java，具备良好的面向对象编程思想；精通MySOL数据库管理，熟悉SOL语句的。', '湖南长沙市', NULL, '2026-06-25 21:03:06', '2026-06-25 21:03:25');
+INSERT INTO `resume` (id,user_id,version,file_url,parse_status,full_name,email,phone,summary,expected_city,expected_salary,created_at,updated_at) VALUES (21, 2, 1, 'https://yujinnian.oss-cn-guangzhou.aliyuncs.com/resumes/84d61966-adac-4b17-9a47-318a38011f4c.pdf', 1, '范志豪', 'Qdy552618@163.com', '13800138001', '实践经验：丰富的领导、组织、策划、管理、沟通、合作、学习、创新能力。职业技能：精通Java，具备良好的面向对象编程思想，精通MySQL数据库管理，熟悉SQL语句的', '湖南长沙市', NULL, '2026-06-26 17:03:32', '2026-06-26 17:03:52');
 
 -- ----------------------------
 -- Table structure for resume_education
