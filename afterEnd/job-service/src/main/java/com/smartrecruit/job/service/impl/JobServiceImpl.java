@@ -1261,52 +1261,13 @@ public class JobServiceImpl implements JobService {
             wrapper.orderByDesc(Job::getCreatedAt).orderByDesc(Job::getId);
         }
 
-        // T219：先量化再动手 —— profiling 实测默认查询里真正的大头是 COUNT(*)：
-        //   1) SELECT COUNT(*) FROM job             1.30~1.36s（连续 9 次稳定，换任何索引都一样）
-        //   2) SELECT * ... ORDER BY created_at ... 0.115s（宽行 filesort）
-        //   3) 标注数统计                            0.0016s
-        // 根因是 innodb_buffer_pool_size=8MB 装不下 28MB 的 job 表，无条件 count 每次读盘；
-        // 带 status 条件只走 1MB 覆盖索引，实测 3.9ms。
-        // 所以这里只缓存"完全无筛选"这一种 count，不碰 SQL、不改 total 口径（缓存的就是同一条 SQL 的结果）；
-        // 带筛选的一律回源 —— 它们本来就快，也不该被缓存 60 秒。
-        boolean cacheableCount = isDefaultAdminQuery(request);
-        Long cachedCount = cacheableCount
-                ? jobCache.get(JobCacheService.K_ADMIN_DEFAULT_COUNT, Long.class) : null;
-        if (cachedCount != null) {
-            // MP 的 selectPage 只在 searchCount()==true 时才覆写 total；
-            // 关掉它、保留我们填进去的缓存值，就省掉那次 1.3s 的全表 count。
-            page.setTotal(cachedCount);
-            page.setSearchCount(false);
-        }
         IPage<Job> result = jobMapper.selectPage(page, wrapper);
-        if (cacheableCount && cachedCount == null) {
-            jobCache.set(JobCacheService.K_ADMIN_DEFAULT_COUNT,
-                    page.getTotal(), JobCacheService.TTL_ADMIN_DEFAULT_COUNT);
-        }
         // T23/P0：管理端也要能看出"哪些行太久没刷"。只补新鲜度，不跑身份与可信度 ——
         // 管理端列表不需要那两个，跑它们意味着每次翻页多打 3 条 SQL。
         applyFreshness(result.getRecords());
         // T107：补标注数（一次 group by，与条数无关；不逐行查）
         applyReportCounts(result.getRecords());
         return result;
-    }
-
-    /**
-     * T219：本次管理端查询是否「完全没有筛选」。
-     *
-     * <p>只列 {@link #adminList} 真正拼进 WHERE / ORDER BY 的字段。其余 JobQueryRequest
-     * 字段（province/city/dedupe/...）管理端从来不读，传了也不会改变 SQL，
-     * 因此不必因为它们的存在就放弃 count 缓存。
-     *
-     * <p>保守原则：任何叫不准的取值（比如 sortBy 传了个不认识的字符串）一律返回 false，
-     * 让它走最慢但绝对正确的回源路径。
-     */
-    private static boolean isDefaultAdminQuery(JobQueryRequest request) {
-        return (request.getKeyword() == null || request.getKeyword().isBlank())
-                && request.getStatus() == null
-                && (request.getSource() == null || request.getSource().isBlank())
-                && !Boolean.TRUE.equals(request.getHasReport())
-                && (request.getSortBy() == null || request.getSortBy().isBlank());
     }
 
     /**

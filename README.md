@@ -72,19 +72,19 @@ final-project-training/
 ├── docs/                     # 项目文档（本目录）
 │   ├── 01-系统架构与设计.md
 │   ├── 02-本地部署与运维.md
-│   └── 03-接口清单.md         # 153 个接口，自动生成
-├── smart_resume.sql          # 全库结构 + 种子
+│   └── 03-接口清单.md         # 160 个接口，自动生成
+├── smart_resume.sql          # 2026-09-14 核心结构和种子数据
 └── index.html
 ```
 
 ## 4. 快速启动（Windows）
 
 ```powershell
-# ① 起基础设施 + 六个服务 + 前端（一体化脚本，12 项检查全 OK 才算好）
+# ① 在已配置的开发机上启动，默认要求 13 项检查全部通过
 E:\ds\start-all.ps1
 
 # ② 前端（二选一）
-cd frontEnd; npm install; npm run build     # 构建到 dist，nginx(8088) 直接可访问
+cd frontEnd; npm ci; npm run build          # 构建到 dist，nginx(8088) 直接可访问
 cd frontEnd; npm run dev                    # 或走 Vite 开发端口 5173
 
 # ③ 采集通道（需要采集时才起）
@@ -112,7 +112,7 @@ E:\ds\boss-preflight.ps1        # 采集前硬门：cookie 四件套 / bridge �
 |---|---|
 | [docs/01-系统架构与设计.md](docs/01-系统架构与设计.md) | 模块职责、关键链路、评测口径、设计取舍 |
 | [docs/02-本地部署与运维.md](docs/02-本地部署与运维.md) | 依赖、启动、配置、**8 个高频故障与修法** |
-| [docs/03-接口清单.md](docs/03-接口清单.md) | 153 个接口（方法/路径/鉴权），自动生成（`python tools/gen_api_doc.py`） |
+| [docs/03-接口清单.md](docs/03-接口清单.md) | 160 个接口（方法/路径/鉴权），自动生成（`python tools/gen_api_doc.py`） |
 | [docs/prompts/](docs/prompts/README.md) | AI 提示词资产（结构门 / 结构化解析 / 简历诊断 / 匹配理由 / 招呼语草稿） |
 | [tools/mcp_server/](tools/mcp_server/tsg_mcp_server.py) | MCP Server（3 个只读工具，零依赖 stdio；冒烟 `python tools/mcp_server/mcp_smoke.py`） |
 
@@ -130,8 +130,8 @@ E:\ds\boss-preflight.ps1        # 采集前硬门：cookie 四件套 / bridge �
 - 检索指标（**采样池内两段口径**）：`@5 4/41`、`@10 9/41`、`@20 18/41`
 - 全库口径（只作对照）：`@5 3/41`、`@10 6/41`、`@20 13/41`
 - ⚠️ 另有 fixture 口径（4 画像 / 应推 53 / @20 32/53），**禁止与真实 GT 混报**
-- **单测口径（2026-11-24 全量实测）**：`mvn -o test` 默认 **514 用例**（510 通过 / 4 跳过 / 0 失败），
-  88 个测试类、8 个模块全 SUCCESS；`RecallEvaluator`（GT 评测）与 `T161HybridSpike`（已废弃 spike）
+- **后端复验（2026-11-25）**：隔离环境运行 `mvn -o clean package`，**523 用例**（514 通过 / 9 跳过 / 0 失败），
+  90 个测试类，8 个模块全部打包成功。`RecallEvaluator`（GT 评测）与 `T161HybridSpike`（已废弃 spike）
   类名不匹配 surefire 默认规则，**不计入**默认口径 —— 评测需服务在跑，单独 `-Dtest=RecallEvaluator` 执行
 
 ## 8. 开发约定
