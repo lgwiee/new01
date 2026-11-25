@@ -11,6 +11,7 @@ import com.smartrecruit.match.mapper.ApplicationMapper;
 import com.smartrecruit.match.service.ApplicationService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
@@ -31,8 +32,12 @@ import java.util.stream.Collectors;
  *       项目的 {@code GlobalExceptionHandler} 已经把它映射成 {@code code=400 + 原始消息}，
  *       所以"已拒绝不能改成面试中"这种拒绝会带着人能读懂的原因回到前端。
  *       这里不新造异常类型，是为了不在 common 里再加一层异常体系。</li>
- *   <li><b>去重与健康检查分工。</b>写入口拦"新增重复"（用户体验），
- *       健康检查扫"已经存在的重复"（数据体检）。两者都做，因为它们防的是不同的事。</li>
+ *   <li><b>去重分三层，各管一段。</b>
+ *       ①先查后插拦"手快点了两次"（给出投递ID和当前状态，人能看懂）；
+ *       ②唯一键 {@code uk_user_job (user_id, job_id)} 拦"两个请求同时到"（T223 加的，
+ *         先查后插在并发下会同时通过，只有 DB 约束能真正串行化）；
+ *       ③健康检查扫"已经存在的重复"（历史数据 / 绕过接口直接写库）。
+ *       三者防的是不同的事，缺一层就有一段窗口没人管。</li>
  *   <li><b>状态码不写进 SQL。</b>非法值的判定全部走 {@code ApplicationStatus.isValid}，
  *       只有一处定义；SQL 里出现 {@code 'PENDING'} 这种字面量就是第二处，迟早会不一致。</li>
  * </ol>
@@ -87,11 +92,7 @@ public class ApplicationServiceImpl implements ApplicationService {
         // ---- 去重第一层：同岗位已在线内，直接拒绝并告诉用户在改哪一条 ----
         List<Application> existing = applicationMapper.selectByUserAndJob(userId, request.getJobId());
         if (existing != null && !existing.isEmpty()) {
-            Application first = existing.get(0);
-            ApplicationStatus currentStatus = ApplicationStatus.of(first.getStatus());
-            throw new IllegalArgumentException("该岗位已在投递流水线中（投递ID=" + first.getId()
-                    + "，当前状态=" + (currentStatus == null ? first.getStatus() : currentStatus.getLabel())
-                    + "）。请直接改那条的状态，不要重复添加。");
+            throw alreadyInPipeline(existing.get(0));
         }
 
         ApplicationStatus status = resolveInitialStatus(request.getStatus());
@@ -110,7 +111,22 @@ public class ApplicationServiceImpl implements ApplicationService {
         // 起点是 PENDING 时保持 null —— "还没投"必须能看得出来。
         app.setAppliedAt(status == ApplicationStatus.PENDING ? null : now);
 
-        applicationMapper.insert(app);
+        // ---- 去重第二层：唯一键 uk_user_job (user_id, job_id) 兜住并发 ----
+        // 上面的先查后插在并发下会同时通过（两个请求都在对方插入前查到了"没有"），
+        // 只有 DB 的唯一键能真正串行化。冲突时**不冒 500**：回查那一条，
+        // 抛出与串行重复完全相同的 400 提示（同一句话、同一个投递ID）。
+        try {
+            applicationMapper.insert(app);
+        } catch (DuplicateKeyException e) {
+            List<Application> conflicted = applicationMapper.selectByUserAndJob(userId, request.getJobId());
+            if (conflicted == null || conflicted.isEmpty()) {
+                // 冲突但不是"同用户同岗位"：说明撞的是别的约束，如实抛给上层，不要误报"已存在"
+                throw e;
+            }
+            log.info("并发投递被唯一键拦下：userId={} jobId={}，返回与串行重复一致的提示（T223）",
+                    userId, request.getJobId());
+            throw alreadyInPipeline(conflicted.get(0));
+        }
         log.info("投递入线：userId={} jobId={} applicationId={} status={} source={}",
                 userId, app.getJobId(), app.getId(), status.getCode(), source.getCode());
         return decorate(applicationMapper.selectViewById(app.getId()));
@@ -300,6 +316,20 @@ public class ApplicationServiceImpl implements ApplicationService {
     }
 
     // ============================ 内部工具 ============================
+
+    /**
+     * "同岗位已在流水线中"的唯一措辞（T223）。
+     *
+     * <p>串行重复（先查命中）与并发重复（唯一键冲突）必须给出**逐字相同**的结果 ——
+     * 用户/前端无法区分自己是"手快点了两次"还是"真的并发"，也不该区分。
+     * 措辞只有这一处，改文案时两条路径一起变。
+     */
+    private static IllegalArgumentException alreadyInPipeline(Application existing) {
+        ApplicationStatus currentStatus = ApplicationStatus.of(existing.getStatus());
+        return new IllegalArgumentException("该岗位已在投递流水线中（投递ID=" + existing.getId()
+                + "，当前状态=" + (currentStatus == null ? existing.getStatus() : currentStatus.getLabel())
+                + "）。请直接改那条的状态，不要重复添加。");
+    }
 
     private ApplicationHealthReport.TimestampOrderRow timestampOrderRow(
             Application row, Map<Long, String> titleByJob, String issueType, String issueLabel,

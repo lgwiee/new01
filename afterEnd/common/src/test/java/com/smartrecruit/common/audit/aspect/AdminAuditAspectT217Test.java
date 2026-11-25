@@ -229,6 +229,95 @@ class AdminAuditAspectT217Test {
         assertThat(log.getResult()).isEqualTo("SUCCESS");
     }
 
+    // ==================== T223 ③：按业务结果判定 ====================
+
+    @Test
+    @DisplayName("T223 ③-场景1 正常返回且 business 成功：记 SUCCESS")
+    void normalReturnWithBusinessSuccessIsSuccess() throws Throwable {
+        setUpRequest();
+        Method method = method();
+        stubJoinPoint(method, new Object[]{5L, Map.of(), "t"});
+        given(joinPoint.proceed()).willReturn(Result.success(Map.of("status", "SENT")));
+
+        aspect.around(joinPoint, method.getAnnotation(AuditAction.class));
+
+        AdminAuditLog log = captured();
+        assertThat(log.getResult()).isEqualTo("SUCCESS");
+        assertThat(log.getErrorMsg()).isNull();
+    }
+
+    @Test
+    @DisplayName("T223 ③-场景2 正常返回但 data.status=FAILED（POJO 形态）：记 FAIL")
+    void normalReturnWithFailedStatusIsFail() throws Throwable {
+        setUpRequest();
+        Method method = method();
+        stubJoinPoint(method, new Object[]{5L, Map.of(), "t"});
+        // 与 APPLY_SEND 的真实返回同形：Result.success(view)，view.status=FAILED
+        given(joinPoint.proceed()).willReturn(Result.success(new StatusView("FAILED")));
+
+        aspect.around(joinPoint, method.getAnnotation(AuditAction.class));
+
+        AdminAuditLog log = captured();
+        assertThat(log.getResult()).isEqualTo("FAIL");
+        assertThat(log.getErrorMsg()).contains("FAILED").contains("业务失败但未抛异常");
+    }
+
+    @Test
+    @DisplayName("T223 ③-场景3 业务抛异常：仍记 FAIL，异常原样抛回")
+    void thrownIsStillFail() throws Throwable {
+        setUpRequest();
+        Method method = method();
+        stubJoinPoint(method, new Object[]{5L, Map.of(), "t"});
+        given(joinPoint.proceed()).willThrow(new IllegalArgumentException("采集端不可用"));
+
+        assertThatThrownBy(() -> aspect.around(joinPoint, method.getAnnotation(AuditAction.class)))
+                .isInstanceOf(IllegalArgumentException.class);
+
+        AdminAuditLog log = captured();
+        assertThat(log.getResult()).isEqualTo("FAIL");
+        assertThat(log.getErrorMsg()).contains("IllegalArgumentException", "采集端不可用");
+    }
+
+    @Test
+    @DisplayName("T223 ③-补充 Map 形态的 FAILED 也认；消息取返回体 message")
+    void mapBodyWithFailedStatusIsFail() throws Throwable {
+        setUpRequest();
+        Method method = method();
+        stubJoinPoint(method, new Object[]{5L, Map.of(), "t"});
+        given(joinPoint.proceed()).willReturn(new Result<>(200, "发送失败", Map.of("status", "FAILED")));
+
+        aspect.around(joinPoint, method.getAnnotation(AuditAction.class));
+
+        AdminAuditLog log = captured();
+        assertThat(log.getResult()).isEqualTo("FAIL");
+        assertThat(log.getErrorMsg()).contains("FAILED", "发送失败");
+    }
+
+    @Test
+    @DisplayName("T223 ③-反例 其它业务状态（APPROVED/DISABLED/非字符串）不算失败")
+    void nonFailedStatusStaysSuccess() throws Throwable {
+        setUpRequest();
+        Method method = method();
+
+        stubJoinPoint(method, new Object[]{5L, Map.of(), "t"});
+        given(joinPoint.proceed()).willReturn(Result.success(Map.of("status", "APPROVED")));
+        aspect.around(joinPoint, method.getAnnotation(AuditAction.class));
+        assertThat(captured().getResult()).isEqualTo("SUCCESS");
+    }
+
+    /** 与 ApplyQueueView 同形的返回体替身：业务状态放在 {@code getStatus()} 里（T223 ③）。 */
+    static class StatusView {
+        private final String status;
+
+        StatusView(String status) {
+            this.status = status;
+        }
+
+        public String getStatus() {
+            return status;
+        }
+    }
+
     /** 只用来提供方法签名与注解，不真的执行业务逻辑（proceed 由 Mockito 控制）。 */
     static class Fixture {
         @AuditAction(action = "TEST_ACTION", level = "D", target = "JOB", targetIdParam = "jobId")

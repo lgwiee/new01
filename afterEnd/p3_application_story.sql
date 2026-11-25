@@ -23,13 +23,19 @@
 --         **静默消失** —— 那是用户自己攒的流水线，不能因为后台删了个岗位就没了。
 --         代价是删一个已有人投递的岗位会失败（与既有表 match_record 的行为一致）。
 --
---   * 【为什么 application 上没有 (user_id, job_id) 唯一键】—— 这是有意为之，不是漏了：
---     去重分两层。第一层是**写入时拦截**（ApplicationService.create 发现同岗位
---     已存在就直接拒绝，返回"该岗位已在投递流水线中"）；第二层是**健康检查**
---     （GET /api/application/health 扫出同岗位重复行）。
---     如果加了唯一键，第二层就永远不会命中，也就无法证明它真的在工作；
---     而且真实场景里重复行往往来自"绕过接口直接写库/历史迁移"，
---     恰恰是唯一键建表之后才出现的。所以这里只建**普通**索引兜住查询。
+--   * 【(user_id, job_id) 唯一键：T223 已加上，与旧注释相反，理由写清楚】
+--     T16 建这张表时只建了普通索引 `idx_app_user_job`，理由是"去重靠写入时拦截 +
+--     健康检查两层，加了唯一键健康检查就永远扫不到重复"。这个理由只对了一半：
+--     `ApplicationService.create` 是**先查后插**，两个并发请求能同时通过去重判断，
+--     于是"写入时拦截"在并发下并不成立（T223 审查第 5 条，可复现：两个 curl 同时打
+--     同一岗位 → 2 行）。健康检查能发现，但它只是**事后体检**，不能替代写入约束。
+--     所以 T223 改为：DB 层 `uk_user_job (user_id, job_id)` 兜住并发，
+--     业务层仍保留先查（给出"投递ID=xx、当前状态=yy"的友好提示），
+--     插入时捕 DuplicateKeyException 转成与"已存在"完全一致的业务结果（不冒 500）。
+--     健康检查的"同岗位重复"一项**不删**：它现在扫的是历史数据与"绕过接口直接写库"
+--     造成的重复行，恰恰是唯一键管不到的那一段。
+--   * 索引与唯一键的兼容：老库上可能已经存在普通索引 `idx_app_user_job`，
+--     下面的迁移段会先补唯一键、再删掉那条冗余的普通索引（唯一索引同样能服务去重查询）。
 -- ============================================================================
 
 SET NAMES utf8mb4;
@@ -50,7 +56,7 @@ CREATE TABLE IF NOT EXISTS `application` (
   `created_at`        datetime     NOT NULL DEFAULT CURRENT_TIMESTAMP,
   `updated_at`        datetime     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (`id`) USING BTREE,
-  KEY `idx_app_user_job` (`user_id`,`job_id`) USING BTREE              COMMENT '给去重查询与健康检查用；故意不是唯一键，理由见文件头',
+  UNIQUE KEY `uk_user_job` (`user_id`,`job_id`) USING BTREE            COMMENT 'T223：并发去重的唯一约束；同时服务去重查询',
   KEY `idx_app_user_status` (`user_id`,`status`) USING BTREE,
   KEY `idx_app_status` (`status`) USING BTREE                          COMMENT '漏斗 GROUP BY status 走这条',
   KEY `idx_app_source` (`source`) USING BTREE,
@@ -59,6 +65,36 @@ CREATE TABLE IF NOT EXISTS `application` (
   CONSTRAINT `fk_app_user` FOREIGN KEY (`user_id`) REFERENCES `sys_user` (`id`) ON DELETE CASCADE ON UPDATE RESTRICT,
   CONSTRAINT `fk_app_job`  FOREIGN KEY (`job_id`)  REFERENCES `job` (`id`)      ON DELETE RESTRICT ON UPDATE RESTRICT
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci ROW_FORMAT=DYNAMIC COMMENT='投递流水线表（T16/P3）';
+
+-- ----------------------------------------------------------------------------
+-- 1.1 迁移（T223）：给已存在的 application 补 uk_user_job —— 可重复执行
+-- ----------------------------------------------------------------------------
+-- 背景：`CREATE TABLE IF NOT EXISTS` 对**已经存在**的表什么都不做，
+--       所以本机/答辩机这种"表早就建好了"的库，光改上面的建表语句不会生效。
+--       这一段用 information_schema 判存在性，再动态执行 ALTER，跑几次都安全。
+--
+-- 执行前必须先确认没有重复行（有重复的话 ALTER 会以 1062 失败，这是**期望**的响亮失败，
+-- 而不是静默跳过）：
+--   SELECT COUNT(*) FROM (SELECT user_id, job_id FROM application
+--                         GROUP BY user_id, job_id HAVING COUNT(*) > 1) t;   -- 必须为 0
+-- ----------------------------------------------------------------------------
+SET @has_uk := (SELECT COUNT(*) FROM information_schema.statistics
+                WHERE table_schema = DATABASE() AND table_name = 'application'
+                  AND index_name = 'uk_user_job');
+SET @sql := IF(@has_uk = 0,
+    'ALTER TABLE `application` ADD UNIQUE KEY `uk_user_job` (`user_id`,`job_id`)',
+    'SELECT 1');
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+-- 老库可能还留着同列的普通索引 idx_app_user_job：唯一索引已能服务同样的查询，
+-- 留着只是多一份写放大。判存在再删，跑几次都安全。
+SET @has_plain := (SELECT COUNT(*) FROM information_schema.statistics
+                   WHERE table_schema = DATABASE() AND table_name = 'application'
+                     AND index_name = 'idx_app_user_job');
+SET @sql := IF(@has_plain > 0,
+    'ALTER TABLE `application` DROP INDEX `idx_app_user_job`',
+    'SELECT 1');
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
 
 -- ----------------------------------------------------------------------------
 -- 2. 经历素材库（STAR）

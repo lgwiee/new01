@@ -162,7 +162,7 @@ async function sendScheduled (row) {
     if (!count) { ElMessage.warning('该范围内现在没有接收人，未发送'); return }
     await ElMessageBox.confirm(
       `这条定时公告将立即发送给 ${count} 位用户（按当前用户名单重新计算）。确认发送？`,
-      '发送前二次确认', { type: 'warning', confirmButtonText: `确认发送给 ${count} 人` }
+      '发送前二次确认', { type: 'warning', confirmButtonText: `确认发送给 ${count} 人`, cancelButtonText: '取消' }
     )
     const res = await sendAnnouncement(row.id)
     if (res?.code !== 200) { ElMessage.error(res?.message || '发送失败'); return }
@@ -179,7 +179,7 @@ async function revoke (row) {
   try {
     await ElMessageBox.confirm(
       `撤回后所有用户端都不再显示「${row.title}」；已写入的 ${row.deliveredCount} 行通知会保留作历史记录，不会被删除。确认撤回？`,
-      '撤回公告', { type: 'warning', confirmButtonText: '确认撤回' }
+      '撤回公告', { type: 'warning', confirmButtonText: '确认撤回', cancelButtonText: '取消' }
     )
     const res = await revokeAnnouncement(row.id)
     if (res?.code !== 200) { ElMessage.error(res?.message || '撤回失败'); return }

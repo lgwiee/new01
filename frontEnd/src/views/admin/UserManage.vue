@@ -54,7 +54,12 @@ const handleToggleStatus = async (row) => {
     : `禁用后用户「${row.username}」将无法登录，确定？`
 
   try {
-    await ElMessageBox.confirm(tip, action, { type: 'warning' })
+    // T223 ④：同类缺字段（原先走默认 locale，按钮是 Cancel/OK）
+    await ElMessageBox.confirm(tip, action, {
+      type: 'warning',
+      confirmButtonText: action,
+      cancelButtonText: '取消'
+    })
   } catch (e) {
     return
   }

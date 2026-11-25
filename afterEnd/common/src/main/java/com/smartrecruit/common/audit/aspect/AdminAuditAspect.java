@@ -44,6 +44,11 @@ import java.util.regex.Pattern;
  *
  * <p>成功/失败都在方法返回后判定：抛异常、返回非 200 业务码、
  * 返回非 2xx 的 {@code ResponseEntity} 都记 {@code FAIL} 并带 {@code error_msg}。
+ *
+ * <p><b>T223 ③ 追加一条</b>：方法正常返回、{@code code=200}，但返回体
+ * {@code data.status == "FAILED"} 也记 {@code FAIL}。典型案例是 {@code APPLY_SEND}——
+ * 采集端发送失败时业务照样返回 {@code Result.success(view)}，只是 view 的状态是 FAILED；
+ * 按"只看 code"的旧口径，这条会记成 SUCCESS，审计就成了"帮失败背书"。
  */
 @Slf4j
 @Aspect
@@ -54,6 +59,8 @@ public class AdminAuditAspect {
 
     private static final Pattern MOBILE = Pattern.compile("(?<!\\d)(1[3-9]\\d)(\\d{4})(\\d{4})(?!\\d)");
     private static final String TRUNCATE_SUFFIX = "...(truncated)";
+    /** T223：返回体里唯一会被判成"业务失败"的状态值（见 {@link #failedBusinessStatus}）。 */
+    private static final String FAILED_STATUS = "FAILED";
 
     private final AdminAuditMapper mapper;
     private final ObjectMapper objectMapper;
@@ -315,8 +322,69 @@ public class AdminAuditAspect {
             if (code == null || code != 200) {
                 return new String[]{"FAIL", "业务码 " + code + "：" + result.getMessage()};
             }
+            // T223 ③：正常返回也可能"业务失败" —— 投递在采集端失败时返回的是
+            // Result.success(view) 而 view.status=FAILED。只看 code 会把"没发出去"记成"发出去了"。
+            String failedStatus = failedBusinessStatus(result.getData());
+            if (failedStatus != null) {
+                return new String[]{"FAIL",
+                        "业务状态 " + failedStatus + "：" + failureMessage(result.getMessage())};
+            }
         }
         return new String[]{"SUCCESS", null};
+    }
+
+    /**
+     * 返回体里的业务状态是不是 {@code FAILED}（T223）。
+     *
+     * <p>只认这一个字面量，不做"非 SUCCESS 即失败"的推断：
+     * {@code SENT / APPROVED / VIEWED / DISABLED / 0 / 1} 这些词本身是<b>正常</b>业务状态，
+     * 按"不等于 SUCCESS 就算失败"判会把大量成功操作记成 FAIL，那种审计比不记更误导。
+     *
+     * <p>两种形态都认：{@code Map}（data.status 键）与 POJO（{@code getStatus()} 返回 String）。
+     * 拿不到状态（data 为 null / 是 List / 没有 getStatus）一律当"不是失败"，不抛异常 ——
+     * 审计判定出错绝不能连累业务。
+     */
+    private String failedBusinessStatus(Object data) {
+        if (data == null) {
+            return null;
+        }
+        if (data instanceof Map<?, ?> map) {
+            Object status = map.get("status");
+            return isFailedStatus(status) ? String.valueOf(status).trim() : null;
+        }
+        try {
+            Method getter = data.getClass().getMethod("getStatus");
+            if (getter.getReturnType() != String.class) {
+                return null;
+            }
+            Object status = getter.invoke(data);
+            return isFailedStatus(status) ? String.valueOf(status).trim() : null;
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            return null;
+        }
+    }
+
+    private boolean isFailedStatus(Object status) {
+        return status instanceof String text && FAILED_STATUS.equalsIgnoreCase(text.trim());
+    }
+
+    /**
+     * 失败原因：优先用返回体的 message；没有（或只是一句成功文案）就给一句如实的兜底。
+     *
+     * <p>为什么要排掉 "操作成功"：{@code Result.success(data)} 会把 code=200 的默认文案塞进
+     * message，业务失败时它仍然是"操作成功"。直接拼上去会写出
+     * "业务状态 FAILED：操作成功"这种自相矛盾的审计。
+     */
+    private String failureMessage(String message) {
+        if (message == null) {
+            return "业务失败但未抛异常";
+        }
+        String text = message.trim();
+        if (text.isEmpty() || "success".equalsIgnoreCase(text) || "ok".equalsIgnoreCase(text)
+                || "操作成功".equals(text)) {
+            return "业务失败但未抛异常";
+        }
+        return text;
     }
 
     // ==================== 工具 ====================

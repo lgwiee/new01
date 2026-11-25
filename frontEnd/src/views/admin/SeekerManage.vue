@@ -43,7 +43,13 @@ const handleBlacklist = async (row) => {
   const tip = isBlacklisted ? '确定取消拉黑该用户？' : '拉黑后该用户将无法登录，确定？'
 
   try {
-    await ElMessageBox.confirm(tip, action, { type: 'warning' })
+    // T223 ④：Element Plus 走默认 locale 时按钮是英文 Cancel/OK，管理页不能出现英文按钮。
+    // 与 JobManage/SpiderControl 一样显式传中文；确认键文案跟动作走（"拉黑"/"取消拉黑"）。
+    await ElMessageBox.confirm(tip, action, {
+      type: 'warning',
+      confirmButtonText: action,
+      cancelButtonText: '取消'
+    })
     const newStatus = isBlacklisted ? 1 : 0
     // ── T222 ③：改走带审计的管理端入口（PUT /admin/users/{id}）────────────────────
     // 改前调的是 PUT /user/{id}/blacklist —— 那条路在 user-service 里只做了 role=1，
@@ -66,7 +72,11 @@ const handleBlacklist = async (row) => {
 
 const handleDelete = async (row) => {
   try {
-    await ElMessageBox.confirm(`确定删除用户「${row.username}」？此操作不可恢复`, '删除', { type: 'warning' })
+    await ElMessageBox.confirm(`确定删除用户「${row.username}」？此操作不可恢复`, '删除', {
+      type: 'warning',
+      confirmButtonText: '确认删除',
+      cancelButtonText: '取消'
+    })
     await deleteUser(row.id)
     tableData.value = tableData.value.filter(u => u.id !== row.id)
     totalCount.value--

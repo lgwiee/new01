@@ -81,11 +81,11 @@ class IdempotencyServiceTest {
 
         ArgumentCaptor<String> claim = ArgumentCaptor.forClass(String.class);
         verify(ops).setIfAbsent(claim.capture(), eq("1"), eq(Duration.ofMinutes(10)));
-        assertThat(claim.getValue()).isEqualTo("idem:application:42:rid-miss");
+        assertThat(claim.getValue()).isEqualTo("idem:match:application:42:rid-miss");
 
         ArgumentCaptor<String> resultKey = ArgumentCaptor.forClass(String.class);
         verify(ops).set(resultKey.capture(), anyString(), eq(Duration.ofMinutes(10)));
-        assertThat(resultKey.getValue()).isEqualTo("idem:result:application:42:rid-miss");
+        assertThat(resultKey.getValue()).isEqualTo("idem:result:match:application:42:rid-miss");
     }
 
     @Test
@@ -114,7 +114,7 @@ class IdempotencyServiceTest {
                 () -> Result.error(400, "参数不对"));
 
         assertThat(got.getCode()).isEqualTo(400);
-        verify(redis).delete("idem:application:42:rid-fail");
+        verify(redis).delete("idem:match:application:42:rid-fail");
         verify(ops, never()).set(anyString(), anyString(), any(Duration.class));
     }
 
@@ -133,6 +133,22 @@ class IdempotencyServiceTest {
 
         assertThat(got.getData().getId()).isEqualTo(7L);
         assertThat(calls.get()).isZero();
+    }
+
+    @Test
+    @DisplayName("T223：key 前缀带服务名 —— 同 requestId 在别的服务不会命中这里的回执")
+    void keyCarriesServiceName() {
+        assertThat(service.keyPrefix()).isEqualTo("idem:match:");
+
+        when(ops.get(anyString())).thenReturn(null);
+        when(ops.setIfAbsent(anyString(), anyString(), any(Duration.class))).thenReturn(true);
+        service.execute("application", 42L, "rid-svc", TYPE,
+                () -> Result.success(new FakeData(1L, "x")));
+
+        verify(ops).setIfAbsent(eq("idem:match:application:42:rid-svc"),
+                anyString(), any(Duration.class));
+        verify(ops).set(eq("idem:result:match:application:42:rid-svc"),
+                anyString(), any(Duration.class));
     }
 
     /** 真正的 DTO 有 Jackson 需要的 getter/setter，这里给个最小可序列化替身。 */

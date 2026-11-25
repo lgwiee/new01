@@ -327,7 +327,8 @@ const handleStop = async (task) => {
     await ElMessageBox.confirm(
       `确定停止任务「${task.query}」的采集？当前页处理完后才会真正停下。`,
       '停止采集',
-      { type: 'warning' }
+      // T223 ④：同类缺字段（原先走默认 locale，按钮是 Cancel/OK）
+      { type: 'warning', confirmButtonText: '确认停止', cancelButtonText: '取消' }
     )
   } catch (e) {
     return
