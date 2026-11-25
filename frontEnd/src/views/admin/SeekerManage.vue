@@ -3,7 +3,7 @@ import { ref, onMounted } from 'vue'
 import { ElMessage } from 'element-plus/es/components/message/index.mjs'
 import { ElMessageBox } from 'element-plus/es/components/message-box/index.mjs'
 import { Search, RefreshRight, Remove, Delete } from '@element-plus/icons-vue'
-import { getSeekerList, blacklistUser, deleteUser } from '@/api/admin'
+import { getSeekerList, updateUserStatus, deleteUser } from '@/api/admin'
 
 const loading = ref(false)
 const search = ref('')
@@ -45,7 +45,16 @@ const handleBlacklist = async (row) => {
   try {
     await ElMessageBox.confirm(tip, action, { type: 'warning' })
     const newStatus = isBlacklisted ? 1 : 0
-    await blacklistUser(row.id, newStatus)
+    // ── T222 ③：改走带审计的管理端入口（PUT /admin/users/{id}）────────────────────
+    // 改前调的是 PUT /user/{id}/blacklist —— 那条路在 user-service 里只做了 role=1，
+    // **没有挂 @AuditAction**，于是"谁禁用了谁"在 admin_audit_log 里查不到。
+    // 现在与 UserManage.vue 走同一个入口：D 级动作 + 审计行（失败记 FAIL）。
+    const res = await updateUserStatus(row.id, newStatus)
+    if (res?.code !== 200) {
+      // 失败要说清楚（目标不存在是 404，参数错是 400），不能像改前那样"看起来成功了"
+      ElMessage.error(res?.message || '操作失败')
+      return
+    }
     row.status = newStatus
     ElMessage.success(isBlacklisted ? '已取消拉黑' : '已拉黑')
   } catch (e) {

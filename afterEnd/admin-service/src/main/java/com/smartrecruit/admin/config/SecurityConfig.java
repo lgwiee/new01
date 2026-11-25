@@ -2,6 +2,7 @@ package com.smartrecruit.admin.config;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.smartrecruit.common.security.AdminOnlyAuthFilter;
+import com.smartrecruit.common.security.UserStatusChecker;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
@@ -29,10 +30,11 @@ import java.util.List;
 public class SecurityConfig {
 
     @Bean
-    public AdminOnlyAuthFilter adminOnlyAuthFilter(ObjectMapper objectMapper) {
+    public AdminOnlyAuthFilter adminOnlyAuthFilter(ObjectMapper objectMapper,
+                                                   UserStatusChecker userStatusChecker) {
         return new AdminOnlyAuthFilter(objectMapper, List.of(
                 // 不限方法：/api/admin/** 下所有端点都要求 role=1
                 AdminOnlyAuthFilter.rule("*", "/api/admin/**")
-        ));
+        ), userStatusChecker);
     }
 }

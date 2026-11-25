@@ -43,8 +43,22 @@ export const updateApplyGreeting = (id, greeting) =>
   request.patch(`/apply/queue/${id}/greeting`, { greeting })
 
 /**
- * 真实发送一条 —— confirm:true 是后端闸门，缺了会被拒。
- * 只允许在确认弹窗里点「确认发送这一条」之后调用。
+ * 真实发送一条（T222 ②：三重绑定）。
+ *
+ * - {@code confirm:true}：用户点过确认，缺了后端直接拒；
+ * - {@code greeting}：**弹窗里展示给用户的那份全文**（快照）；
+ * - {@code greetingHash}：SHA-256(greeting) hex 小写。
+ *
+ * 后端拿 greeting 与库内当前文案**逐字比对**：不一致回 409「文案已更新，请重新确认」
+ * 且**一条都不发**。所以这里绝不能改成"发之前再读一次库" —— 那等于把用户没看过的那份发出去。
+ *
+ * @param {number|string} id 队列记录 id
+ * @param {string} greeting 弹窗快照文案
+ * @param {string} greetingHash 快照文案的 SHA-256（hex 小写）
  */
-export const sendApplyQueue = (id) =>
-  request.post(`/apply/queue/${id}/send`, { confirm: true }, { timeout: SLOW_TIMEOUT })
+export const sendApplyQueue = (id, greeting, greetingHash) =>
+  request.post(
+    `/apply/queue/${id}/send`,
+    { confirm: true, greeting, greetingHash },
+    { timeout: SLOW_TIMEOUT }
+  )

@@ -90,16 +90,26 @@ public class CollectorApplyClient {
     }
 
     /**
-     * 真实发送一条。body 严格按 §3：{@code {jobUrl, message, confirmToken}}。
+     * 真实发送一条。body 严格按 T222 契约：{@code {jobUrl, message, confirmToken, userId}}。
+     *
+     * <p><b>{@code userId} 是必填的，而且只能来自服务端解析出的身份</b>：采集端用它
+     * ①把 token 签名与这次请求绑定（签的是 {@code userId|jobUrl|exp}）、
+     * ②按 {@code (userId, jobUrl)} 做 24h 去重（多用户共用采集器时各发各的）。
+     * 传请求体里用户自报的值等于让调用方决定"替谁发送"，所以签名/调用处都必须用
+     * Authorization 解析出来那个 id。
      *
      * <p>token 只在日志里打后 6 位 —— 它是一次性凭证，不该出现在明文日志里。
      */
-    public SendResult send(String jobUrl, String message, String confirmToken) {
+    public SendResult send(Long userId, String jobUrl, String message, String confirmToken) {
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("jobUrl", jobUrl);
         payload.put("message", message);
         payload.put("confirmToken", confirmToken);
-        log.info("T221 调采集端发送：jobUrl={}, tokenTail={}", abbreviate(jobUrl, 80), tail(confirmToken));
+        // 按契约样例发字符串（"userId":"42"）：采集端做 f-string 拼签名串，
+        // 数字/字符串在 Python 侧 42 与 "42" 拼出来都是 "42"，发字符串与文档一致。
+        payload.put("userId", userId == null ? null : String.valueOf(userId));
+        log.info("T221 调采集端发送：userId={}, jobUrl={}, tokenTail={}",
+                userId, abbreviate(jobUrl, 80), tail(confirmToken));
         try {
             // 用 exchange 而不是 retrieve().body()：4xx/5xx 的中文 reason 在响应体里，
             // retrieve 遇到非 2xx 直接抛异常，会把 409「24h 已发过」误判成普通失败。

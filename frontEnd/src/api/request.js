@@ -94,9 +94,14 @@ request.interceptors.response.use(
     // 为什么不用 `code >= 600` 这种范围判断：603/604（Token 过期/无效）同样是 6xx，
     // 但它们**确实**意味着登录态没了，必须继续执行 handleUnauthorized。
     const isWrongPassword = payload?.code === 602
+    // ── T222：业务码 606（账号已被禁用）也是 403，但它**不是**"这个功能不给你用" ──────
+    // 606 只出现在登录接口上，文案由后端给出（"账号已被禁用，请联系管理员"），
+    // 登录页自己会把 res.message 显示出来。若不排掉，用户会额外看到一句
+    // "当前身份无权访问该功能（403）"—— 与真实原因无关，纯属误导。
+    const isAccountDisabled = payload?.code === 606
     if (status === 401 && !isWrongPassword) {
       handleUnauthorized()
-    } else if (status === 403) {
+    } else if (status === 403 && !isAccountDisabled) {
       tipAuthOnce('403', 'warning', '当前身份无权访问该功能（403）')
     }
 

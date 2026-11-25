@@ -1,6 +1,9 @@
 package com.smartrecruit.match.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.smartrecruit.common.exception.BusinessException;
+import com.smartrecruit.common.result.ResultCode;
 import com.smartrecruit.match.client.CollectorApplyClient;
 import com.smartrecruit.match.client.CollectorJobItem;
 import com.smartrecruit.match.dto.ApplyQueueDraftResponse;
@@ -24,10 +27,14 @@ import com.smartrecruit.match.mapper.ScoringDataMapper;
 import com.smartrecruit.match.scoring.ApplyQueueScorer;
 import com.smartrecruit.match.service.ApplyQueueService;
 import com.smartrecruit.match.service.GreetingDraftService;
+import com.smartrecruit.match.support.GreetingFingerprint;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.util.StringUtils;
 
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
@@ -43,7 +50,8 @@ import java.util.UUID;
  *
  * <p><b>最重要的一条纪律</b>：AI 在这里只做检索、打分、起草；
  * {@link #send} 是唯一能写 SENT 的地方，而且必须同时满足
- * 「用户点过通过」「请求体 confirm=true」「采集端回读 DOM 成功」三件事。
+ * 「用户点过通过」「请求体 confirm=true」「请求体携带的文案快照与库内当前文案逐字一致」
+ * （T222 ②）「采集端回读 DOM 成功」。
  * 没有任何定时投递、批量发送或静默代发。
  */
 @Slf4j
@@ -145,20 +153,21 @@ public class ApplyQueueServiceImpl implements ApplyQueueService {
     // ==================== ② 列表 / 统计 ====================
 
     @Override
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public ApplyQueuePage list(Long userId, String status, String batchId, int page, int size) {
         int p = Math.max(1, page);
         int s = size < 1 ? 20 : Math.min(size, 100);
-        List<ApplyQueue> all = queueMapper.selectRanked(userId, emptyToNull(status), emptyToNull(batchId));
-        int from = Math.min((p - 1) * s, all.size());
-        int to = Math.min(from + s, all.size());
-
-        List<ApplyQueueView> views = new ArrayList<>();
-        for (ApplyQueue row : all.subList(from, to)) {
-            views.add(toView(row));
-        }
+        String statusFilter = emptyToNull(status);
+        String batchIdFilter = emptyToNull(batchId);
+        LambdaQueryWrapper<ApplyQueue> query = new LambdaQueryWrapper<ApplyQueue>()
+                .eq(ApplyQueue::getUserId, userId)
+                .eq(StringUtils.hasLength(statusFilter), ApplyQueue::getStatus, statusFilter)
+                .eq(StringUtils.hasLength(batchIdFilter), ApplyQueue::getBatchId, batchIdFilter)
+                .orderByDesc(ApplyQueue::getScore, ApplyQueue::getCreatedAt, ApplyQueue::getId);
+        Page<ApplyQueue> rows = queueMapper.selectPage(new Page<>(p, s), query);
         ApplyQueuePage result = new ApplyQueuePage();
-        result.setRecords(views);
-        result.setTotal(all.size());
+        result.setRecords(rows.getRecords().stream().map(ApplyQueueServiceImpl::toView).toList());
+        result.setTotal(rows.getTotal());
         result.setPage(p);
         result.setSize(s);
         return result;
@@ -265,8 +274,18 @@ public class ApplyQueueServiceImpl implements ApplyQueueService {
         if (request == null || !Boolean.TRUE.equals(request.getConfirm())) {
             throw new IllegalArgumentException("必须显式确认（confirm=true）后才能发送");
         }
+        // 闸门 2（T222 ②）：必须带上"弹窗里展示的那份全文"和它的指纹。
+        // 为什么要前端带过来、而不是后端自己再读一次库：后端读到的永远是**当前**那一份，
+        // 它没有任何办法知道用户刚才看到的是哪一份 —— 这正是本单要堵的那个洞。
+        String snapshot = request.getGreeting();
+        String snapshotHash = request.getGreetingHash();
+        if (!hasText(snapshot) || !hasText(snapshotHash)) {
+            throw new IllegalArgumentException(
+                    "必须携带确认弹窗中展示的文案（greeting）与文案指纹（greetingHash）");
+        }
+
         ApplyQueue row = requireOwned(userId, id);
-        // 闸门 2：必须先「通过」。FAILED 允许重试，但重试仍要走这一步和上面的确认。
+        // 闸门 3：必须先「通过」。FAILED 允许重试，但重试仍要走这一步和上面的确认。
         if (!APPROVED.equals(row.getStatus()) && !FAILED.equals(row.getStatus())) {
             throw new IllegalArgumentException("只有「已通过」或「发送失败」的记录可以发送");
         }
@@ -276,20 +295,46 @@ public class ApplyQueueServiceImpl implements ApplyQueueService {
         if (!hasText(row.getJobUrl())) {
             throw new IllegalArgumentException("该岗位没有可用链接，不能发送");
         }
-        // 闸门 3：24 小时同链接去重（采集端也会挡一道）。
+
+        // 闸门 4（T222 ②）：请求体自洽 —— greetingHash 必须就是 greeting 的 SHA-256。
+        // 这一步挡的是"文本在传输/组装环节被改了但指纹没跟着改"（前端 bug、手写脚本、
+        // 中间代理改写 body），与闸门 5 的"文本和库里那份不一样"是两件事，都要有。
+        if (!GreetingFingerprint.matches(snapshot, snapshotHash)) {
+            throw new IllegalArgumentException("文案指纹与文案不一致，请重新打开确认弹窗后再发送");
+        }
+        // 闸门 5（T222 ②）：与库内当前 greeting **trim 后逐字一致**。
+        // 不一致说明用户看到的那份已经过期（典型路径：先开弹窗、又在行内点了「生成招呼语」
+        // 重新起草，库里的文本当场被换掉，而弹窗还是旧的）——
+        // 此时唯一正确的动作是**不发**，并让前端刷新成新文案后重新确认。
+        // 用 409（ResultCode.APPLY_GREETING_CHANGED）而不是 400：请求合法，是与当前数据冲突了。
+        if (!row.getGreeting().trim().equals(snapshot.trim())) {
+            log.warn("T222 文案快照过期，拒绝发送：userId={}, queueId={}, snapshotHash={}",
+                    userId, id, snapshotHash);
+            record(userId, id, "APPLY_SEND_REJECTED",
+                    "文案已更新，拒绝发送；snapshotHash=" + trimTo(snapshotHash, 64));
+            throw new BusinessException(ResultCode.APPLY_GREETING_CHANGED);
+        }
+
+        // 闸门 6：24 小时同链接去重（采集端也会按 (userId, jobUrl) 挡一道）。
         ApplyQueue recent = queueMapper.findRecentSent(userId, row.getJobUrl());
         if (recent != null && !recent.getId().equals(id)) {
             throw new IllegalArgumentException("该岗位 24 小时内已经发送过，不能重复投递");
         }
 
+        // 实际要发出去的文本：就是刚刚校验过、用户在弹窗里看到的那一份（库内值）。
+        // 单独存一个变量而不是到处 row.getGreeting()：发送成功后要把它写进
+        // apply_action_log.detail 做对账，这个变量就是"到底发出去了什么"的唯一出处。
+        String sentText = row.getGreeting();
+
         // 契约 §2：调采集端之前先写 APPLY_SEND_START
         record(userId, id, "APPLY_SEND_START", "jobUrl=" + trimTo(row.getJobUrl(), 200)
-                + "；签发一次性 token（不落库、不复用）");
+                + "；greetingHash=" + trimTo(snapshotHash, 64)
+                + "；签发一次性 token（绑定 userId|jobUrl|exp，不落库、不复用）");
 
-        // 当场签发 token：绑 jobUrl+exp（采集端只认这套 HMAC），不落库、不复用。
-        // 无状态 token 没有"服务端作废"动作 —— 一次性由采集端的 24h 发送记录保证。
-        String token = confirmTokens.issue(row.getJobUrl());
-        CollectorApplyClient.SendResult result = collector.send(row.getJobUrl(), row.getGreeting(), token);
+        // 当场签发 token：绑 userId+jobUrl+exp（采集端只认这套 HMAC），不落库、不复用。
+        // 无状态 token 没有"服务端作废"动作 —— 一次性由采集端的 (userId, jobUrl) 发送记录保证。
+        String token = confirmTokens.issue(userId, row.getJobUrl());
+        CollectorApplyClient.SendResult result = collector.send(userId, row.getJobUrl(), sentText, token);
         String sendNote = null;
 
         if (result.isSent()) {
@@ -297,20 +342,25 @@ public class ApplyQueueServiceImpl implements ApplyQueueService {
             row.setStatus(SENT);
             row.setSentAt(LocalDateTime.now());
             row.setFailReason(null);
+            // T222 ②：把**实际发送的文本**落进 detail —— 事后对账时能回答
+            // "这条 SENT 到底发了哪句话"，而不是只知道"发成功了"。
             record(userId, id, "APPLY_SEND_OK", "SUCCESS how=" + result.getHow()
-                    + "；at=" + result.getAt() + "；snippet=" + trimTo(result.getSnippet(), 60));
+                    + "；at=" + result.getAt() + "；snippet=" + trimTo(result.getSnippet(), 60)
+                    + "；greeting=" + sentText);
         } else if (result.isAlreadySent()) {
             // 409：采集端说 24h 内已发过 → 契约要求置 SENT，回执带上说明（不是本次新发）
             row.setStatus(SENT);
             row.setSentAt(LocalDateTime.now());
             row.setFailReason(null);
             sendNote = "24 小时内已发过：" + trimTo(result.getReason(), 120);
-            record(userId, id, "APPLY_SEND_OK", "ALREADY_SENT(409)：" + trimTo(result.getReason(), 160));
+            record(userId, id, "APPLY_SEND_OK", "ALREADY_SENT(409)：" + trimTo(result.getReason(), 160)
+                    + "；greeting=" + sentText);
         } else {
             // 400/403/500/502 或 200+sent=false：失败，failReason 用采集端中文原文
             row.setStatus(FAILED);
             row.setFailReason(trimTo(result.getReason(), 255));
             record(userId, id, "APPLY_SEND_FAIL", trimTo(result.getReason(), 160)
+                    + "；greeting=" + sentText
                     + "；token 已作废，重试需用户重新确认");
         }
         queueMapper.updateById(row);

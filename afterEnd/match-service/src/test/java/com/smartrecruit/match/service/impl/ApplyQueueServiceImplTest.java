@@ -1,7 +1,13 @@
 package com.smartrecruit.match.service.impl;
 
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.smartrecruit.common.exception.BusinessException;
 import com.smartrecruit.match.client.CollectorApplyClient;
 import com.smartrecruit.match.client.CollectorJobItem;
+import com.smartrecruit.match.dto.ApplyQueuePage;
 import com.smartrecruit.match.dto.ApplyQueueSearchRequest;
 import com.smartrecruit.match.dto.ApplyQueueSendRequest;
 import com.smartrecruit.match.dto.ApplyQueueStatusRequest;
@@ -13,6 +19,8 @@ import com.smartrecruit.match.mapper.ApplyActionLogMapper;
 import com.smartrecruit.match.mapper.ApplyQueueMapper;
 import com.smartrecruit.match.mapper.ScoringDataMapper;
 import com.smartrecruit.match.service.GreetingDraftService;
+import com.smartrecruit.match.support.GreetingFingerprint;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -28,6 +36,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -76,6 +85,46 @@ class ApplyQueueServiceImplTest {
         return row;
     }
 
+    @Test
+    void listUsesDatabasePaginationAndKeepsRankAndUserFilters() {
+        TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), "test"), ApplyQueue.class);
+        when(queueMapper.selectPage(any(Page.class), any())).thenAnswer(invocation -> {
+            Page<ApplyQueue> page = invocation.getArgument(0);
+            LambdaQueryWrapper<ApplyQueue> query = invocation.getArgument(1);
+            assertThat(page.getCurrent()).isEqualTo(2);
+            assertThat(page.getSize()).isEqualTo(3);
+            assertThat(query.getSqlSegment()).containsPattern("user_id = .* AND status = .* AND batch_id = .*")
+                    .endsWith("ORDER BY score DESC,created_at DESC,id DESC");
+            assertThat(query.getParamNameValuePairs()).containsValues(USER_ID, "APPROVED", "batch-1");
+            page.setTotal(9);
+            page.setRecords(List.of(approvedRow()));
+            return page;
+        });
+
+        ApplyQueuePage result = service.list(USER_ID, " APPROVED ", " batch-1 ", 2, 3);
+
+        assertThat(result.getTotal()).isEqualTo(9);
+        assertThat(result.getRecords()).extracting(ApplyQueueView::getId).containsExactly(QUEUE_ID);
+    }
+
+    @Test
+    void listKeepsTotalWhenPageOffsetExceedsIntegerRange() {
+        TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), "test"), ApplyQueue.class);
+        when(queueMapper.selectPage(any(Page.class), any())).thenAnswer(invocation -> {
+            Page<ApplyQueue> page = invocation.getArgument(0);
+            LambdaQueryWrapper<ApplyQueue> query = invocation.getArgument(1);
+            assertThat(page.offset()).isEqualTo(214748364600L);
+            assertThat(query.getSqlSegment()).doesNotContain("status =", "batch_id =");
+            page.setTotal(1);
+            return page;
+        });
+
+        ApplyQueuePage result = service.list(USER_ID, " ", "\0", Integer.MAX_VALUE, 100);
+
+        assertThat(result.getTotal()).isEqualTo(1);
+        assertThat(result.getRecords()).isEmpty();
+    }
+
     // ==================== 发送闸门 ====================
 
     @Test
@@ -86,7 +135,7 @@ class ApplyQueueServiceImplTest {
         assertThatThrownBy(() -> service.send(USER_ID, QUEUE_ID, req))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("confirm=true");
-        verify(collector, never()).send(anyString(), anyString(), anyString());
+        verify(collector, never()).send(anyLong(), anyString(), anyString(), anyString());
     }
 
     @Test
@@ -94,7 +143,69 @@ class ApplyQueueServiceImplTest {
     void sendRejectsMissingConfirm() {
         assertThatThrownBy(() -> service.send(USER_ID, QUEUE_ID, new ApplyQueueSendRequest()))
                 .isInstanceOf(IllegalArgumentException.class);
-        verify(collector, never()).send(anyString(), anyString(), anyString());
+        verify(collector, never()).send(anyLong(), anyString(), anyString(), anyString());
+    }
+
+    /**
+     * 构造一份"用户在弹窗里确认过"的请求：confirm + 文案快照 + 指纹（T222 ②）。
+     *
+     * <p>三个字段缺一不可 —— 老测试只塞 confirm 就走得通，恰恰是被修掉的那个洞。
+     */
+    private ApplyQueueSendRequest confirmed(ApplyQueue row) {
+        ApplyQueueSendRequest req = new ApplyQueueSendRequest();
+        req.setConfirm(true);
+        req.setGreeting(row.getGreeting());
+        req.setGreetingHash(GreetingFingerprint.sha256Hex(row.getGreeting()));
+        return req;
+    }
+
+    @Test
+    @DisplayName("T222 ②：没带文案快照/指纹 → 拒绝，绝不调采集端")
+    void sendRequiresGreetingSnapshot() {
+        ApplyQueueSendRequest onlyConfirm = new ApplyQueueSendRequest();
+        onlyConfirm.setConfirm(true);
+
+        assertThatThrownBy(() -> service.send(USER_ID, QUEUE_ID, onlyConfirm))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("greetingHash");
+        verify(collector, never()).send(anyLong(), anyString(), anyString(), anyString());
+    }
+
+    @Test
+    @DisplayName("T222 ②：指纹与文案对不上 → 拒绝（请求体自洽校验）")
+    void sendRejectsTamperedHash() {
+        ApplyQueue row = approvedRow();
+        when(queueMapper.selectById(QUEUE_ID)).thenReturn(row);
+        ApplyQueueSendRequest req = confirmed(row);
+        req.setGreetingHash(GreetingFingerprint.sha256Hex("另一段完全不同的文案"));
+
+        assertThatThrownBy(() -> service.send(USER_ID, QUEUE_ID, req))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("指纹");
+        verify(collector, never()).send(anyLong(), anyString(), anyString(), anyString());
+    }
+
+    @Test
+    @DisplayName("T222 ②：库内文案在确认后被改 → 409「文案已更新」，且一条都不发")
+    void sendRejectsStaleSnapshot() {
+        ApplyQueue row = approvedRow();
+        // 用户看到的是这一份（快照）
+        String snapshot = row.getGreeting();
+        when(queueMapper.selectById(QUEUE_ID)).thenReturn(row);
+
+        // 期间"重新生成草稿"把库里的文案换掉了
+        row.setGreeting("你好，我是刚重新生成的另一段招呼语。");
+
+        ApplyQueueSendRequest req = new ApplyQueueSendRequest();
+        req.setConfirm(true);
+        req.setGreeting(snapshot);
+        req.setGreetingHash(GreetingFingerprint.sha256Hex(snapshot));
+
+        assertThatThrownBy(() -> service.send(USER_ID, QUEUE_ID, req))
+                .isInstanceOf(BusinessException.class)
+                .hasMessage("文案已更新，请重新确认")
+                .extracting(e -> ((BusinessException) e).getCode()).isEqualTo(902);
+        verify(collector, never()).send(anyLong(), anyString(), anyString(), anyString());
     }
 
     @Test
@@ -103,13 +214,11 @@ class ApplyQueueServiceImplTest {
         ApplyQueue row = approvedRow();
         row.setStatus(ApplyQueueServiceImpl.PENDING);
         when(queueMapper.selectById(QUEUE_ID)).thenReturn(row);
-        ApplyQueueSendRequest req = new ApplyQueueSendRequest();
-        req.setConfirm(true);
 
-        assertThatThrownBy(() -> service.send(USER_ID, QUEUE_ID, req))
+        assertThatThrownBy(() -> service.send(USER_ID, QUEUE_ID, confirmed(row)))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("已通过");
-        verify(collector, never()).send(anyString(), anyString(), anyString());
+        verify(collector, never()).send(anyLong(), anyString(), anyString(), anyString());
     }
 
     @Test
@@ -118,13 +227,11 @@ class ApplyQueueServiceImplTest {
         ApplyQueue row = approvedRow();
         row.setUserId(999L);
         when(queueMapper.selectById(QUEUE_ID)).thenReturn(row);
-        ApplyQueueSendRequest req = new ApplyQueueSendRequest();
-        req.setConfirm(true);
 
-        assertThatThrownBy(() -> service.send(USER_ID, QUEUE_ID, req))
+        assertThatThrownBy(() -> service.send(USER_ID, QUEUE_ID, confirmed(row)))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("无权");
-        verify(collector, never()).send(anyString(), anyString(), anyString());
+        verify(collector, never()).send(anyLong(), anyString(), anyString(), anyString());
     }
 
     @Test
@@ -135,13 +242,11 @@ class ApplyQueueServiceImplTest {
         sent.setId(99L);
         when(queueMapper.selectById(QUEUE_ID)).thenReturn(row);
         when(queueMapper.findRecentSent(USER_ID, row.getJobUrl())).thenReturn(sent);
-        ApplyQueueSendRequest req = new ApplyQueueSendRequest();
-        req.setConfirm(true);
 
-        assertThatThrownBy(() -> service.send(USER_ID, QUEUE_ID, req))
+        assertThatThrownBy(() -> service.send(USER_ID, QUEUE_ID, confirmed(row)))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("24 小时");
-        verify(collector, never()).send(anyString(), anyString(), anyString());
+        verify(collector, never()).send(anyLong(), anyString(), anyString(), anyString());
     }
 
     // ==================== 成功 / 失败 ====================
@@ -150,20 +255,20 @@ class ApplyQueueServiceImplTest {
     @DisplayName("确认发送成功 → SENT + sent_at；token 用后作废")
     void sendSuccessWritesSentAndConsumesToken() {
         when(queueMapper.selectById(QUEUE_ID)).thenReturn(approvedRow());
-        when(collector.send(anyString(), anyString(), anyString()))
+        when(collector.send(anyLong(), anyString(), anyString(), anyString()))
                 .thenReturn(CollectorApplyClient.SendResult.ok("沟通已发送", "2026-11-24 16:00:00"));
-        ApplyQueueSendRequest req = new ApplyQueueSendRequest();
-        req.setConfirm(true);
+        ApplyQueue row = approvedRow();
 
-        ApplyQueueView view = service.send(USER_ID, QUEUE_ID, req);
+        ApplyQueueView view = service.send(USER_ID, QUEUE_ID, confirmed(row));
 
         assertThat(view.getStatus()).isEqualTo(ApplyQueueServiceImpl.SENT);
         assertThat(view.getSentAt()).isNotNull();
         assertThat(view.getFailReason()).isNull();
 
         ArgumentCaptor<String> token = ArgumentCaptor.forClass(String.class);
-        verify(collector).send(anyString(), anyString(), token.capture());
-        // token 必须是契约格式 exp.sig（十进制秒 + 小写 hex），无状态、不落库
+        verify(collector).send(anyLong(), anyString(), anyString(), token.capture());
+        // token 必须是契约格式 exp.sig（十进制秒 + 小写 hex），无状态、不落库；
+        // T222 之后 sig 里还串了 userId，固定向量由 ConfirmTokenServiceTest 钉死。
         String[] parts = token.getValue().split("\\.");
         assertThat(parts).hasSize(2);
         assertThat(parts[0]).matches("\\d+");
@@ -171,32 +276,66 @@ class ApplyQueueServiceImplTest {
     }
 
     @Test
+    @DisplayName("T222 ⑤：发送请求体里的 userId 必须是登录用户，不是请求体自报的值")
+    void sendPassesLoginUserIdToCollector() {
+        when(queueMapper.selectById(QUEUE_ID)).thenReturn(approvedRow());
+        when(collector.send(anyLong(), anyString(), anyString(), anyString()))
+                .thenReturn(CollectorApplyClient.SendResult.ok("沟通已发送", "2026-11-24 16:00:00"));
+        ApplyQueue row = approvedRow();
+
+        service.send(USER_ID, QUEUE_ID, confirmed(row));
+
+        ArgumentCaptor<Long> sentUserId = ArgumentCaptor.forClass(Long.class);
+        ArgumentCaptor<String> sentText = ArgumentCaptor.forClass(String.class);
+        verify(collector).send(sentUserId.capture(), anyString(), sentText.capture(), anyString());
+        assertThat(sentUserId.getValue()).isEqualTo(USER_ID);
+        // 发出去的文本必须是用户确认过的那一份，逐字一致
+        assertThat(sentText.getValue()).isEqualTo(row.getGreeting());
+    }
+
+    @Test
+    @DisplayName("T222 ②：发送成功后 apply_action_log.detail 里留下实际发送的文本")
+    void sendWritesActualGreetingIntoActionLog() {
+        ApplyQueue row = approvedRow();
+        when(queueMapper.selectById(QUEUE_ID)).thenReturn(row);
+        when(collector.send(anyLong(), anyString(), anyString(), anyString()))
+                .thenReturn(CollectorApplyClient.SendResult.ok("沟通已发送", "2026-11-24 16:00:00"));
+
+        service.send(USER_ID, QUEUE_ID, confirmed(row));
+
+        ArgumentCaptor<ApplyActionLog> logs = ArgumentCaptor.forClass(ApplyActionLog.class);
+        verify(actionLogMapper, org.mockito.Mockito.atLeastOnce()).insert(logs.capture());
+        ApplyActionLog ok = logs.getAllValues().stream()
+                .filter(l -> "APPLY_SEND_OK".equals(l.getAction()))
+                .findFirst().orElseThrow();
+        assertThat(ok.getDetail()).contains("SUCCESS").contains("greeting=" + row.getGreeting());
+    }
+
+    @Test
     @DisplayName("采集端失败 → FAILED + failReason，不自动重试")
     void sendFailureWritesFailedWithoutRetry() {
-        when(queueMapper.selectById(QUEUE_ID)).thenReturn(approvedRow());
-        when(collector.send(anyString(), anyString(), anyString()))
+        ApplyQueue row = approvedRow();
+        when(queueMapper.selectById(QUEUE_ID)).thenReturn(row);
+        when(collector.send(anyLong(), anyString(), anyString(), anyString()))
                 .thenReturn(CollectorApplyClient.SendResult.failed("采集端未启动，连接失败"));
-        ApplyQueueSendRequest req = new ApplyQueueSendRequest();
-        req.setConfirm(true);
 
-        ApplyQueueView view = service.send(USER_ID, QUEUE_ID, req);
+        ApplyQueueView view = service.send(USER_ID, QUEUE_ID, confirmed(row));
 
         assertThat(view.getStatus()).isEqualTo(ApplyQueueServiceImpl.FAILED);
         assertThat(view.getFailReason()).contains("采集端未启动");
         assertThat(view.getSentAt()).isNull();
-        verify(collector).send(anyString(), anyString(), anyString()); // 恰好一次
+        verify(collector).send(anyLong(), anyString(), anyString(), anyString()); // 恰好一次
     }
 
     @Test
     @DisplayName("平台回 24h 去重拒绝 → 原样落 failReason，不当成功")
     void sendFailureFromCollectorDedup() {
-        when(queueMapper.selectById(QUEUE_ID)).thenReturn(approvedRow());
-        when(collector.send(anyString(), anyString(), anyString()))
+        ApplyQueue row = approvedRow();
+        when(queueMapper.selectById(QUEUE_ID)).thenReturn(row);
+        when(collector.send(anyLong(), anyString(), anyString(), anyString()))
                 .thenReturn(CollectorApplyClient.SendResult.failed("该岗位 24 小时内已联系过"));
-        ApplyQueueSendRequest req = new ApplyQueueSendRequest();
-        req.setConfirm(true);
 
-        ApplyQueueView view = service.send(USER_ID, QUEUE_ID, req);
+        ApplyQueueView view = service.send(USER_ID, QUEUE_ID, confirmed(row));
         assertThat(view.getStatus()).isEqualTo(ApplyQueueServiceImpl.FAILED);
         assertThat(view.getFailReason()).contains("24 小时");
     }
@@ -219,7 +358,7 @@ class ApplyQueueServiceImplTest {
         reject.setStatus(ApplyQueueServiceImpl.REJECTED);
         assertThat(service.changeStatus(USER_ID, QUEUE_ID, reject).getStatus())
                 .isEqualTo(ApplyQueueServiceImpl.REJECTED);
-        verify(collector, never()).send(anyString(), anyString(), anyString());
+        verify(collector, never()).send(anyLong(), anyString(), anyString(), anyString());
     }
 
     @Test

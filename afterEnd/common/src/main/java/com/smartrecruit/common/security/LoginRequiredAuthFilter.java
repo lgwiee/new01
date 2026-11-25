@@ -47,6 +47,9 @@ import java.util.Objects;
  * <ol>
  *   <li>请求方法与路径命中<b>白名单</b> → 直接放行（登录前必须能进的页，见各服务声明）；</li>
  *   <li>命中<b>保护面</b>且 {@code Authorization} 解析不出 userId → <b>真 HTTP 401</b>；</li>
+ *   <li>命中<b>保护面</b>、userId 解析出来了、但该账号<b>已被禁用</b>（T222 ①，
+ *       由 {@link UserStatusChecker} 判定）→ <b>真 HTTP 401 + 业务码 606</b>；
+ *       "令牌没过期"不等于"这个账号还能用"，否则禁用只能等令牌自然过期才生效；</li>
  *   <li>其余 → 放行（继续交给可能存在的管理员闸门 / Controller 判定）。</li>
  * </ol>
  *
@@ -117,12 +120,29 @@ public class LoginRequiredAuthFilter extends OncePerRequestFilter implements Ord
     /** 白名单：登录前必须能进的端点（判定优先级高于保护面）。 */
     private final List<Rule> whitelistRules;
 
+    /**
+     * 「这个人现在还能不能用」的吊销检查（T222 ①）。
+     *
+     * <p>为 {@code null} 时退化为改前的行为（只看签名），这是给单测与
+     * 尚未接入的服务留的兼容位。<b>四个业务服务的 {@code SecurityConfig} 都传了它</b>，
+     * 见各服务的 {@code loginRequiredAuthFilter}。
+     */
+    private final UserStatusChecker userStatusChecker;
+
     public LoginRequiredAuthFilter(ObjectMapper objectMapper,
                                    List<Rule> protectedRules,
                                    List<Rule> whitelistRules) {
+        this(objectMapper, protectedRules, whitelistRules, null);
+    }
+
+    public LoginRequiredAuthFilter(ObjectMapper objectMapper,
+                                   List<Rule> protectedRules,
+                                   List<Rule> whitelistRules,
+                                   UserStatusChecker userStatusChecker) {
         this.objectMapper = Objects.requireNonNull(objectMapper, "objectMapper");
         this.protectedRules = List.copyOf(Objects.requireNonNull(protectedRules, "protectedRules"));
         this.whitelistRules = List.copyOf(Objects.requireNonNull(whitelistRules, "whitelistRules"));
+        this.userStatusChecker = userStatusChecker;
     }
 
     /** 便捷工厂：{@code rule("*", "/api/**")}。 */
@@ -166,6 +186,21 @@ public class LoginRequiredAuthFilter extends OncePerRequestFilter implements Ord
             writeUnauthorized(response);
             return;
         }
+        // ── T222 ①：令牌没过期不等于这个人还能用 ────────────────────────────────
+        // 改前：只验签名 → 管理端把账号禁用之后，**禁用前签发的令牌能用满 7 天**。
+        // 这里补一次吊销检查（实现见 JdbcUserStatusChecker，直查 sys_user.status）。
+        //
+        // 为什么返回 401（而不是 403）：从调用方视角，这次"身份不再成立"，
+        // 与令牌过期是同一类结果 —— 前端 request.js 见到 401 会清掉本地 token 并回登录页，
+        // 正是"会话已失效"该有的动作（403 不清 token，用户会停在一个每个接口都失败的页面）。
+        // body 里的 code 给 606（账号已被禁用），把"为什么失效"说清楚。
+        if (userStatusChecker != null
+                && userStatusChecker.check(userId) == UserStatusChecker.Status.DISABLED) {
+            log.warn("已禁用账号的令牌被使用：{} {}（userId={}，已按 401 拒绝）",
+                    request.getMethod(), request.getRequestURI(), userId);
+            writeDisabled(response);
+            return;
+        }
         chain.doFilter(request, response);
     }
 
@@ -195,5 +230,21 @@ public class LoginRequiredAuthFilter extends OncePerRequestFilter implements Ord
         objectMapper.writeValue(response.getWriter(),
                 new Result<>(ResultCode.UNAUTHORIZED.getCode(),
                         ResultCode.UNAUTHORIZED.getMessage(), null));
+    }
+
+    /**
+     * 禁用账号：HTTP 401 + 业务码 606。
+     *
+     * <p>文案与登录接口被拒时**逐字一致**（{@code ResultCode.USER_DISABLED}）：
+     * 同一个事实（这个账号已被禁用）不该因为走哪条路径而说法不同。
+     */
+    private void writeDisabled(HttpServletResponse response) throws IOException {
+        response.reset();
+        response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
+        response.setContentType("application/json;charset=UTF-8");
+        response.setCharacterEncoding("UTF-8");
+        objectMapper.writeValue(response.getWriter(),
+                new Result<>(ResultCode.USER_DISABLED.getCode(),
+                        ResultCode.USER_DISABLED.getMessage(), null));
     }
 }

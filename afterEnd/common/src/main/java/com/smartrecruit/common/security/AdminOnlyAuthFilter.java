@@ -86,9 +86,24 @@ public class AdminOnlyAuthFilter extends OncePerRequestFilter implements Ordered
 
     private final List<Rule> rules;
 
+    /**
+     * 吊销检查（T222 ①）。为 {@code null} 时只看签名与 role —— 兼容位，见构造函数。
+     *
+     * <p><b>为什么管理员闸门也要查</b>：禁用动作本身就在 {@code /api/admin/**} 后面。
+     * 只给"业务接口"加吊销检查的话，一个被禁用的管理员<b>仍然能继续调管理端接口</b>
+     * （包括把别人解封、把自己解封），"禁用"就只对求职者有效 —— 这比原来的洞更难解释。
+     */
+    private final UserStatusChecker userStatusChecker;
+
     public AdminOnlyAuthFilter(ObjectMapper objectMapper, List<Rule> rules) {
+        this(objectMapper, rules, null);
+    }
+
+    public AdminOnlyAuthFilter(ObjectMapper objectMapper, List<Rule> rules,
+                               UserStatusChecker userStatusChecker) {
         this.objectMapper = Objects.requireNonNull(objectMapper, "objectMapper");
         this.rules = List.copyOf(Objects.requireNonNull(rules, "rules"));
+        this.userStatusChecker = userStatusChecker;
     }
 
     /** 便捷工厂：{@code rule("PUT", "/api/user/&#42;/blacklist")}。 */
@@ -127,6 +142,19 @@ public class AdminOnlyAuthFilter extends OncePerRequestFilter implements Ordered
                     request.getMethod(), request.getRequestURI(), userId, role);
             writeJson(response, HttpServletResponse.SC_FORBIDDEN,
                     ResultCode.FORBIDDEN.getCode(), ResultCode.FORBIDDEN.getMessage());
+            return;
+        }
+
+        // T222 ①：role=1 成立，但账号可能已被禁用。顺序放在 role 之后 ——
+        // 非管理员本来就进不来，没必要为它多查一次库。
+        // 401（而不是 403）的理由与 LoginRequiredAuthFilter 一致：这是"身份不再成立"，
+        // 前端见到 401 会清 token 回登录页，避免被禁用的管理员停在一个到处失败的页面上。
+        if (userStatusChecker != null
+                && userStatusChecker.check(userId) == UserStatusChecker.Status.DISABLED) {
+            log.warn("已禁用管理员账号的令牌被使用：{} {}（userId={}，已按 401 拒绝）",
+                    request.getMethod(), request.getRequestURI(), userId);
+            writeJson(response, HttpServletResponse.SC_UNAUTHORIZED,
+                    ResultCode.USER_DISABLED.getCode(), ResultCode.USER_DISABLED.getMessage());
             return;
         }
 

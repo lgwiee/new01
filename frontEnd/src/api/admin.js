@@ -58,7 +58,12 @@ export const updateUserStatus = (id, status) => request.put(`/admin/users/${id}`
 // 求职者管理
 export const getSeekerList = () => request.get('/user/list')
 export const getAllResumes = () => request.get('/resume/admin/list')
-export const blacklistUser = (id, status) => request.put(`/user/${id}/blacklist`, { status })
+// ── T222 ③：`PUT /user/{id}/blacklist` 的封装**已删除**（不要再加回来）─────────────
+// 那个端点在 user-service 里是"仅管理员"但没有挂 @AuditAction，
+// 走它改用户状态不会留下 admin_audit_log —— 与「D 级操作必须留痕」直接冲突。
+// 改用户状态统一走上面的 updateUserStatus（PUT /admin/users/{id}，带审计，
+// 失败会如实返回 404/FAIL）。后端那个老端点仍保留（不破坏既有契约），
+// 但前端不再有第二条路可走。
 export const deleteUser = (id) => request.delete(`/user/${id}`)
 
 // 岗位导入（爬取数据清洗入库）

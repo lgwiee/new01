@@ -9,6 +9,7 @@ import com.smartrecruit.admin.entity.CrawlTask;
 import com.smartrecruit.admin.service.CrawlTaskService;
 import com.smartrecruit.common.audit.annotation.AuditAction;
 import com.smartrecruit.common.result.Result;
+import com.smartrecruit.common.result.ResultCode;
 import com.smartrecruit.common.utils.JwtUtils;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -157,12 +158,47 @@ public class AdminController {
         return Result.success(data);
     }
 
-    /** 修改用户状态（拉黑 / 恢复），转发给 user-service 执行 */
+    /**
+     * 修改用户状态（拉黑 / 恢复），转发给 user-service 执行。
+     *
+     * <p><b>T222 ③：这里必须把下游的结果如实说出来</b>。改前是
+     * {@code userFeignClient.updateStatus(id, request); return Result.success();} ——
+     * 下游返回什么都丢掉，于是出现两个问题：
+     * <ul>
+     *   <li>目标用户不存在：user-service 回 {@code code=600「用户不存在」}，管理端却回 200，
+     *       页面上"操作成功"，库里什么都没变；</li>
+     *   <li>审计：{@code AdminAuditAspect} 按<b>本方法的返回值</b>判成败，
+     *       一个恒 200 的返回值意味着<b>每次失败都记成 SUCCESS</b>，
+     *       而"谁在什么时候试图禁用谁、为什么没成"恰恰是审计最该回答的问题。</li>
+     * </ul>
+     *
+     * <p><b>透传方式</b>：把下游的 code/message 原样变成自己的返回值。
+     * <ul>
+     *   <li>600（用户不存在）→ HTTP 404（{@code ResultStatusAdvice} 里有登记）→ 审计 FAIL；</li>
+     *   <li>400（status 只允许 0/1）→ HTTP 400 → 审计 FAIL；</li>
+     *   <li>其余非 200 同理透传，不再出现"下游失败、上游报成功"。</li>
+     * </ul>
+     * 这样"目标不存在"和"参数错"在审计里都是 {@code result=FAIL} + {@code error_msg}，
+     * 而不是一条干净的 SUCCESS。
+     */
     @AuditAction(action = "USER_STATUS_UPDATE", level = "D", target = "USER", targetIdParam = "id")
     @PutMapping("/users/{id}")
     public Result<Void> updateUserStatus(@PathVariable Long id,
                                          @RequestBody UserStatusRequest request) {
-        userFeignClient.updateStatus(id, request);
+        Result<Void> downstream = userFeignClient.updateStatus(id, request);
+        if (downstream == null) {
+            // 依赖服务连通但没回统一信封：这是故障，按 503 报，别装作成功。
+            return Result.error(ResultCode.SERVICE_UNAVAILABLE.getCode(),
+                    "用户服务未返回结果，无法确认状态是否已修改");
+        }
+        Integer code = downstream.getCode();
+        if (code == null || code != 200) {
+            // 原样透传下游业务码与文案：600 → 404、400 → 400（映射表见 ResultStatusAdvice）。
+            // message 为空时补一句人话 —— 审计的 error_msg 与页面提示都读它。
+            return Result.error(code == null ? ResultCode.ERROR.getCode() : code,
+                    downstream.getMessage() == null || downstream.getMessage().isBlank()
+                            ? "修改用户状态失败" : downstream.getMessage());
+        }
         return Result.success();
     }
 

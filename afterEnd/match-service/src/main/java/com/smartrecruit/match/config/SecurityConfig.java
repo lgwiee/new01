@@ -3,6 +3,7 @@ package com.smartrecruit.match.config;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.smartrecruit.common.security.AdminOnlyAuthFilter;
 import com.smartrecruit.common.security.LoginRequiredAuthFilter;
+import com.smartrecruit.common.security.UserStatusChecker;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
@@ -49,10 +50,12 @@ import java.util.List;
 public class SecurityConfig {
 
     @Bean
-    public LoginRequiredAuthFilter loginRequiredAuthFilter(ObjectMapper objectMapper) {
+    public LoginRequiredAuthFilter loginRequiredAuthFilter(ObjectMapper objectMapper,
+                                                           UserStatusChecker userStatusChecker) {
         return new LoginRequiredAuthFilter(objectMapper,
                 List.of(LoginRequiredAuthFilter.rule("*", "/api/**")),
-                List.of());
+                List.of(),
+                userStatusChecker);
     }
 
     /**
@@ -68,8 +71,10 @@ public class SecurityConfig {
      * 一眼能看出权限等级不同。
      */
     @Bean
-    public AdminOnlyAuthFilter adminOnlyAuthFilter(ObjectMapper objectMapper) {
+    public AdminOnlyAuthFilter adminOnlyAuthFilter(ObjectMapper objectMapper,
+                                                   UserStatusChecker userStatusChecker) {
         return new AdminOnlyAuthFilter(objectMapper,
-                List.of(AdminOnlyAuthFilter.rule("*", "/api/notification/admin/**")));
+                List.of(AdminOnlyAuthFilter.rule("*", "/api/notification/admin/**")),
+                userStatusChecker);
     }
 }

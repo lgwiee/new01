@@ -3,6 +3,7 @@ package com.smartrecruit.user.config;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.smartrecruit.common.security.AdminOnlyAuthFilter;
 import com.smartrecruit.common.security.LoginRequiredAuthFilter;
+import com.smartrecruit.common.security.UserStatusChecker;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
@@ -37,7 +38,8 @@ import java.util.List;
 public class SecurityConfig {
 
     @Bean
-    public AdminOnlyAuthFilter adminOnlyAuthFilter(ObjectMapper objectMapper) {
+    public AdminOnlyAuthFilter adminOnlyAuthFilter(ObjectMapper objectMapper,
+                                                   UserStatusChecker userStatusChecker) {
         return new AdminOnlyAuthFilter(objectMapper, List.of(
                 // 拉黑 / 取消拉黑：只有管理员能做
                 AdminOnlyAuthFilter.rule("PUT", "/api/user/*/blacklist"),
@@ -48,7 +50,7 @@ public class SecurityConfig {
                 // 使用方只有管理端（页面 SeekerManage.vue 的 getSeekerList）
                 // 与 admin-service 的内部 Feign（透传管理员 token），求职端不用。
                 AdminOnlyAuthFilter.rule("GET", "/api/user/list")
-        ));
+        ), userStatusChecker);
     }
 
     /**
@@ -75,7 +77,8 @@ public class SecurityConfig {
      * {@code FeignAuthPropagationInterceptor} 透传管理员自己的 token，链路照常。
      */
     @Bean
-    public LoginRequiredAuthFilter loginRequiredAuthFilter(ObjectMapper objectMapper) {
+    public LoginRequiredAuthFilter loginRequiredAuthFilter(ObjectMapper objectMapper,
+                                                           UserStatusChecker userStatusChecker) {
         return new LoginRequiredAuthFilter(objectMapper,
                 // 保护面：网关对外暴露的整个业务前缀
                 List.of(LoginRequiredAuthFilter.rule("*", "/api/**")),
@@ -96,6 +99,6 @@ public class SecurityConfig {
                         LoginRequiredAuthFilter.rule("POST", "/api/user/reset/code"),
                         LoginRequiredAuthFilter.rule("POST", "/api/user/reset/verify-code"),
                         LoginRequiredAuthFilter.rule("POST", "/api/user/reset/confirm-by-code")
-                ));
+                ), userStatusChecker);
     }
 }

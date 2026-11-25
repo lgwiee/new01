@@ -264,6 +264,29 @@ const handleStart = async () => {
     ElMessage.warning('请输入搜索关键词')
     return
   }
+  // ── T222 ④：D 级操作先确认（动作 + 影响范围 + 后果）────────────────────────────
+  // 启动采集会**立即预占今日额度**（T168），并且会真的去打招聘平台 ——
+  // 改前点一下就走，用户在"点错了"和"额度已经扣了"之间没有任何缓冲。
+  // 这里把这次要跑的东西逐项摊开，让他看着参数点确认（与 T221「确认发送这一条」同一风格）。
+  const city = String(form.value.city || '').trim()
+  const withDetail = jdSwitchEnabled.value && form.value.withDetail === true
+  try {
+    await ElMessageBox.confirm(
+      `将启动采集：关键词「${form.value.query.trim()}」，`
+      + `城市「${city || '不限'}」，目标 ${Number(form.value.count) || 1} 条（约 ${plannedPages.value} 页），`
+      + `平台 ${platformLabel(form.value.platform)}，携带 JD 详情：${withDetail ? '是' : '否'}。`
+      + '启动后会立即预占今日采集额度，并真实访问招聘平台。确定执行？',
+      '确认启动采集任务',
+      {
+        type: 'warning',
+        confirmButtonText: '确认启动',
+        cancelButtonText: '取消',
+        confirmButtonClass: 'el-button--danger'
+      }
+    )
+  } catch {
+    return // 用户取消：不发请求、不动额度
+  }
   starting.value = true
   try {
     const res = await startSpider({
@@ -506,6 +529,25 @@ const pollBackfill = async () => {
 }
 
 const handleBackfill = async () => {
+  // ── T222 ④：D 级操作先确认（动作 + 影响范围 + 后果）────────────────────────────
+  // 批量补 JD 是"串行、每条间隔 15–25 秒、会访问平台详情页并消耗额度"的长任务，
+  // 一旦点错要等它跑完或手动中止；影响面（多少条、是否覆盖已有 JD）必须先说清。
+  try {
+    await ElMessageBox.confirm(
+      `将批量补 JD：来源 ${sourceLabel(backfillForm.value.source)}，最多 ${Number(backfillForm.value.limit) || 5} 条，`
+      + `${backfillForm.value.onlyMissing ? '只补缺失 JD 的岗位（不覆盖已有正文）' : '包含已有 JD 的岗位（会覆盖正文）'}。`
+      + '任务会逐条访问平台详情页、消耗今日详情额度，耗时可能较长。确定执行？',
+      '确认批量补 JD',
+      {
+        type: 'warning',
+        confirmButtonText: '确认开始回填',
+        cancelButtonText: '取消',
+        confirmButtonClass: 'el-button--danger'
+      }
+    )
+  } catch {
+    return // 用户取消：不提交任务、不消耗额度
+  }
   backfillSubmitting.value = true
   stopBackfillPolling()
   try {

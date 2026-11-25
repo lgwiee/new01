@@ -343,6 +343,32 @@ const handleStatusChange = async (row) => {
   // （PUT /api/job/{id}/status），只是把提示话说准 —— 后端在状态改完之后
   // 会给投稿人写一条站内通知，管理端这边说"会收到通知"是有依据的。
   const isSubmit = row.source === 'user_submit'
+
+  // ── T222 ④：D 级操作先确认（动作 + 影响范围 + 后果）────────────────────────────
+  // 改前这个按钮点一下直接调接口：一次误触就下线一个岗位，求职者端当场看不见，
+  // 而"下线"在数据库里是会写 offline_reason/offline_at 的状态变化，不像删除那样有二次确认兜底。
+  // 文案风格与 T221 的「确认发送这一条」一致：说清做什么、影响几条、后果是什么，按钮用危险色。
+  const actionLabel = newStatus === 1 ? '上线' : '下架'
+  const jobName = row.title || '未命名岗位'
+  const notify = isSubmit ? '，并会给投稿人发一条站内通知' : ''
+  const scopeText = newStatus === 1
+    ? `求职者端立即可见${notify}`
+    : `求职者端不再展示${notify}，下架原因记为「人工下架」`
+  try {
+    await ElMessageBox.confirm(
+      `将${actionLabel}岗位「${jobName}」（1 条）。${actionLabel}后${scopeText}。确定执行？`,
+      `确认${actionLabel}这条岗位`,
+      {
+        type: 'warning',
+        confirmButtonText: `确认${actionLabel}`,
+        cancelButtonText: '取消',
+        confirmButtonClass: 'el-button--danger'
+      }
+    )
+  } catch {
+    return // 用户取消：静默返回，不发请求
+  }
+
   try {
     const res = await updateJobStatus(row.id, newStatus)
     if (res?.code === 200) {

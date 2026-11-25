@@ -91,7 +91,35 @@ public class UserServiceImpl implements UserService {
             throw new BusinessException(ResultCode.PASSWORD_ERROR);
         }
 
+        // ── T222 ①：密码通过之后再判"能不能用" ────────────────────────────────────
+        // 改前：验完密码直接签发 JWT，**没看 status** —— 管理端把人拉黑之后，
+        // 只要对方还知道密码（或者手里还有一次没发出去的登录请求），照样拿到新令牌。
+        // "禁用"于是只改了数据库，没有改变任何鉴权结果。
+        //
+        // ① 为什么放在密码校验**之后**：放前面的话，任何人只要知道邮箱，
+        //    不需要密码就能通过"返回的是密码错误还是已禁用"探出这个账号存在且被封。
+        //    先验密码，等于要求调用方已经证明了身份，再说"你的账号不能用"。
+        // ② 为什么是 403（ResultCode.USER_DISABLED → ResultStatusAdvice 表里 606→403）：
+        //    "身份是真的、但不允许做这件事"正是 403 的语义；401 会让人以为是登录态过期。
+        // ③ 文案只说"账号已被禁用，请联系管理员"，不点名 status 字段、不说封禁原因（见 ResultCode）。
+        if (isDisabled(user)) {
+            log.warn("禁用账号尝试登录被拒：userId={}", user.getId());
+            throw new BusinessException(ResultCode.USER_DISABLED);
+        }
+
         return JwtUtils.generateToken(user.getId(), user.getUsername(), user.getRole().toString());
+    }
+
+    /**
+     * 「这个账号被禁用了吗」（T222 ①）。
+     *
+     * <p>{@code sys_user.status}：{@code 0} = 禁用/冻结，{@code 1} = 正常（见
+     * {@code updateStatus} 的入参校验）。<b>null 按"正常"处理</b> —— 历史数据里
+     * 可能有不带 status 的老行，把它当禁用会平白锁死一批人；而新建用户
+     * （{@code register}）一律写 1，所以这条路只在脏数据上才会走到。
+     */
+    private static boolean isDisabled(User user) {
+        return user.getStatus() != null && user.getStatus() == 0;
     }
 
     @Override
@@ -219,7 +247,14 @@ public class UserServiceImpl implements UserService {
         update.setUpdatedAt(LocalDateTime.now());
         userMapper.updateById(update);
 
-        log.info("用户状态已更新：userId={}, status={}", userId, status);
+        // ── T222 ①：这一行之后，改动**立刻**对已签发的令牌生效 ──────────────────────
+        // 为什么不需要"主动失效缓存/版本号"：吊销检查（common 的 JdbcUserStatusChecker）
+        // 刻意不做任何缓存，每个已登录请求直查本行 status。所以"失效动作"就是上面这条
+        // UPDATE 本身 —— 下一个请求读到 0，LoginRequiredAuthFilter / AdminOnlyAuthFilter
+        // 立刻回 401；解封写回 1，下一个请求就能进，登录接口也能立刻签发新令牌。
+        // ⚠️ 若将来给 JdbcUserStatusChecker 加缓存（Redis / 进程内），
+        //    **必须**在这里补一次 evict，否则本行注释与实现就不一致了。
+        log.info("用户状态已更新：userId={}, status={}（吊销检查无缓存，已即时生效）", userId, status);
     }
 
     @Override

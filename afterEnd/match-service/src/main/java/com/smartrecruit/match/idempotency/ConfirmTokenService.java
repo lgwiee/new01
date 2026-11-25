@@ -15,17 +15,25 @@ import java.time.Instant;
  * <p><b>算法（与采集端 {@code api_server.py:_verify_confirm_token} 逐字节一致）</b>：
  * <pre>
  *   exp      = 当前 unix 秒 + 300          // 5 分钟有效
- *   signStr  = jobUrl + "|" + exp
+ *   signStr  = userId + "|" + jobUrl + "|" + exp   // T222：userId 进签名串
  *   sig      = HmacSHA256(secret, signStr) 的 hex 小写
  *   token    = exp + "." + sig
  *   secret   = 环境变量 TSG_APPLY_TOKEN_SECRET
  * </pre>
  *
+ * <p><b>T222 为什么把 userId 放进签名串</b>：多个应用用户共用同一个采集器时，
+ * 采集器原先只按 jobUrl 判重（全局去重），而 token 里没有任何"这一次是<b>谁</b>要发"的信息。
+ * 后果有两个：① 回执无法证明"此前那条发送属于当前应用用户"；② 用户 A 拿到的 token
+ * 在语义上等于"允许对这条链接发一次"，谁拿着都能用。把 userId 签进去之后，
+ * token 绑定的是<b>(谁, 对哪个岗位, 到什么时候)</b> 三元组，
+ * 采集端也就能按 {@code (userId, jobUrl)} 去重（不再互相挤占）。
+ * <b>旧签名（{@code jobUrl|exp}）会被采集端直接 403</b> —— 两端必须同时上线，改完要重启 match-service。
+ *
  * <p><b>为什么从"内存 UUID + queueId 绑定"改成无状态 HMAC</b>：采集端是独立进程，
  * 它只认上面这套签名格式 —— 它拿不到 Java 进程内存里的 UUID，也认不出
  * {@code issue(queueId)} 签出来的 token。旧方案下采集端会一律 403「token 格式错误」。
  * 现在 token 由服务端当场签发、<b>不落库、不复用、不缓存</b>：过期靠 exp，
- * 防重放靠采集端自己的 24h 发送记录（{@code TSG_APPLY_SENT_FILE}）。
+ * 防重放靠采集端的 24h 发送记录（{@code TSG_APPLY_SENT_FILE}）。
  *
  * <p><b>最关键的字节坑</b>：采集端用 {@code _APPLY_SECRET.encode()} —— 把 48 位 hex
  * 环境变量当 UTF-8 <b>字符串</b>做 key，<b>不是</b> {@code bytes.fromhex()}。
@@ -59,16 +67,21 @@ public class ConfirmTokenService {
     }
 
     /**
-     * 为指定岗位签发一次性 token（用当前时间）。
+     * 为「某个用户对某个岗位」签发一次性 token（用当前时间）。
      *
+     * @param userId 登录用户 id（<b>必须来自服务端解析的 Authorization</b>，
+     *               不能用请求体里用户自报的值 —— 那等于让调用方自己决定替谁发送）
      * @throws IllegalStateException 没配 secret —— 宁可当场失败，也不发必被 403 的 token
      */
-    public String issue(String jobUrl) {
-        return issue(jobUrl, currentExp());
+    public String issue(Long userId, String jobUrl) {
+        return issue(userId, jobUrl, currentExp());
     }
 
     /** 用指定 exp 签发：给单测复现固定向量用。 */
-    String issue(String jobUrl, long exp) {
+    String issue(Long userId, String jobUrl, long exp) {
+        if (userId == null) {
+            throw new IllegalArgumentException("userId 为空，无法签发确认 token");
+        }
         if (jobUrl == null || jobUrl.isBlank()) {
             throw new IllegalArgumentException("jobUrl 为空，无法签发确认 token");
         }
@@ -76,7 +89,8 @@ public class ConfirmTokenService {
             throw new IllegalStateException(
                     "未配置 " + SECRET_ENV + "，无法签发确认 token；请在用户级环境变量设置后重启 match-service");
         }
-        String signStr = jobUrl + "|" + exp;
+        // T222 契约：userId 在最前面，用 '|' 分隔，与采集端 signStr 拼法逐字一致
+        String signStr = userId + "|" + jobUrl + "|" + exp;
         return exp + "." + hmacSha256Hex(signStr);
     }
 

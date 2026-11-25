@@ -172,8 +172,19 @@ const handleLogin = async (formEl) => {
   loading.value = true
   error.value = ''
   try {
-    const { data } = await login(formState)
-    setToken(data.token)
+    const res = await login(formState)
+    // ── T222 ①：先判业务码，再判成功 ────────────────────────────────────────────
+    // request.js 的错误拦截器会把"带业务码的失败响应"照改前的口径 resolve 出去
+    // （见该文件「T170 兼容层」一段），所以失败**不会**跳到下面的 catch。
+    // 改前这里直接 `const { data } = await login(...)`，于是禁用账号（403/606）
+    // 和密码错误（401/602）都会被当成"登录成功"——页面上弹一句"登录成功"、
+    // localStorage 里存下一个 undefined，然后被下一个 401 踢回登录页。
+    // 现在把业务码摆在前面：非 200 或没有 token，就只显示后端那句人话。
+    if (res?.code !== 200 || !res?.data?.token) {
+      error.value = res?.message || '账号或密码有误，请重新输入'
+      return
+    }
+    setToken(res.data.token)
     userStore.fetchUserInfo()
     ElMessage.success('登录成功')
     setTimeout(() => {

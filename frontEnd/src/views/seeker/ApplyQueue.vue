@@ -13,6 +13,7 @@
  */
 import { ref, reactive, computed, onMounted } from 'vue'
 import { ElMessage } from 'element-plus/es/components/message/index.mjs'
+import { sha256HexSync } from '@/utils/sha256'
 import {
   searchApplyQueue,
   getApplyQueue,
@@ -82,6 +83,28 @@ const confirmTarget = ref(null)
 const confirmRetry = ref(false)
 const sending = ref(false) // 全局闸：任何时刻最多一条在发
 const sendNoteOf = reactive({}) // id -> 409「24h 内已发过」回执说明
+
+/**
+ * 弹窗打开那一刻的**文案快照**（T222 ②）。
+ *
+ * <p>为什么要有它：后端 {@code send} 以前只收一个 {@code confirm} 布尔，
+ * 于是"用户看到的那份"和"库里当前那份"完全可能不是同一份 ——
+ * 先开弹窗、再在行内点「生成招呼语」，库里的文案当场被换掉，
+ * 用户点确认时发出去的却是他从没见过的那一版。
+ *
+ * <p>现在弹窗打开时把文案连同它的 SHA-256 指纹一起冻结在这里，
+ * 预览区展示的、请求体里带的就是这同一份；后端拿它与库内文案逐字比对，
+ * 不一致就 409 且**不发**（见 ApplyQueueServiceImpl.send 的闸门 4/5）。
+ */
+const confirmSnapshot = ref({ greeting: '', hash: '' })
+
+/** 后端 409 之后置 true：弹窗里要显式告诉用户"你刚才看的那份已经变了"。 */
+const confirmStale = ref(false)
+
+function snapshotOf (row) {
+  const greeting = String(row?.greeting || '')
+  return { greeting, hash: sha256HexSync(greeting) }
+}
 
 async function loadStats () {
   try {
@@ -250,20 +273,57 @@ function openConfirm (row, isRetry = false) {
   }
   confirmTarget.value = row
   confirmRetry.value = isRetry
+  // 关键：快照必须在**打开弹窗这一刻**取，并且此后不再跟着 row.greeting 变
+  confirmSnapshot.value = snapshotOf(row)
+  confirmStale.value = false
   confirmVisible.value = true
 }
 
-/** 唯一的发送入口：不传别的参数，confirm:true 由 api/applyQueue.js 固定带上。 */
+/**
+ * 后端回 409「文案已更新」之后：把弹窗刷成库里的最新文案，并保持打开。
+ *
+ * <p>为什么要重新拉一遍列表而不是把 409 的 message 直接显示完就算：
+ * 用户的下一个动作只能是"看着新文案再确认一次"，那就必须让他**看见**新文案。
+ * 拉完之后如果这行已经不满足发送条件（被别人发掉/跳过），就把弹窗关掉并说明原因。
+ */
+async function refreshConfirmAfterConflict (rowId) {
+  await loadList()
+  const fresh = records.value.find((r) => r.id === rowId)
+  if (!fresh || (fresh.status !== 'APPROVED' && fresh.status !== 'FAILED')) {
+    confirmVisible.value = false
+    confirmTarget.value = null
+    ElMessage.warning('这条记录的状态已经变了，请回到列表重新操作')
+    return
+  }
+  confirmTarget.value = fresh
+  confirmSnapshot.value = snapshotOf(fresh)
+  confirmStale.value = true
+  ElMessage.warning('文案已更新，请核对后重新确认')
+}
+
+/** 唯一的发送入口：把弹窗里那份快照（文案 + 指纹）一起带上，由后端逐字比对。 */
 async function doSend () {
   const row = confirmTarget.value
   if (!row || sending.value) return
+  const snapshot = confirmSnapshot.value
+  if (!snapshot.greeting) {
+    ElMessage.warning('文案为空，请先生成招呼语')
+    return
+  }
   sending.value = true
   try {
-    const res = await sendApplyQueue(row.id)
+    const res = await sendApplyQueue(row.id, snapshot.greeting, snapshot.hash)
+    // 409（业务码 902）：用户确认的那份文案已经不是库里那份 —— 绝不静默重发，
+    // 保持弹窗打开、刷成新文案、让用户重新确认一次。
+    if (res?.code === 902) {
+      await refreshConfirmAfterConflict(row.id)
+      return
+    }
     const d = res?.data || {}
     if (ok(res) && d.id) Object.assign(row, d)
     confirmVisible.value = false
     confirmTarget.value = null
+    confirmStale.value = false
     reload()
     if (!ok(res)) {
       ElMessage.error(res?.message || '发送失败')
@@ -281,6 +341,7 @@ async function doSend () {
   } catch (e) {
     confirmVisible.value = false
     confirmTarget.value = null
+    confirmStale.value = false
     reload()
     ElMessage.error('发送失败：' + (e?.message || '网络错误'))
   } finally {
@@ -518,6 +579,12 @@ onMounted(() => {
     >
       <div v-if="confirmTarget" class="confirm">
         <div class="confirm__warning">发送后无法撤回，请确认下面这条就是要投的岗位。</div>
+        <!-- T222 ②：后端判定"你确认的那份文案已经过期"（409）时的显式提示。
+             此时弹窗不关，下面展示的就是刷新后的最新文案 —— 用户必须重新点一次确认。 -->
+        <div v-if="confirmStale" class="confirm__stale">
+          文案已更新，请核对后重新确认。下面展示的是<b>当前最新文案</b>，
+          和你刚才看到的不一样 —— 确认后发出去的是这一份。
+        </div>
         <p v-if="confirmRetry" class="confirm__retry">这是重试：采集端按 24 小时去重，若该岗位已发过会返回说明。</p>
         <dl class="confirm__facts">
           <div><dt>公司</dt><dd>{{ confirmTarget.company || '—' }}</dd></div>
@@ -526,8 +593,9 @@ onMounted(() => {
           <div><dt>城市</dt><dd>{{ confirmTarget.city || '—' }}</dd></div>
         </dl>
         <div class="confirm__msg">
-          <div class="confirm__msgHead">将要发送的完整文案</div>
-          <pre class="confirm__text">{{ confirmTarget.greeting || '（尚未生成招呼语）' }}</pre>
+          <div class="confirm__msgHead">将要发送的完整文案（与发送请求逐字一致）</div>
+          <!-- 绑定的是**快照**而不是 confirmTarget.greeting：预览区展示什么，请求就带什么 -->
+          <pre class="confirm__text">{{ confirmSnapshot.greeting || '（尚未生成招呼语）' }}</pre>
         </div>
       </div>
       <template #footer>
@@ -535,7 +603,7 @@ onMounted(() => {
         <el-button
           type="danger"
           :loading="sending"
-          :disabled="!confirmTarget?.greeting || !confirmTarget?.jobUrl"
+          :disabled="!confirmSnapshot.greeting || !confirmTarget?.jobUrl"
           @click="doSend"
         >确认发送这一条</el-button>
       </template>
@@ -1018,6 +1086,18 @@ a.row__title:hover {
   margin: 10px 0 0;
   font-size: 12px;
   color: #ea580c;
+}
+
+/* T222 ②：409 之后的"文案已更新"提示，用比 retry 更重的色，因为它改变了要发的内容 */
+.confirm__stale {
+  margin: 10px 0 0;
+  padding: 10px 12px;
+  border: 1px solid #fca5a5;
+  border-radius: 8px;
+  background: #fef2f2;
+  color: #b91c1c;
+  font-size: 12.5px;
+  line-height: 1.6;
 }
 
 .confirm__facts {

@@ -20,15 +20,6 @@ import java.util.Map;
 @Mapper
 public interface ApplyQueueMapper extends BaseMapper<ApplyQueue> {
 
-    /** 按 {@code score DESC, created_at DESC} 取某用户的队列（§2 的排序口径）。 */
-    @Select("<script>SELECT * FROM apply_queue WHERE user_id = #{userId} "
-            + "<if test='status != null and status != \"\"'> AND status = #{status} </if> "
-            + "<if test='batchId != null and batchId != \"\"'> AND batch_id = #{batchId} </if> "
-            + " ORDER BY score DESC, created_at DESC, id DESC</script>")
-    List<ApplyQueue> selectRanked(@Param("userId") Long userId,
-                                  @Param("status") String status,
-                                  @Param("batchId") String batchId);
-
     /** 顶部统计卡：各状态计数。 */
     @Select("SELECT status, COUNT(*) AS cnt FROM apply_queue WHERE user_id = #{userId} GROUP BY status")
     List<Map<String, Object>> countByStatus(@Param("userId") Long userId);

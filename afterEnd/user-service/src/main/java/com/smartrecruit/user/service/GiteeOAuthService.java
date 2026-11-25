@@ -1,6 +1,8 @@
 package com.smartrecruit.user.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.smartrecruit.common.exception.BusinessException;
+import com.smartrecruit.common.result.ResultCode;
 import com.smartrecruit.common.utils.JwtUtils;
 import com.smartrecruit.user.entity.User;
 import com.smartrecruit.user.entity.UserOauth;
@@ -90,6 +92,18 @@ public class GiteeOAuthService {
         }
 
         // 4. 生成 JWT
+        // ── T222 ①：第三方登录也是"登录"，同样要过禁用闸门 ────────────────────────
+        // 漏掉这里的话，①只说"登录被拒"是做不到的：账号被禁用后改用 Gitee 入口
+        // 仍然能拿到一枚全新的有效令牌，然后拿它去访问所有业务接口。
+        // 顺序与 UserServiceImpl.login 一致：密码（这里是 OAuth 已验过的身份）→ 状态。
+        if (user == null) {
+            // 绑定关系还在、但 sys_user 那行已被删除：给业务码而不是让下面的 getUsername() NPE。
+            throw new BusinessException(ResultCode.USER_NOT_FOUND);
+        }
+        if (user.getStatus() != null && user.getStatus() == 0) {
+            log.warn("禁用账号尝试 Gitee 登录被拒：userId={}", user.getId());
+            throw new BusinessException(ResultCode.USER_DISABLED);
+        }
         return JwtUtils.generateToken(user.getId(), user.getUsername(), user.getRole().toString());
     }
 

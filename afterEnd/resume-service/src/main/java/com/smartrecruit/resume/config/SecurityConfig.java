@@ -3,6 +3,7 @@ package com.smartrecruit.resume.config;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.smartrecruit.common.security.AdminOnlyAuthFilter;
 import com.smartrecruit.common.security.LoginRequiredAuthFilter;
+import com.smartrecruit.common.security.UserStatusChecker;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
@@ -31,13 +32,14 @@ import java.util.List;
 public class SecurityConfig {
 
     @Bean
-    public AdminOnlyAuthFilter adminOnlyAuthFilter(ObjectMapper objectMapper) {
+    public AdminOnlyAuthFilter adminOnlyAuthFilter(ObjectMapper objectMapper,
+                                                   UserStatusChecker userStatusChecker) {
         return new AdminOnlyAuthFilter(objectMapper, List.of(
                 // 解析概况：总数 / 成功 / 失败 / 解析中
                 AdminOnlyAuthFilter.rule("GET", "/api/resume/parse-summary"),
                 // 最近 N 天每日上传量（工单列出的是上面一条，这一条是自查补的，理由见类注释）
                 AdminOnlyAuthFilter.rule("GET", "/api/resume/parse-stats")
-        ));
+        ), userStatusChecker);
     }
 
     /**
@@ -64,9 +66,11 @@ public class SecurityConfig {
      * <b>下游权限没有被放宽</b>（match 仍只能读到"本人"的简历）。
      */
     @Bean
-    public LoginRequiredAuthFilter loginRequiredAuthFilter(ObjectMapper objectMapper) {
+    public LoginRequiredAuthFilter loginRequiredAuthFilter(ObjectMapper objectMapper,
+                                                           UserStatusChecker userStatusChecker) {
         return new LoginRequiredAuthFilter(objectMapper,
                 List.of(LoginRequiredAuthFilter.rule("*", "/api/**")),
-                List.of());
+                List.of(),
+                userStatusChecker);
     }
 }

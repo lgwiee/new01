@@ -136,12 +136,14 @@ public class ResultStatusAdvice implements ResponseBodyAdvice<Object> {
             Map.entry(603, 401),   // TOKEN_EXPIRED        Token 已过期
             Map.entry(604, 401),   // TOKEN_INVALID        Token 无效
             Map.entry(605, 409),   // EMAIL_ALREADY_EXISTS 邮箱已被注册
+            Map.entry(606, 403),   // USER_DISABLED        账号已被禁用（T222：身份成立但被拒）
             Map.entry(700, 404),   // RESUME_NOT_FOUND     简历不存在
             Map.entry(701, 422),   // RESUME_PARSE_ERROR   简历解析失败
             Map.entry(702, 400),   // RESUME_UPLOAD_ERROR  简历上传失败
             Map.entry(800, 404),   // JOB_NOT_FOUND        职位不存在
             Map.entry(801, 409),   // JOB_ALREADY_EXISTS   职位已存在
-            Map.entry(900, 404)    // MATCH_NOT_FOUND      匹配记录不存在
+            Map.entry(900, 404),   // MATCH_NOT_FOUND      匹配记录不存在
+            Map.entry(902, 409)    // APPLY_GREETING_CHANGED 文案已更新（T222：确认的那份过期了）
     );
 
     /** 内部通道前缀：命中即原样放行（HTTP 恒为 200，Feign 靠 body.code 判结果）。 */

@@ -3,6 +3,7 @@ package com.smartrecruit.job.config;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.smartrecruit.common.security.AdminOnlyAuthFilter;
 import com.smartrecruit.common.security.LoginRequiredAuthFilter;
+import com.smartrecruit.common.security.UserStatusChecker;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
@@ -43,7 +44,8 @@ import java.util.List;
 public class SecurityConfig {
 
     @Bean
-    public AdminOnlyAuthFilter adminOnlyAuthFilter(ObjectMapper objectMapper) {
+    public AdminOnlyAuthFilter adminOnlyAuthFilter(ObjectMapper objectMapper,
+                                                   UserStatusChecker userStatusChecker) {
         return new AdminOnlyAuthFilter(objectMapper, List.of(
                 // 采集概况：今日 / 本周 / 来源数 / 成功率
                 AdminOnlyAuthFilter.rule("GET", "/api/job/crawl-summary"),
@@ -144,7 +146,7 @@ public class SecurityConfig {
                 // 而这扇窗不会报错。调用方只有两处：admin-service 的采集编排（Feign 透传管理员 token）
                 // 与管理端页面，都在会话里，没有后台无身份调用。
                 AdminOnlyAuthFilter.rule("*", "/api/job/admin/crawl-budget/**")
-        ));
+        ), userStatusChecker);
     }
 
     /**
@@ -216,13 +218,15 @@ public class SecurityConfig {
      * 所以本闸门不需要为内部调用开任何豁免通道 —— <b>内部调用本来就是有身份的</b>。
      */
     @Bean
-    public LoginRequiredAuthFilter loginRequiredAuthFilter(ObjectMapper objectMapper) {
+    public LoginRequiredAuthFilter loginRequiredAuthFilter(ObjectMapper objectMapper,
+                                                           UserStatusChecker userStatusChecker) {
         return new LoginRequiredAuthFilter(objectMapper,
                 List.of(LoginRequiredAuthFilter.rule("*", "/api/**")),
                 // T71 §A：白名单撤回为空 —— 用户以「服务器负担」为由撤销 T69 的游客放行，只留首页。
                 // 首页 Home.vue 零接口调用（实测 /api 请求数 = 0），所以它公开不占任何保护面；
                 // 而职位列表/详情每次都要走后端链路，匿名开放可被无限刷 ⇒ 一律要求登录。
                 // 将来若要再放行某页，必须按「HTTP 方法 + 精确路径」逐条声明，不能写 /api/job/**。
-                List.of());
+                List.of(),
+                userStatusChecker);
     }
 }
