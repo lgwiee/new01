@@ -1,5 +1,6 @@
 package com.smartrecruit.user.controller;
 
+import com.smartrecruit.common.audit.annotation.AuditAction;
 import com.smartrecruit.common.result.Result;
 import com.smartrecruit.common.result.ResultCode;
 import com.smartrecruit.common.utils.JwtUtils;
@@ -216,6 +217,7 @@ public class UserController {
     // ==================== 管理端 ====================
 
     /** 拉黑 / 取消拉黑。status：0=禁用, 1=正常 */
+    @AuditAction(action = "USER_STATUS_UPDATE", level = "D", target = "USER", targetIdParam = "userId")
     @PutMapping("/{userId}/blacklist")
     public Result<Void> updateBlacklist(@PathVariable Long userId,
                                         @RequestBody UserStatusRequest request) {

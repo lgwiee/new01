@@ -12,11 +12,8 @@ import org.springframework.context.annotation.Configuration;
  * 各服务自己的 Mapper 就都不会注册了。
  *
  * <p>为什么加 {@code @ConditionalOnClass}：common 被五个服务依赖，
- * 其中 user / resume 并不在本次授权范围内，也没有需要审计的端点。
- * 本单只给 admin / job / match 三服务的 pom 加 {@code spring-boot-starter-aop}；
- * common 自己的 aop 依赖是 provided（仅用于编译切面），不会传递给下游。
- * 于是只有这三个服务 classpath 上有 {@code org.aspectj.lang.annotation.Aspect}，
- * 本配置与切面才会在它们的 Spring 上下文里生效 —— 不碰另外两个服务的运行期行为。
+ * 仅使用审计的服务添加 `spring-boot-starter-aop`。common 的 AOP 依赖用于编译，
+ * 由各服务按需引入，未引入的进程无需注册审计切面和 Mapper。
  */
 @Configuration(proxyBeanMethods = false)
 @ConditionalOnClass(name = "org.aspectj.lang.annotation.Aspect")

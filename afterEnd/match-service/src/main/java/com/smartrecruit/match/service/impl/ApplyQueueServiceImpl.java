@@ -38,6 +38,7 @@ import org.springframework.util.StringUtils;
 
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -315,32 +316,29 @@ public class ApplyQueueServiceImpl implements ApplyQueueService {
             throw new BusinessException(ResultCode.APPLY_GREETING_CHANGED);
         }
 
-        // 闸门 6：24 小时同链接去重（采集端也会按 (userId, jobUrl) 挡一道）。
+        // 队列按应用用户和链接检查，采集端按已核验的 BOSS 账号和岗位检查。
         ApplyQueue recent = queueMapper.findRecentSent(userId, row.getJobUrl());
         if (recent != null && !recent.getId().equals(id)) {
             throw new IllegalArgumentException("该岗位 24 小时内已经发送过，不能重复投递");
         }
 
-        // 实际要发出去的文本：就是刚刚校验过、用户在弹窗里看到的那一份（库内值）。
-        // 单独存一个变量而不是到处 row.getGreeting()：发送成功后要把它写进
-        // apply_action_log.detail 做对账，这个变量就是"到底发出去了什么"的唯一出处。
-        String sentText = row.getGreeting();
+        String sentText = snapshot;
+        String jobUrl = row.getJobUrl().strip();
 
         // 契约 §2：调采集端之前先写 APPLY_SEND_START
-        record(userId, id, "APPLY_SEND_START", "jobUrl=" + trimTo(row.getJobUrl(), 200)
+        record(userId, id, "APPLY_SEND_START", "jobUrl=" + trimTo(jobUrl, 200)
                 + "；greetingHash=" + trimTo(snapshotHash, 64)
-                + "；签发一次性 token（绑定 userId|jobUrl|exp，不落库、不复用）");
+                + "；签发绑定已确认文案的发送凭证");
 
-        // 当场签发 token：绑 userId+jobUrl+exp（采集端只认这套 HMAC），不落库、不复用。
-        // 无状态 token 没有"服务端作废"动作 —— 一次性由采集端的 (userId, jobUrl) 发送记录保证。
-        String token = confirmTokens.issue(userId, row.getJobUrl());
-        CollectorApplyClient.SendResult result = collector.send(userId, row.getJobUrl(), sentText, token);
+        String token = confirmTokens.issue(userId, jobUrl, sentText);
+        CollectorApplyClient.SendResult result = collector.send(userId, jobUrl, sentText, token);
         String sendNote = null;
 
         if (result.isSent()) {
             // 200 + sent=true：本次真实发出并回读到 DOM
             row.setStatus(SENT);
-            row.setSentAt(LocalDateTime.now());
+            LocalDateTime sentAt = parseReceiptTime(result.getAt());
+            row.setSentAt(sentAt == null ? LocalDateTime.now() : sentAt);
             row.setFailReason(null);
             // T222 ②：把**实际发送的文本**落进 detail —— 事后对账时能回答
             // "这条 SENT 到底发了哪句话"，而不是只知道"发成功了"。
@@ -348,20 +346,19 @@ public class ApplyQueueServiceImpl implements ApplyQueueService {
                     + "；at=" + result.getAt() + "；snippet=" + trimTo(result.getSnippet(), 60)
                     + "；greeting=" + sentText);
         } else if (result.isAlreadySent()) {
-            // 409：采集端说 24h 内已发过 → 契约要求置 SENT，回执带上说明（不是本次新发）
             row.setStatus(SENT);
-            row.setSentAt(LocalDateTime.now());
+            row.setSentAt(parseReceiptTime(result.getAt()));
             row.setFailReason(null);
             sendNote = "24 小时内已发过：" + trimTo(result.getReason(), 120);
             record(userId, id, "APPLY_SEND_OK", "ALREADY_SENT(409)：" + trimTo(result.getReason(), 160)
-                    + "；greeting=" + sentText);
+                    + "；at=" + result.getAt());
         } else {
             // 400/403/500/502 或 200+sent=false：失败，failReason 用采集端中文原文
             row.setStatus(FAILED);
             row.setFailReason(trimTo(result.getReason(), 255));
             record(userId, id, "APPLY_SEND_FAIL", trimTo(result.getReason(), 160)
                     + "；greeting=" + sentText
-                    + "；token 已作废，重试需用户重新确认");
+                    + "；再次发送需要用户重新确认");
         }
         queueMapper.updateById(row);
         log.info("T221 发送结局：userId={}, queueId={}, sent={}, alreadySent={}",
@@ -372,6 +369,17 @@ public class ApplyQueueServiceImpl implements ApplyQueueService {
     }
 
     // ==================== 内部工具 ====================
+
+    private static LocalDateTime parseReceiptTime(String value) {
+        if (value == null) {
+            return null;
+        }
+        try {
+            return LocalDateTime.parse(value);
+        } catch (DateTimeParseException e) {
+            return null;
+        }
+    }
 
     private ApplyQueue requireOwned(Long userId, Long id) {
         if (id == null) {

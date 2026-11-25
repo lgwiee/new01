@@ -100,9 +100,13 @@ public class IdempotencySupport {
         String suffix = serviceName + ":" + endpoint + ":" + userId + ":" + requestId;
         String claimKey = K_CLAIM + suffix;
         String resultKey = K_RESULT + suffix;
+        String legacyResultKey = legacyResultKey(endpoint, userId, requestId);
 
         // ① 回执优先：顺序重复（网络重试、用户双击）在这里直接返回
         T cached = readResult(resultKey, resultType);
+        if (cached == null && legacyResultKey != null) {
+            cached = readResult(legacyResultKey, resultType);
+        }
         if (cached != null) {
             return cached;
         }
@@ -141,10 +145,22 @@ public class IdempotencySupport {
         }
         if (isSuccess(result)) {
             saveResult(resultKey, result);
+            if (legacyResultKey != null) {
+                saveResult(legacyResultKey, result);
+            }
         } else {
             releaseClaim(claimKey);
         }
         return result;
+    }
+
+    private String legacyResultKey(String endpoint, Long userId, String requestId) {
+        // 只有这两个接口曾使用没有服务名的键。保留升级和回退时的成功回执。
+        if (("match".equals(serviceName) && "application".equals(endpoint))
+                || ("job".equals(serviceName) && "offline-report".equals(endpoint))) {
+            return K_RESULT + endpoint + ":" + userId + ":" + requestId;
+        }
+        return null;
     }
 
     private <T> T readResult(String key, TypeReference<T> type) {

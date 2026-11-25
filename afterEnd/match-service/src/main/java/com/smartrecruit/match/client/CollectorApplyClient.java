@@ -2,14 +2,12 @@ package com.smartrecruit.match.client;
 
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.http.MediaType;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
-import org.springframework.web.client.RestClientResponseException;
 import org.springframework.web.util.UriComponentsBuilder;
 
 import java.net.URI;
@@ -89,17 +87,7 @@ public class CollectorApplyClient {
         return data instanceof List<?> list ? parseItems(list) : Collections.emptyList();
     }
 
-    /**
-     * 真实发送一条。body 严格按 T222 契约：{@code {jobUrl, message, confirmToken, userId}}。
-     *
-     * <p><b>{@code userId} 是必填的，而且只能来自服务端解析出的身份</b>：采集端用它
-     * ①把 token 签名与这次请求绑定（签的是 {@code userId|jobUrl|exp}）、
-     * ②按 {@code (userId, jobUrl)} 做 24h 去重（多用户共用采集器时各发各的）。
-     * 传请求体里用户自报的值等于让调用方决定"替谁发送"，所以签名/调用处都必须用
-     * Authorization 解析出来那个 id。
-     *
-     * <p>token 只在日志里打后 6 位 —— 它是一次性凭证，不该出现在明文日志里。
-     */
+    /** 发出用户已确认的单条文案。userId 来自服务端认证身份。 */
     public SendResult send(Long userId, String jobUrl, String message, String confirmToken) {
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("jobUrl", jobUrl);
@@ -108,8 +96,7 @@ public class CollectorApplyClient {
         // 按契约样例发字符串（"userId":"42"）：采集端做 f-string 拼签名串，
         // 数字/字符串在 Python 侧 42 与 "42" 拼出来都是 "42"，发字符串与文档一致。
         payload.put("userId", userId == null ? null : String.valueOf(userId));
-        log.info("T221 调采集端发送：userId={}, jobUrl={}, tokenTail={}",
-                userId, abbreviate(jobUrl, 80), tail(confirmToken));
+        log.info("调用采集端发送，userId={}, jobUrl={}", userId, abbreviate(jobUrl, 80));
         try {
             // 用 exchange 而不是 retrieve().body()：4xx/5xx 的中文 reason 在响应体里，
             // retrieve 遇到非 2xx 直接抛异常，会把 409「24h 已发过」误判成普通失败。
@@ -125,25 +112,15 @@ public class CollectorApplyClient {
                     });
         } catch (ResourceAccessException e) {
             // 断网 / 采集端没起：人话，不自动重试。
-            return SendResult.failed("连接采集端失败（" + e.getClass().getSimpleName()
-                    + "），请确认采集端已启动后重试");
+            return SendResult.failed("未收到采集端回执，请先核对会话记录和采集端状态");
         } catch (Exception e) {
             return SendResult.failed("调用采集端发送失败：" + e.getClass().getSimpleName()
                     + (e.getMessage() == null ? "" : "：" + e.getMessage()));
         }
     }
 
-    /**
-     * 把采集端的状态码 + 响应体翻译成 {@link SendResult}（契约 §返回）。
-     *
-     * <ul>
-     *   <li>200 且 sent=true → 成功；200 但 sent=false（DOM 没回读到）也算失败；</li>
-     *   <li>409 → {@code alreadySent}：契约要求后端置 SENT 并回「24 小时内已发过」；
-     *       <b>绝不</b>当普通失败写 FAILED；</li>
-     *   <li>400/403/500/502 → 失败，reason 取采集端中文说明（403 token 错、502 找不到输入框）。</li>
-     * </ul>
-     */
-    private SendResult interpret(int status, String raw) {
+    /** 只接受经会话回读或本地发送记录确认的回执。 */
+    SendResult interpret(int status, String raw) {
         Map<String, Object> body;
         try {
             body = objectMapper.readValue(raw, new com.fasterxml.jackson.core.type.TypeReference<Map<String, Object>>() { });
@@ -156,14 +133,12 @@ public class CollectorApplyClient {
         String how = body == null ? null : str(body.get("how"));
         String url = body == null ? null : str(body.get("url"));
         Object detail = body == null ? null : body.get("detail");
-        boolean sent = body != null && (Boolean.TRUE.equals(body.get("sent"))
-                || "true".equals(String.valueOf(body.get("sent"))));
-
-        if (status == 409) {
+        if (status == 409 && body != null && Boolean.TRUE.equals(body.get("alreadySent")) && at != null) {
             return SendResult.alreadySent(reason == null || reason.isBlank()
-                    ? "该岗位 24 小时内已发送过招呼语" : reason);
+                    ? "该岗位 24 小时内已发送过招呼语" : reason, at);
         }
-        if (status == 200 && sent) {
+        if (status == 200 && body != null && Boolean.TRUE.equals(body.get("sent"))
+                && Boolean.TRUE.equals(body.get("appeared"))) {
             return SendResult.ok(snippet, at, how, url);
         }
         if (reason != null && !reason.isBlank()) {
@@ -216,8 +191,8 @@ public class CollectorApplyClient {
         }
 
         /** 409：24h 内已发过，按契约置 SENT，但不是本次发的。 */
-        public static SendResult alreadySent(String reason) {
-            return new SendResult(false, true, null, null, null, null, reason);
+        public static SendResult alreadySent(String reason, String at) {
+            return new SendResult(false, true, null, at, null, null, reason);
         }
 
         public static SendResult failed(String reason) {
@@ -302,13 +277,6 @@ public class CollectorApplyClient {
 
     private static String str(Object value) {
         return value == null ? null : String.valueOf(value);
-    }
-
-    private static String tail(String value) {
-        if (value == null || value.length() <= 6) {
-            return "***";
-        }
-        return "***" + value.substring(value.length() - 6);
     }
 
     private static String abbreviate(String text, int max) {

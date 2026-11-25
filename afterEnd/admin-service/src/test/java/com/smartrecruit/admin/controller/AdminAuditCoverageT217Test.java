@@ -1,7 +1,6 @@
 package com.smartrecruit.admin.controller;
 
 import com.smartrecruit.admin.dto.CrawlStartRequest;
-import com.smartrecruit.admin.dto.UserStatusRequest;
 import com.smartrecruit.common.audit.annotation.AuditAction;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -12,7 +11,7 @@ import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * T217：admin-service 的 7 个 D 级端点必须全挂注解，只读端点不许挂。
+ * T217：核对 admin-service 执行审计的端点。用户状态变更在 user-service 统一审计。
  *
  * <p>静态断言（不启容器）的价值：不重启也能证明"一个不漏"；
  * 真机是否真的写出库由 DSH 重启后按工单 §五.2 验证。
@@ -28,14 +27,12 @@ class AdminAuditCoverageT217Test {
     }
 
     @Test
-    @DisplayName("admin-service 7 个 D 级端点的 action / target 逐一核对")
+    @DisplayName("admin-service 的审计端点逐一核对")
     void allDLevelEndpointsAnnotated() throws Exception {
         assertThat(annotation(AdminController.class, "startSpider", CrawlStartRequest.class, String.class).action())
                 .isEqualTo("SPIDER_START");
         assertThat(annotation(AdminController.class, "stopSpider", Long.class).action())
                 .isEqualTo("SPIDER_STOP");
-        assertThat(annotation(AdminController.class, "updateUserStatus", Long.class, UserStatusRequest.class).action())
-                .isEqualTo("USER_STATUS_UPDATE");
         assertThat(annotation(AdminJobBackfillController.class, "backfillJd", Map.class).action())
                 .isEqualTo("JOB_JD_BACKFILL");
         assertThat(annotation(AdminJobOfflineSweepController.class, "sweep", int.class, boolean.class).action())

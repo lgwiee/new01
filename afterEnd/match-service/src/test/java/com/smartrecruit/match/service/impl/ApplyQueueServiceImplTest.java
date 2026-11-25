@@ -312,6 +312,25 @@ class ApplyQueueServiceImplTest {
     }
 
     @Test
+    void previousReceiptKeepsItsTimestampAndDoesNotClaimNewGreetingWasSent() {
+        ApplyQueue row = approvedRow();
+        when(queueMapper.selectById(QUEUE_ID)).thenReturn(row);
+        when(collector.send(anyLong(), anyString(), anyString(), anyString()))
+                .thenReturn(CollectorApplyClient.SendResult.alreadySent("已发送", "2026-11-24T16:00:00"));
+
+        ApplyQueueView view = service.send(USER_ID, QUEUE_ID, confirmed(row));
+
+        assertThat(view.getStatus()).isEqualTo(ApplyQueueServiceImpl.SENT);
+        assertThat(view.getSentAt()).isEqualTo(java.time.LocalDateTime.of(2026, 11, 24, 16, 0));
+        ArgumentCaptor<ApplyActionLog> logs = ArgumentCaptor.forClass(ApplyActionLog.class);
+        verify(actionLogMapper, org.mockito.Mockito.atLeastOnce()).insert(logs.capture());
+        ApplyActionLog previous = logs.getAllValues().stream()
+                .filter(log -> "APPLY_SEND_OK".equals(log.getAction()))
+                .findFirst().orElseThrow();
+        assertThat(previous.getDetail()).contains("2026-11-24T16:00:00").doesNotContain(row.getGreeting());
+    }
+
+    @Test
     @DisplayName("采集端失败 → FAILED + failReason，不自动重试")
     void sendFailureWritesFailedWithoutRetry() {
         ApplyQueue row = approvedRow();

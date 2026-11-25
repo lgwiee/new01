@@ -83,9 +83,8 @@ class IdempotencyServiceTest {
         verify(ops).setIfAbsent(claim.capture(), eq("1"), eq(Duration.ofMinutes(10)));
         assertThat(claim.getValue()).isEqualTo("idem:job:offline-report:42:rid-miss");
 
-        ArgumentCaptor<String> resultKey = ArgumentCaptor.forClass(String.class);
-        verify(ops).set(resultKey.capture(), anyString(), eq(Duration.ofMinutes(10)));
-        assertThat(resultKey.getValue()).isEqualTo("idem:result:job:offline-report:42:rid-miss");
+        verify(ops).set(eq("idem:result:job:offline-report:42:rid-miss"), anyString(), eq(Duration.ofMinutes(10)));
+        verify(ops).set(eq("idem:result:offline-report:42:rid-miss"), anyString(), eq(Duration.ofMinutes(10)));
     }
 
     @Test

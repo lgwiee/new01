@@ -55,8 +55,16 @@ UNION ALL SELECT 'application', COUNT(*) FROM `application`
 UNION ALL SELECT 'match_record', COUNT(*) FROM `match_record`
 UNION ALL SELECT 'job_skill', COUNT(*) FROM `job_skill`
 UNION ALL SELECT 'job_offline_report', COUNT(*) FROM `job_offline_report`
-UNION ALL SELECT 'job_description_backup_t100', COUNT(*) FROM `job_description_backup_t100`
 UNION ALL SELECT 't19_expected_case', COUNT(*) FROM `t19_expected_case`;
+
+SET @backup_count_sql := IF(EXISTS (
+    SELECT 1 FROM information_schema.tables
+     WHERE table_schema = DATABASE() AND table_name = 'job_description_backup_t100'
+), 'SELECT ''job_description_backup_t100'' AS tbl, COUNT(*) AS cnt FROM job_description_backup_t100',
+   'DO 0');
+PREPARE stmt FROM @backup_count_sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
 
 -- ---------------------------------------------------------------------------
 -- 任务1-1：加列 source_job_id

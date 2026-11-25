@@ -60,7 +60,12 @@ public class CollectorOpsController {
     @AuditAction(action = "COLLECTOR_START", level = "D", target = "CRAWL_TASK")
     @PostMapping("/start")
     public Result<Map<String, Object>> start() {
-        return Result.success(collectorOpsService.start());
+        Map<String, Object> outcome = new LinkedHashMap<>(collectorOpsService.start());
+        if (!Boolean.TRUE.equals(outcome.get("up"))) {
+            outcome.put("status", "FAILED");
+            outcome.putIfAbsent("failReason", outcome.get("note"));
+        }
+        return Result.success(outcome);
     }
 
     /**

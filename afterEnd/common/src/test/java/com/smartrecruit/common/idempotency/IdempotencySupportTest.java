@@ -82,6 +82,20 @@ class IdempotencySupportTest {
     }
 
     @Test
+    void replaysPreUpgradeReceiptForItsOriginalEndpointOnly() throws Exception {
+        String cached = new ObjectMapper().writeValueAsString(Result.success(new FakeData(99L, "旧回执")));
+        store.put("idem:result:application:42:rid-hit", cached);
+
+        Result<FakeData> original = support("match").execute("application", 42L, "rid-hit", TYPE,
+                () -> Result.success(new FakeData(1L, "重复执行")));
+        Result<FakeData> other = support("job").execute("application", 42L, "rid-hit", TYPE,
+                () -> Result.success(new FakeData(2L, "独立端点")));
+
+        assertThat(original.getData().getId()).isEqualTo(99L);
+        assertThat(other.getData().getId()).isEqualTo(2L);
+    }
+
+    @Test
     @DisplayName("未命中：占坑 + 执行一次 + 写回执，key/TTL 符合契约")
     void missExecutesOnceAndCaches() {
         AtomicInteger calls = new AtomicInteger();
