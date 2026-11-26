@@ -25,6 +25,9 @@ export const createApplication = (payload) =>
     (body) => request.post('/application', body)
   )
 
+/** 用同一岗位打开已有记录，首次加入时从「待投递」开始。 */
+export const trackApplication = (payload) => request.post('/application/track', payload)
+
 /**
  * 状态切换。
  *

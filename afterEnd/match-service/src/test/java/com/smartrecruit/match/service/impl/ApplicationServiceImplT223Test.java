@@ -1,6 +1,7 @@
 package com.smartrecruit.match.service.impl;
 
 import com.smartrecruit.match.dto.ApplicationCreateRequest;
+import com.smartrecruit.match.dto.ApplicationView;
 import com.smartrecruit.match.entity.Application;
 import com.smartrecruit.match.mapper.ApplicationMapper;
 import org.junit.jupiter.api.BeforeEach;
@@ -105,5 +106,51 @@ class ApplicationServiceImplT223Test {
         assertThat(captor.getValue().getAppliedAt()).isNull();
         assertThat(captor.getValue().getUserId()).isEqualTo(USER_ID);
         assertThat(captor.getValue().getJobId()).isEqualTo(JOB_ID);
+    }
+
+    @Test
+    void openingAnExistingPlanKeepsItsStatusAndUsesTheSameRecord() {
+        given(mapper.selectByUserAndJob(USER_ID, JOB_ID)).willReturn(java.util.List.of(existRow()));
+        ApplicationView view = new ApplicationView();
+        view.setId(1001L);
+        view.setStatus("APPLIED");
+        given(mapper.selectViewById(1001L)).willReturn(view);
+
+        assertThat(service.track(USER_ID, request())).isSameAs(view);
+        assertThat(view.getStatus()).isEqualTo("APPLIED");
+        verify(mapper, never()).insert(any(Application.class));
+    }
+
+    @Test
+    void trackingCannotMarkAJobAsAppliedOrLinkAnUnownedMatch() {
+        ApplicationCreateRequest req = request();
+        req.setStatus("APPLIED");
+        req.setMatchId(90L);
+        assertThatThrownBy(() -> service.track(USER_ID, req))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("匹配记录");
+        verify(mapper, never()).insert(any(Application.class));
+
+        given(mapper.ownsMatch(USER_ID, JOB_ID, 90L)).willReturn(true);
+        service.track(USER_ID, req);
+        ArgumentCaptor<Application> insert = ArgumentCaptor.forClass(Application.class);
+        verify(mapper).insert(insert.capture());
+        assertThat(insert.getValue().getStatus()).isEqualTo("PENDING");
+        assertThat(insert.getValue().getAppliedAt()).isNull();
+        assertThat(insert.getValue().getMatchId()).isEqualTo(90L);
+    }
+
+    @Test
+    void addsTheFirstMatchLinkToAPreviouslyTrackedJob() {
+        Application alreadyTracked = existRow();
+        given(mapper.selectByUserAndJob(USER_ID, JOB_ID)).willReturn(java.util.List.of(alreadyTracked));
+        given(mapper.ownsMatch(USER_ID, JOB_ID, 90L)).willReturn(true);
+        ApplicationCreateRequest req = request();
+        req.setMatchId(90L);
+
+        service.track(USER_ID, req);
+
+        verify(mapper).linkMatch(1001L, USER_ID, 90L);
+        verify(mapper, never()).insert(any(Application.class));
+        assertThat(alreadyTracked.getStatus()).isEqualTo("APPLIED");
     }
 }

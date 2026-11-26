@@ -16,15 +16,20 @@ import com.smartrecruit.match.dto.ApplyQueueSendRequest;
 import com.smartrecruit.match.dto.ApplyQueueStats;
 import com.smartrecruit.match.dto.ApplyQueueStatusRequest;
 import com.smartrecruit.match.dto.ApplyQueueView;
+import com.smartrecruit.match.dto.ApplicationCreateRequest;
+import com.smartrecruit.match.dto.ApplicationView;
 import com.smartrecruit.match.dto.GreetingDraftResponse;
 import com.smartrecruit.match.entity.ApplyActionLog;
 import com.smartrecruit.match.entity.ApplyQueue;
 import com.smartrecruit.match.feign.dto.ResumeDTO;
+import com.smartrecruit.match.feign.dto.JobDetailDTO;
 import com.smartrecruit.match.idempotency.ConfirmTokenService;
 import com.smartrecruit.match.mapper.ApplyActionLogMapper;
 import com.smartrecruit.match.mapper.ApplyQueueMapper;
 import com.smartrecruit.match.mapper.ScoringDataMapper;
 import com.smartrecruit.match.scoring.ApplyQueueScorer;
+import com.smartrecruit.match.scoring.model.JobSkillRow;
+import com.smartrecruit.match.service.ApplicationService;
 import com.smartrecruit.match.service.ApplyQueueService;
 import com.smartrecruit.match.service.GreetingDraftService;
 import com.smartrecruit.match.support.GreetingFingerprint;
@@ -36,15 +41,19 @@ import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 /**
  * T221 审阅队列实现。
@@ -69,6 +78,8 @@ public class ApplyQueueServiceImpl implements ApplyQueueService {
     private static final int DEFAULT_LIMIT = 10;
     private static final int MAX_LIMIT = 50;
     private static final int MAX_GREETING_CHARS = 120;
+    private static final String BOSS_HOST = "www.zhipin.com";
+    private static final Pattern BOSS_JOB_PATH = Pattern.compile("/job_detail/[A-Za-z0-9_~-]+[.]html");
 
     private final ApplyQueueMapper queueMapper;
     private final ApplyActionLogMapper actionLogMapper;
@@ -76,6 +87,7 @@ public class ApplyQueueServiceImpl implements ApplyQueueService {
     private final GreetingDraftService greetingDraftService;
     private final CollectorApplyClient collector;
     private final ConfirmTokenService confirmTokens;
+    private final ApplicationService applicationService;
 
     // ==================== ① 检索入库 ====================
 
@@ -103,6 +115,19 @@ public class ApplyQueueServiceImpl implements ApplyQueueService {
 
         for (CollectorJobItem job : found) {
             String jobUrl = resolveJobUrl(job);
+            String posting = bossPosting(jobUrl);
+            if (posting != null) {
+                ApplyQueue existing = queueMapper.findByPosting(userId, posting);
+                if (existing != null) {
+                    Long jobId = verifiedJobId(existing);
+                    if (jobId != null) {
+                        associateJob(existing, jobId);
+                    }
+                    items.add(toView(existing, jobId));
+                    continue;
+                }
+                jobUrl = posting;
+            }
             ApplyQueueScorer.Breakdown score = ApplyQueueScorer.score(keyword, expectedCity, expectedSalary,
                     resumeSkills, job.getTitle(), job.getCity(), job.getDistrict(),
                     job.getSalary(), job.getSkills());
@@ -110,7 +135,7 @@ public class ApplyQueueServiceImpl implements ApplyQueueService {
             ApplyQueue row = new ApplyQueue();
             row.setUserId(userId);
             row.setJobUrl(jobUrl);
-            row.setJobId(matchLocalJob(job));
+            row.setJobId(posting == null ? null : queueMapper.findLocalJobId(posting));
             row.setTitle(trimTo(job.getTitle(), 128));
             row.setCompany(trimTo(job.getCompany(), 128));
             row.setCity(trimTo(job.getCity(), 64));
@@ -151,6 +176,78 @@ public class ApplyQueueServiceImpl implements ApplyQueueService {
         return result;
     }
 
+    @Override
+    public ApplyQueueView addJob(Long userId, Long jobId, Long resumeId) {
+        if (jobId == null || jobId <= 0) {
+            throw new IllegalArgumentException("岗位 ID 无效");
+        }
+        JobDetailDTO job = queueMapper.selectLocalJob(jobId);
+        String posting = job == null ? null : bossPosting(job.getSourceUrl());
+        if (posting == null) {
+            throw new IllegalArgumentException("该岗位没有可用的 BOSS 职位链接，可在计划中记录并前往原平台沟通");
+        }
+        ResumeDTO resume = resumeId == null ? null : selectedResume(userId, resumeId);
+        ApplyQueue existing = queueMapper.findByPosting(userId, posting);
+        if (existing != null) {
+            associateJob(existing, jobId);
+            return toView(existing);
+        }
+        if (resume == null) {
+            resume = queueMapper.selectLatestResumeByUserId(userId);
+        }
+        List<String> skills = scoringDataMapper.selectJobSkills(jobId).stream().map(JobSkillRow::getSkillName).toList();
+        ApplyQueueScorer.Breakdown score = ApplyQueueScorer.score("", resume == null ? null : resume.getExpectedCity(),
+                resume == null ? null : resume.getExpectedSalary(), loadResumeSkillNames(resume), job.getTitle(),
+                job.getCity(), null, job.getSalaryRange(), skills);
+        ApplyQueue row = new ApplyQueue();
+        row.setUserId(userId);
+        row.setJobId(jobId);
+        row.setJobUrl(posting);
+        row.setTitle(trimTo(job.getTitle(), 128));
+        row.setCompany(trimTo(job.getCompanyName(), 128));
+        row.setCity(trimTo(job.getCity(), 64));
+        row.setSalary(trimTo(job.getSalaryRange(), 64));
+        row.setPlatform("BOSS");
+        row.setScore(score.total);
+        row.setReason(trimTo(score.reason, 500));
+        row.setHitSkills(join(score.hitSkills));
+        row.setMissSkills(join(score.missSkills));
+        row.setStatus(PENDING);
+        try {
+            queueMapper.insert(row);
+        } catch (DuplicateKeyException e) {
+            existing = queueMapper.findByPosting(userId, posting);
+            if (existing == null) {
+                throw e;
+            }
+            associateJob(existing, jobId);
+            return toView(existing);
+        }
+        record(userId, row.getId(), "ADD_JOB", "jobId=" + jobId);
+        return toView(row);
+    }
+
+    @Override
+    public ApplyQueueView get(Long userId, Long id) {
+        ApplyQueue row = requireOwned(userId, id);
+        return toView(row, verifiedJobId(row));
+    }
+
+    @Override
+    public ApplicationView track(Long userId, Long id, Long matchId) {
+        ApplyQueue row = requireOwned(userId, id);
+        Long jobId = verifiedJobId(row);
+        if (jobId == null) {
+            throw new IllegalArgumentException("该队列岗位尚未关联站内职位，请先在职位页找到对应岗位");
+        }
+        associateJob(row, jobId);
+        ApplicationCreateRequest request = new ApplicationCreateRequest();
+        request.setJobId(jobId);
+        request.setMatchId(matchId);
+        request.setSource(matchId == null ? "MANUAL" : "RECOMMEND");
+        return applicationService.track(userId, request);
+    }
+
     // ==================== ② 列表 / 统计 ====================
 
     @Override
@@ -167,7 +264,7 @@ public class ApplyQueueServiceImpl implements ApplyQueueService {
                 .orderByDesc(ApplyQueue::getScore, ApplyQueue::getCreatedAt, ApplyQueue::getId);
         Page<ApplyQueue> rows = queueMapper.selectPage(new Page<>(p, s), query);
         ApplyQueuePage result = new ApplyQueuePage();
-        result.setRecords(rows.getRecords().stream().map(ApplyQueueServiceImpl::toView).toList());
+        result.setRecords(resolveJobsForViews(rows.getRecords()));
         result.setTotal(rows.getTotal());
         result.setPage(p);
         result.setSize(s);
@@ -207,25 +304,29 @@ public class ApplyQueueServiceImpl implements ApplyQueueService {
         row.setStatus(target);
         queueMapper.updateById(row);
         record(userId, id, APPROVED.equals(target) ? "APPROVE" : "REJECT", before + " -> " + target);
-        return toView(row);
+        return toView(row, verifiedJobId(row));
     }
 
     // ==================== ④ 招呼语起草 / 改写 ====================
 
     @Override
-    public ApplyQueueDraftResponse draft(Long userId, String authorization, Long id) {
+    public ApplyQueueDraftResponse draft(Long userId, String authorization, Long id, Long resumeId) {
         ApplyQueue row = requireOwned(userId, id);
         ApplyQueueDraftResponse response = new ApplyQueueDraftResponse();
+        ResumeDTO resume = resumeId == null ? null : selectedResume(userId, resumeId);
+        Long jobId = verifiedJobId(row);
 
         // 能命中我们库里的岗位 → 复用 T211（同一套事实约束与 Guard，不另起一份口径）。
-        if (row.getJobId() != null) {
-            ResumeDTO resume = queueMapper.selectLatestResumeByUserId(userId);
+        if (jobId != null) {
+            if (resume == null) {
+                resume = queueMapper.selectLatestResumeByUserId(userId);
+            }
             if (resume != null) {
-                GreetingDraftResponse draft = greetingDraftService.draft(authorization, resume, row.getJobId());
+                GreetingDraftResponse draft = greetingDraftService.draft(authorization, resume, jobId);
                 String text = trimTo(draft.getText(), MAX_GREETING_CHARS);
                 row.setGreeting(text);
                 queueMapper.updateById(row);
-                record(userId, id, "DRAFT", "T211 reuse, jobId=" + row.getJobId()
+                record(userId, id, "DRAFT", "T211 reuse, jobId=" + jobId
                         + ", fallback=" + draft.isFallback());
                 response.setGreeting(text);
                 response.setUsedFacts(draft.getUsedFacts() == null ? Collections.emptyList() : draft.getUsedFacts());
@@ -264,7 +365,7 @@ public class ApplyQueueServiceImpl implements ApplyQueueService {
         row.setGreeting(greeting);
         queueMapper.updateById(row);
         record(userId, id, "GREETING_EDIT", "length=" + greeting.codePointCount(0, greeting.length()));
-        return toView(row);
+        return toView(row, verifiedJobId(row));
     }
 
     // ==================== ⑤ 真实发送（唯一的 SENT 写入口） ====================
@@ -363,7 +464,7 @@ public class ApplyQueueServiceImpl implements ApplyQueueService {
         queueMapper.updateById(row);
         log.info("T221 发送结局：userId={}, queueId={}, sent={}, alreadySent={}",
                 userId, id, result.isSent(), result.isAlreadySent());
-        ApplyQueueView view = toView(row);
+        ApplyQueueView view = toView(row, verifiedJobId(row));
         view.setSendNote(sendNote);
         return view;
     }
@@ -408,11 +509,67 @@ public class ApplyQueueServiceImpl implements ApplyQueueService {
         return names;
     }
 
-    private Long matchLocalJob(CollectorJobItem job) {
-        if (job == null || !hasText(job.getTitle())) {
+    private ResumeDTO selectedResume(Long userId, Long resumeId) {
+        ResumeDTO resume = queueMapper.selectOwnedResume(userId, resumeId);
+        if (resume == null) {
+            throw new IllegalArgumentException("所选简历不存在或尚未解析，请重新选择");
+        }
+        return resume;
+    }
+
+    private void associateJob(ApplyQueue row, Long jobId) {
+        if (!jobId.equals(row.getJobId())) {
+            queueMapper.associateJob(row.getUserId(), row.getId(), jobId);
+            row.setJobId(jobId);
+        }
+    }
+
+    private List<ApplyQueueView> resolveJobsForViews(List<ApplyQueue> rows) {
+        List<String> postings = rows.stream().map(row -> bossPosting(row.getJobUrl()))
+                .filter(Objects::nonNull).distinct().toList();
+        Map<String, List<Long>> idsByPosting = new HashMap<>();
+        if (!postings.isEmpty()) {
+            for (JobDetailDTO job : queueMapper.selectLocalPostings(postings)) {
+                idsByPosting.computeIfAbsent(bossPosting(job.getSourceUrl()), ignored -> new ArrayList<>())
+                        .add(job.getId());
+            }
+        }
+        return rows.stream().map(row -> {
+            List<Long> ids = idsByPosting.getOrDefault(bossPosting(row.getJobUrl()), Collections.emptyList());
+            Long jobId = ids.contains(row.getJobId()) ? row.getJobId() : (ids.isEmpty() ? null : ids.get(0));
+            return toView(row, jobId);
+        }).toList();
+    }
+
+    private Long verifiedJobId(ApplyQueue row) {
+        String posting = bossPosting(row.getJobUrl());
+        if (posting == null) {
             return null;
         }
-        return queueMapper.findLocalJobId(trimTo(job.getTitle(), 128), trimTo(job.getCompany(), 128));
+        if (row.getJobId() != null) {
+            JobDetailDTO related = queueMapper.selectLocalJob(row.getJobId());
+            if (related != null && posting.equals(bossPosting(related.getSourceUrl()))) {
+                return row.getJobId();
+            }
+        }
+        return queueMapper.findLocalJobId(posting);
+    }
+
+    private static String bossPosting(String link) {
+        if (!hasText(link)) {
+            return null;
+        }
+        try {
+            URI uri = URI.create(link.strip());
+            String path = uri.getRawPath();
+            if ("https".equals(uri.getScheme()) && BOSS_HOST.equals(uri.getRawAuthority())
+                    && path != null && BOSS_JOB_PATH.matcher(path).matches()) {
+                return "https://" + BOSS_HOST + path;
+            }
+        } catch (IllegalArgumentException ignored) {
+            // 链接格式无法校验时保持未关联。
+        }
+        return null;
     }
 
     /**
@@ -454,6 +611,10 @@ public class ApplyQueueServiceImpl implements ApplyQueueService {
     }
 
     private static ApplyQueueView toView(ApplyQueue row) {
+        return toView(row, row.getJobId());
+    }
+
+    private static ApplyQueueView toView(ApplyQueue row, Long jobId) {
         ApplyQueueView view = new ApplyQueueView();
         view.setId(row.getId());
         view.setTitle(row.getTitle());
@@ -469,7 +630,7 @@ public class ApplyQueueServiceImpl implements ApplyQueueService {
         view.setJobUrl(row.getJobUrl());
         view.setSentAt(row.getSentAt());
         view.setFailReason(row.getFailReason());
-        view.setJobId(row.getJobId());
+        view.setJobId(jobId);
         ApplyQueueScoreDetail detail = ApplyQueueScorer.parseScoreDetail(row.getReason());
         view.setScoreDetail(detail);
         return view;

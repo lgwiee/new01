@@ -2,10 +2,12 @@ package com.smartrecruit.match.mapper;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.smartrecruit.match.entity.ApplyQueue;
+import com.smartrecruit.match.feign.dto.JobDetailDTO;
 import com.smartrecruit.match.feign.dto.ResumeDTO;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
+import org.apache.ibatis.annotations.Update;
 
 import java.util.List;
 import java.util.Map;
@@ -34,19 +36,40 @@ public interface ApplyQueueMapper extends BaseMapper<ApplyQueue> {
             + "ORDER BY sent_at DESC LIMIT 1")
     ApplyQueue findRecentSent(@Param("userId") Long userId, @Param("jobUrl") String jobUrl);
 
-    /**
-     * 采集端岗位能否对上我们库里的岗位（对上才回填 job_id，才能复用 T211 招呼语）。
-     *
-     * <p>只认标题精确相等；公司给了就一起卡，防止同名岗位串台。对不上就返回 null，
-     * 队列里照常展示，只是招呼语走中性模板（零 AI 额度）。
-     */
-    @Select("SELECT id FROM job WHERE title = #{title} "
-            + "AND (#{company} IS NULL OR #{company} = '' OR company_name = #{company}) "
+    @Select("SELECT id, title, company_name, city, salary_range, source_url FROM job WHERE id = #{jobId}")
+    JobDetailDTO selectLocalJob(@Param("jobId") Long jobId);
+
+    @Select("SELECT id FROM job WHERE status = 1 "
+            + "AND BINARY SUBSTRING_INDEX(SUBSTRING_INDEX(source_url, '?', 1), '#', 1) = BINARY #{jobUrl} "
             + "ORDER BY id LIMIT 1")
-    Long findLocalJobId(@Param("title") String title, @Param("company") String company);
+    Long findLocalJobId(@Param("jobUrl") String jobUrl);
+
+    @Select("""
+            <script>
+            SELECT id, source_url FROM job
+            WHERE BINARY SUBSTRING_INDEX(SUBSTRING_INDEX(source_url, '?', 1), '#', 1) IN
+            <foreach collection="postings" item="posting" open="(" separator="," close=")">
+                BINARY #{posting}
+            </foreach>
+            ORDER BY id
+            </script>
+            """)
+    List<JobDetailDTO> selectLocalPostings(@Param("postings") List<String> postings);
+
+    @Select("SELECT * FROM apply_queue WHERE user_id = #{userId} "
+            + "AND BINARY SUBSTRING_INDEX(SUBSTRING_INDEX(job_url, '?', 1), '#', 1) = BINARY #{jobUrl} "
+            + "ORDER BY (status = 'SENT') DESC, id DESC LIMIT 1")
+    ApplyQueue findByPosting(@Param("userId") Long userId, @Param("jobUrl") String jobUrl);
+
+    @Update("UPDATE apply_queue SET job_id = #{jobId} WHERE id = #{queueId} AND user_id = #{userId}")
+    void associateJob(@Param("userId") Long userId, @Param("queueId") Long queueId, @Param("jobId") Long jobId);
 
     /** 当前用户最近一份简历（只需要期望城市/薪资与 resumeId）。没简历时返回 null。 */
     @Select("SELECT id, user_id, full_name, email, phone, summary, expected_city, expected_salary "
             + "FROM resume WHERE user_id = #{userId} ORDER BY id DESC LIMIT 1")
     ResumeDTO selectLatestResumeByUserId(@Param("userId") Long userId);
+
+    @Select("SELECT id, user_id, full_name, email, phone, summary, expected_city, expected_salary "
+            + "FROM resume WHERE user_id = #{userId} AND id = #{resumeId} AND parse_status = 1")
+    ResumeDTO selectOwnedResume(@Param("userId") Long userId, @Param("resumeId") Long resumeId);
 }

@@ -131,7 +131,7 @@ const NOTI_CARD_SIZE = 8
 
 /** 通知类型 → 对应业务页（T70 §B-4）。没有映射的类型只做"标记已读"，不跳空白页。 */
 const NOTIFICATION_TARGETS = {
-  APPLICATION_STALE: '/seeker/applications'
+  APPLICATION_STALE: '/seeker/plan'
 }
 
 const popoverVisible = ref(false)
@@ -276,16 +276,9 @@ const navLinks = [
   { path: '/seeker/home', label: '首页' },
   { path: '/seeker/jobs', label: '职位' },
   { path: '/seeker/match', label: '智能匹配' },
-  { path: '/seeker/applications', label: '我的投递' },
+  { path: '/seeker/plan', label: '计划' },
   { path: '/seeker/stories', label: '经历素材' },
   { path: '/seeker/questions', label: '面试题库' },
-  // T212：求职时间线入口。放在「面试题库」旁边 —— 同属"准备"类，
-  // 一个回答"考什么"，一个回答"什么时候做什么"，连着读才顺。
-  { path: '/seeker/career-map', label: '求职时间线' },
-  // T221：AI 找岗（透明投递队列）。放在「系统能力」之前。
-  { path: '/seeker/apply-queue', label: 'AI 找岗' },
-  // T214 P1-5b：系统能力（MCP 工具清单），紧跟「求职时间线」之后。
-  { path: '/seeker/capabilities', label: '系统能力' },
   { path: '/seeker/resume', label: '简历管理' },
   { path: '/seeker/tools', label: '工具' }
 ]
@@ -338,17 +331,29 @@ const getInitials = (name) => {
       </router-link>
 
       <!-- Navigation Links -->
-      <nav class="navbar__links">
+      <nav class="navbar__links" aria-label="主导航">
         <router-link
           v-for="link in navLinks"
           :key="link.path"
           :to="link.path"
           class="navbar__link"
+          :aria-current="isActive(link.path) ? 'page' : undefined"
           :class="{ 'navbar__link--active': isActive(link.path) }"
         >
           {{ link.label }}
         </router-link>
       </nav>
+
+      <el-dropdown class="navbar__mobile-menu" trigger="click" @command="router.push($event)">
+        <button type="button" class="navbar__menu-button">菜单 <el-icon><ArrowDown /></el-icon></button>
+        <template #dropdown>
+          <el-dropdown-menu aria-label="主导航">
+            <el-dropdown-item v-for="link in navLinks" :key="link.path" :command="link.path">
+              {{ link.label }}
+            </el-dropdown-item>
+          </el-dropdown-menu>
+        </template>
+      </el-dropdown>
 
       <!-- User Menu -->
       <div class="navbar__user">
@@ -518,6 +523,7 @@ const getInitials = (name) => {
   font-weight: 500;
   color: #78716c;
   text-decoration: none;
+  white-space: nowrap;
   border-radius: 8px;
   transition: all 0.2s ease;
 }
@@ -805,13 +811,48 @@ const getInitials = (name) => {
   background: #fafaf9;
 }
 
-@media (max-width: 768px) {
+.navbar__mobile-menu {
+  display: none;
+}
+
+@media (max-width: 1023px) {
   .navbar__links {
     display: none;
   }
 
+  .navbar__mobile-menu {
+    display: inline-flex;
+    margin-left: auto;
+    margin-right: 12px;
+  }
+
+  .navbar__menu-button {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 6px 9px;
+    border: 1px solid #d6d3d1;
+    border-radius: 8px;
+    background: #fff;
+    color: #44403c;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+}
+
+@media (max-width: 768px) {
   .navbar__username {
     display: none;
+  }
+}
+
+@media (max-width: 480px) {
+  .navbar__container {
+    padding-inline: 12px;
+  }
+
+  .navbar__logoText {
+    font-size: 14px;
   }
 }
 </style>

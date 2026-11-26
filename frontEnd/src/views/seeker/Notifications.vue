@@ -264,7 +264,7 @@ onMounted(async () => {
         「{{ currentTabLabel }}」里还没有通知。
         <template v-if="activeCategory === 'all'">
           当投递超过 {{ staleThresholdDays }} 天没有进展、你标注的岗位被核实、或管理员发布公告时，这里会出现提醒
-          —— 想先看看自己的流水线，去<a @click="router.push('/seeker/applications')">「我的投递」</a>。
+          —— 可以在<router-link :to="{ name: 'PlanApplications' }">「计划 · 投递记录」</router-link>查看。
         </template>
         <template v-else>切到「全部」可以看到其它类别的通知。</template>
       </p>

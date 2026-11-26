@@ -24,6 +24,12 @@ public class ApplicationView {
 
     private Long matchId;
 
+    private Long resumeId;
+
+    private Long aiQueueId;
+
+    private String aiQueueStatus;
+
     /** 状态码（7 个之一）。 */
     private String status;
 
@@ -66,4 +72,6 @@ public class ApplicationView {
     private String city;
 
     private String salaryRange;
+
+    private String jobSourceUrl;
 }

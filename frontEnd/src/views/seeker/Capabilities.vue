@@ -31,7 +31,7 @@ const SAMPLES = [
 <template>
   <div class="capabilities">
     <header class="page-head">
-      <h1>系统能力（MCP）</h1>
+      <h2>系统能力（MCP）</h2>
       <p class="sub">
         本系统把能力以 MCP 工具的形式暴露，任何 Agent 宿主都可调用；当前全部为<strong>只读</strong>
       </p>
@@ -67,13 +67,13 @@ const SAMPLES = [
     <!-- ---------- 三块小卡：接入命令 / 环境变量 / 实测结果 ---------- -->
     <section class="cards">
       <article class="info-card">
-        <h2>① 宿主接入命令</h2>
+        <h3>宿主接入命令</h3>
         <p class="card-sub">把下面这行交给支持 stdio MCP 的 Agent 宿主即可注册。</p>
         <pre class="code-block"><code>{{ HOST_COMMAND }}</code></pre>
       </article>
 
       <article class="info-card">
-        <h2>② 环境变量</h2>
+        <h3>环境变量</h3>
         <p class="card-sub">可选；不设置时走默认值，改账号只需换邮箱/口令。</p>
         <ul class="env-list">
           <li v-for="env in ENV_VARS" :key="env.name">
@@ -84,7 +84,7 @@ const SAMPLES = [
       </article>
 
       <article class="info-card">
-        <h2>③ 实测结果</h2>
+        <h3>实测结果</h3>
         <p class="smoke"><span class="smoke__pass">{{ SMOKE_RESULT }}</span></p>
         <ul class="sample-list">
           <li v-for="s in SAMPLES" :key="s.tool">
@@ -98,18 +98,11 @@ const SAMPLES = [
 </template>
 
 <style scoped>
-.capabilities {
-  max-width: 1120px;
-  margin: 0 auto;
-  /* T71 §B：站内页统一 96px 上内边距，避开 64px 固定导航栏 */
-  padding: 96px 24px 64px;
-}
-
 .page-head {
   margin-bottom: 20px;
 }
 
-.page-head h1 {
+.page-head h2 {
   font-size: 26px;
   color: #18181b;
   margin: 0 0 8px;
@@ -227,7 +220,7 @@ const SAMPLES = [
   min-width: 0;
 }
 
-.info-card h2 {
+.info-card h3 {
   font-size: 15px;
   color: #18181b;
   margin: 0 0 6px;

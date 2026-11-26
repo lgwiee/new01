@@ -11,12 +11,16 @@
  * 接口全部来自 api/applyQueue.js；身份由 request.js 的 Authorization 头统一注入，
  * 这里不传也不该传 userId。后端返回的统一信封是 {code,message,data}，故统一用 ok()。
  */
-import { ref, reactive, computed, onMounted } from 'vue'
+import { ref, reactive, computed, onMounted, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus/es/components/message/index.mjs'
 import { sha256HexSync } from '@/utils/sha256'
+import { isBossPosting, planQueryId } from '@/utils/planLinks'
 import {
   searchApplyQueue,
   getApplyQueue,
+  getApplyQueueItem,
+  trackApplyQueueJob,
   getApplyQueueStats,
   updateApplyQueueStatus,
   draftApplyGreeting,
@@ -35,6 +39,11 @@ const STATUS = {
 const statusLabel = (s) => STATUS[s]?.label || s || '未知状态'
 const statusTone = (s) => STATUS[s]?.tone || 'pending'
 const ok = (res) => res?.code === 200
+const route = useRoute()
+const router = useRouter()
+const focusId = computed(() => planQueryId(route.query.queueId))
+const focusResumeId = computed(() => focusId.value ? planQueryId(route.query.resumeId) : undefined)
+const focusMatchId = computed(() => focusId.value ? planQueryId(route.query.matchId) : undefined)
 
 // ---------- ① 检索条 ----------
 const form = reactive({ keyword: 'Java', city: '', limit: 10 })
@@ -50,6 +59,8 @@ const total = ref(0)
 const page = ref(1)
 const pageSize = ref(20)
 const loading = ref(false)
+const listError = ref('')
+let listRequest = 0
 
 const statsCards = computed(() => [
   { key: '', label: '全部', value: Object.values(stats.value).reduce((a, b) => a + b, 0), tone: 'all' },
@@ -116,23 +127,43 @@ async function loadStats () {
 }
 
 async function loadList () {
+  const requestId = ++listRequest
+  const selected = focusId.value
   loading.value = true
+  listError.value = ''
   try {
     const params = { page: page.value, size: pageSize.value }
     if (activeStatus.value) params.status = activeStatus.value
-    const res = await getApplyQueue(params)
+    const res = selected ? await getApplyQueueItem(selected) : await getApplyQueue(params)
+    if (requestId !== listRequest) return
     if (ok(res)) {
-      records.value = res.data?.records || []
-      total.value = res.data?.total || 0
+      records.value = selected ? (res.data?.id ? [res.data] : []) : res.data?.records || []
+      total.value = selected ? records.value.length : res.data?.total || 0
     } else {
-      ElMessage.error(res?.message || '队列加载失败')
+      listError.value = res?.message || '队列加载失败'
     }
   } catch (e) {
-    ElMessage.error('队列加载失败：' + (e?.message || '网络错误'))
+    if (requestId === listRequest) {
+      listError.value = e?.response?.data?.message || '队列加载失败，请重试'
+    }
   } finally {
-    loading.value = false
+    if (requestId === listRequest) {
+      if (listError.value) {
+        records.value = []
+        total.value = 0
+      }
+      loading.value = false
+    }
   }
 }
+
+watch(focusId, () => {
+  activeStatus.value = ''
+  page.value = 1
+  records.value = []
+  total.value = 0
+  loadList()
+})
 
 function reload () {
   loadStats()
@@ -192,7 +223,7 @@ async function handleDraft (row) {
   }
   rowBusy[row.id] = true
   try {
-    const res = await draftApplyGreeting(row.id)
+    const res = await draftApplyGreeting(row.id, String(row.id) === focusId.value ? focusResumeId.value : undefined)
     if (ok(res)) {
       st.text = res.data?.greeting || ''
       st.usedFacts = res.data?.usedFacts || []
@@ -205,6 +236,20 @@ async function handleDraft (row) {
     }
   } catch (e) {
     ElMessage.error('生成招呼语失败：' + (e?.message || '网络错误'))
+  } finally {
+    rowBusy[row.id] = false
+  }
+}
+
+async function openTrackedApplication (row) {
+  if (rowBusy[row.id]) return
+  rowBusy[row.id] = true
+  try {
+    const res = await trackApplyQueueJob(row.id, String(row.id) === focusId.value ? focusMatchId.value : undefined)
+    if (!ok(res) || !res.data?.id) throw new Error(res?.message || '打开投递记录失败')
+    await router.push({ name: 'PlanApplications', query: { applicationId: res.data.id } })
+  } catch (error) {
+    ElMessage.error(error?.response?.data?.message || error.message || '打开投递记录失败')
   } finally {
     rowBusy[row.id] = false
   }
@@ -383,15 +428,17 @@ onMounted(() => {
 <template>
   <div class="apply-queue">
     <header class="page-head">
-      <h1>AI 找岗</h1>
+      <h2>{{ focusId ? '审阅岗位' : 'AI 找岗' }}</h2>
       <p class="sub">
-        AI 只负责检索、打分和起草；<strong>每一次投递都由你当场确认</strong>。
-        为什么排这个位置、将要发出什么，全部摆在你眼前。
+        在这里检索岗位或准备招呼语。<strong>发送前逐条确认。</strong>
+        <span v-if="focusResumeId">本次用匹配时选择的简历生成草稿。</span>
       </p>
+      <router-link v-if="focusId" :to="{ name: 'PlanAiApply' }" class="queue-link">查看完整队列</router-link>
+      <router-link v-else :to="{ name: 'MatchRecommend' }" class="queue-link">去岗位匹配选岗</router-link>
     </header>
 
     <!-- ① 顶部检索条 -->
-    <section class="search-bar">
+    <section v-if="!focusId" class="search-bar">
       <div class="search-bar__fields">
         <label class="field">
           <span>关键词</span>
@@ -418,7 +465,7 @@ onMounted(() => {
     </section>
 
     <!-- ② 统计卡（点卡片即筛选） -->
-    <section class="stats">
+    <section v-if="!focusId" class="stats">
       <button
         v-for="card in statsCards"
         :key="card.key"
@@ -434,13 +481,14 @@ onMounted(() => {
     <!-- ③ 审阅队列 -->
     <section class="queue">
       <header class="queue__head">
-        <h2>审阅队列 <span class="queue__count">{{ total }} 条</span></h2>
-        <span class="queue__sort">按匹配分数降序</span>
+        <h3>审阅队列 <span class="queue__count">{{ total }} 条</span></h3>
+        <span v-if="!focusId" class="queue__sort">按匹配分数降序</span>
       </header>
 
       <p v-if="loading" class="empty">加载中…</p>
+      <p v-else-if="listError" class="empty" role="alert">{{ listError }}</p>
       <p v-else-if="!sortedRecords.length" class="empty">
-        这里还没有岗位。填好上面的关键词，点「开始检索」，AI 找到的岗位会按分数排在这里。
+        {{ focusId ? '这条队列记录无法查看' : '队列中还没有岗位。可以检索，或从职位和匹配详情选岗。' }}
       </p>
 
       <article
@@ -456,7 +504,7 @@ onMounted(() => {
 
           <div class="row__info">
             <div class="row__titleLine">
-              <a v-if="row.jobUrl" :href="row.jobUrl" target="_blank" rel="noopener noreferrer" class="row__title">
+              <a v-if="isBossPosting(row.jobUrl)" :href="row.jobUrl" target="_blank" rel="noopener noreferrer" class="row__title">
                 {{ row.title || '未命名岗位' }}
               </a>
               <span v-else class="row__title">{{ row.title || '未命名岗位' }}</span>
@@ -475,6 +523,13 @@ onMounted(() => {
               <span v-if="!row.hitSkills?.length && !row.missSkills?.length" class="chip chip--plain">暂无技能数据</span>
             </div>
             <p class="reason">{{ row.reason || '暂无推荐说明' }}</p>
+            <div class="queue-job-links">
+              <button v-if="row.jobId" type="button" class="btn btn--ghost" :disabled="!!rowBusy[row.id] || sending"
+                      @click="openTrackedApplication(row)">打开投递记录</button>
+              <router-link v-if="focusResumeId && row.jobId" :to="{
+                name: 'MatchDetail', params: { jobId: row.jobId, resumeId: focusResumeId }
+              }" class="queue-link">查看本次匹配</router-link>
+            </div>
           </div>
 
           <div class="row__actions">
@@ -557,7 +612,7 @@ onMounted(() => {
         </div>
       </article>
 
-      <div v-if="total > pageSize" class="pager">
+      <div v-if="!focusId && total > pageSize" class="pager">
         <el-pagination
           v-model:current-page="page"
           background
@@ -615,17 +670,36 @@ onMounted(() => {
 .apply-queue {
   max-width: 1120px;
   margin: 0 auto;
-  padding: 96px 24px 64px;
+  padding: 24px 24px 64px;
 }
 
 .page-head {
   margin-bottom: 20px;
 }
 
-.page-head h1 {
+.page-head h2 {
   font-size: 26px;
   color: #18181b;
   margin: 0 0 8px;
+}
+
+.queue-link {
+  display: inline-block;
+  margin-top: 8px;
+  color: #9a3412;
+  font-size: 14px;
+}
+
+.queue-job-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-top: 8px;
+}
+
+.queue-job-links .queue-link {
+  margin-top: 0;
 }
 
 .sub {
@@ -763,7 +837,7 @@ onMounted(() => {
   background: #fafaf9;
 }
 
-.queue__head h2 {
+.queue__head h3 {
   font-size: 15px;
   color: #18181b;
   margin: 0;

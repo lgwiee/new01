@@ -15,6 +15,7 @@ import CredibilityLegend from '@/components/business/CredibilityLegend.vue'
 // T190 ①：整页删除后，原本只在整页里的三块搬进弹窗
 import CompanyVerifyPanel from '@/components/business/CompanyVerifyPanel.vue'
 import LinkCheckPanel from '@/components/business/LinkCheckPanel.vue'
+import JobPlanActions from '@/components/business/JobPlanActions.vue'
 // T190 ⑤：展示映射统一到 utils/jobDisplay.js
 // T204 A1：补 sourceFullLabel —— 弹窗「该岗位来自 X」原先直接打印 selectedJob.source（zhilian），
 // 必须走这份全称映射（boss→BOSS 直聘 / zhilian→智联招聘），与已删整页同一张表。
@@ -2005,6 +2006,7 @@ onBeforeUnmount(() => {
                 <div v-else class="detail-apply-row">
                   <span class="detail-apply-note detail-apply-note--muted">该岗位未提供官网链接，无法一键跳转投递</span>
                 </div>
+                <JobPlanActions :job-id="selectedJob.id" :job-url="selectedJob.sourceUrl" />
                 <LinkCheckPanel v-if="linkCheckVisible && selectedJob.sourceUrl"
                                 :url="selectedJob.sourceUrl" auto-check />
 

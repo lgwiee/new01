@@ -21,6 +21,9 @@ public interface ApplicationService {
     /** 把岗位加进流水线；同岗位已存在时拒绝（去重第一层）。 */
     ApplicationView create(Long userId, ApplicationCreateRequest request);
 
+    /** 打开同岗位的既有记录，若尚未入线则新建待投递记录。 */
+    ApplicationView track(Long userId, ApplicationCreateRequest request);
+
     /** 状态切换；非法迁移在这里被拒（P3 的核心校验）。 */
     ApplicationView changeStatus(Long userId, Long applicationId, ApplicationStatusUpdateRequest request);
 

@@ -8,7 +8,7 @@ import { useUserStore } from '@/store/user'
 import { getJobCredibility } from '@/api/job'
 // T104：信任度 L1–L5 解释悬窗（那行可信度提示末尾，图标形态）
 import CredibilityLegend from '@/components/business/CredibilityLegend.vue'
-import { createApplication } from '@/api/application'
+import JobPlanActions from '@/components/business/JobPlanActions.vue'
 // T190: sourceFullLabel 统一到 utils/jobDisplay.js（原与整页那份逐字相同）
 import { sourceFullLabel } from '@/utils/jobDisplay'
 import {
@@ -168,7 +168,7 @@ async function loadFavoriteState() {
     const uid = userStore.userInfo?.id
     if (!uid) return
     const res = await getMatchHistory(uid)
-    const hit = (res?.data || []).find((r) => Number(r.jobId) === jobId)
+    const hit = (res?.data || []).find((r) => Number(r.jobId) === jobId && Number(r.resumeId) === resumeId)
     if (hit) {
       matchId.value = hit.id
       isFavorite.value = hit.isFavorite ?? 0
@@ -243,35 +243,6 @@ const credTip = computed(() => {
 
 function goBack() {
   router.back()
-}
-
-// ==================== T70 §A-2：「立即申请」====================
-/**
- * 「立即申请」原来是一个**没有任何 @click 的死按钮** —— 用户点了毫无反应。
- * 现在真的把当前岗位加进投递流水线（复用 /api/application）。
- *
- * <p>幂等由后端把关：同一岗位重复申请会被拒绝并回一句原因（"已有投递ID=…"），
- * 这里原样显示，不自己编造成功。
- */
-const applying = ref(false)
-const applied = ref(false)
-
-async function applyJob () {
-  if (applying.value || applied.value) return
-  applying.value = true
-  try {
-    const res = await createApplication({ jobId, source: 'MANUAL', note: null })
-    if (res?.code === 200) {
-      applied.value = true
-      ElMessage.success('已加入投递流水线')
-    } else {
-      ElMessage.warning(res?.message || '申请失败')
-    }
-  } catch (e) {
-    ElMessage.error(e?.response?.data?.message || '申请失败')
-  } finally {
-    applying.value = false
-  }
 }
 
 // ==================== AI 增强解读（T16 / P2） ====================
@@ -726,19 +697,9 @@ onMounted(loadDetail)
           </template>
         </div>
 
-        <!--
-          T72 §6：岗位的**官网入口**与**站内详情**入口。
-          原来这里只有「立即申请」（进站内投递流水线），用户想直接去 BOSS/智联
-          的原帖看完整信息、或按对方平台的方式投递，在本页没有任何入口。
-
-          事实（T72 实测）：job.source_url 320 条在招岗位**全部有值**（boss 274 / 智联 46），
-          所以正常情况下这两个入口都会出现；但仍然做判空 —— 空 href 的死按钮比没有按钮更糟。
-          外链一律 target="_blank" + rel="noopener noreferrer"（同 T71 §E 的岗位详情页口径）。
-        -->
         <div class="job-action">
-          <button class="apply-btn" :disabled="applying || applied" @click="applyJob">
-            {{ applied ? '已加入投递流水线' : (applying ? '提交中…' : '立即申请') }}
-          </button>
+          <JobPlanActions :job-id="jobId" :job-url="detail.sourceUrl" :resume-id="resumeId"
+                          :match-id="matchId" :resolve-match-id="ensureMatchId" />
 
           <a v-if="detail.sourceUrl" class="official-btn"
              :href="detail.sourceUrl" target="_blank" rel="noopener noreferrer">
@@ -751,8 +712,7 @@ onMounted(loadDetail)
         </div>
 
         <p v-if="detail.sourceUrl" class="job-action__note">
-          该岗位来自 {{ sourceFullLabel(detail.source) }}，投递在对方官网完成；
-          「立即申请」只是把它记进你本地的投递流水线。
+          该岗位来自 {{ sourceFullLabel(detail.source) }}。「加入投递计划」会保存在站内，正式投递请前往官网。
         </p>
         <p v-else class="job-action__note job-action__note--muted">
           该岗位未提供官网链接，无法一键跳转投递。
@@ -1381,32 +1341,6 @@ onMounted(loadDetail)
   flex-wrap: wrap;
 }
 
-.apply-btn {
-  /* 原来 width:100%，现在是同行多按钮，改为按剩余空间伸展 */
-  flex: 1 1 160px;
-  padding: 14px;
-  background: #f97316;
-  color: #fff;
-  border: none;
-  border-radius: 10px;
-  font-size: 16px;
-  font-weight: 600;
-  cursor: pointer;
-  font-family: inherit;
-  transition: all 0.2s;
-}
-
-.apply-btn:hover {
-  background: #ea580c;
-}
-
-.apply-btn:disabled {
-  opacity: 0.6;
-  cursor: not-allowed;
-}
-
-/* 「去官网投递」：与岗位详情页 T71 §E 同一个动作，所以用同一套橙色描边风格
-   （那边是实心，这边因为要和「立即申请」并排、且不是本页主行动，改成描边以示次要）。 */
 .official-btn {
   display: inline-flex;
   align-items: center;

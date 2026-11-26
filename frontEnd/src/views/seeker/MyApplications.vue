@@ -11,7 +11,7 @@
  * 于是"点了不该点的按钮 → 后端 400 → 用户困惑"这种情况从设计上就不会出现。
  */
 import { ref, reactive, computed, onMounted, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus/es/components/message/index.mjs'
 import {
   getApplications,
@@ -24,8 +24,11 @@ import {
 // T211：打招呼语草稿。只生成、不发送 —— 系统不登录任何招聘平台，也没有"发送"入口。
 import { draftGreeting } from '@/api/match'
 import ResumePicker from '@/components/business/ResumePicker.vue'
+import ApplicationJobLinks from '@/components/business/ApplicationJobLinks.vue'
+import { planQueryId } from '@/utils/planLinks'
 
 const router = useRouter()
+const route = useRoute()
 
 const loading = ref(false)
 const errorMsg = ref('')
@@ -35,6 +38,10 @@ const viewMode = ref('list')
 const options = ref({ statuses: [], sources: [], staleThresholdDays: 14 })
 const applications = ref([])
 const activeStatus = ref('')
+const applicationId = computed(() => planQueryId(route.query.applicationId))
+const visibleApplications = computed(() => applicationId.value
+  ? applications.value.filter(row => String(row.id) === applicationId.value)
+  : applications.value)
 
 const health = ref(null)
 const healthLoading = ref(false)
@@ -151,7 +158,7 @@ const boardColumns = computed(() => options.value.statuses || [])
 const grouped = computed(() => {
   const map = {}
   boardColumns.value.forEach((s) => { map[s.code] = [] })
-  applications.value.forEach((app) => {
+  visibleApplications.value.forEach((app) => {
     const key = app.status
     if (!map[key]) map[key] = []
     map[key].push(app)
@@ -159,7 +166,7 @@ const grouped = computed(() => {
   return map
 })
 
-const totalCount = computed(() => applications.value.length)
+const totalCount = computed(() => visibleApplications.value.length)
 
 // T190: 这段是死代码（全文件零调用点；表格显示的是后端下发的 row.sourceLabel）。
 // 等价实现已收进 utils/jobDisplay.js 的 sourceLabelFromOptions。本单不凭空新增调用，
@@ -186,7 +193,7 @@ async function loadList () {
   loading.value = true
   errorMsg.value = ''
   try {
-    const res = await getApplications(activeStatus.value || undefined)
+    const res = await getApplications(applicationId.value ? undefined : (activeStatus.value || undefined))
     if (res?.code === 200) {
       applications.value = res.data || []
     } else {
@@ -289,6 +296,12 @@ function nextButtonsOf (app) {
     .filter(Boolean)
 }
 
+watch(applicationId, () => {
+  activeStatus.value = ''
+  viewMode.value = 'list'
+  loadList()
+})
+
 onMounted(async () => {
   await loadOptions()
   await loadList()
@@ -299,13 +312,13 @@ onMounted(async () => {
   <div class="my-applications">
     <header class="page-head">
       <div>
-        <h1>我的投递</h1>
+        <h2>投递记录</h2>
         <p class="sub">
           把想投的岗位放进流水线，用状态推进它 —— 共 <b>{{ totalCount }}</b> 条。
         </p>
       </div>
       <div class="head-actions">
-        <el-button-group>
+        <el-button-group v-if="!applicationId">
           <el-button :type="viewMode === 'list' ? 'primary' : 'default'" @click="viewMode = 'list'">
             列表
           </el-button>
@@ -313,7 +326,9 @@ onMounted(async () => {
             看板
           </el-button>
         </el-button-group>
-        <el-button @click="showAdd = true">+ 加入岗位</el-button>
+        <router-link v-if="applicationId" :to="{ name: 'PlanApplications' }" class="plan-link">查看全部投递</router-link>
+        <router-link v-else :to="{ name: 'JobList' }" class="plan-link">去职位页选择岗位</router-link>
+        <el-button v-if="!applicationId" @click="showAdd = true">手动补记岗位</el-button>
         <el-button :loading="loading" @click="loadList">刷新</el-button>
       </div>
     </header>
@@ -326,7 +341,7 @@ onMounted(async () => {
     </el-alert>
 
     <!-- ---------- 健康检查 ---------- -->
-    <section class="panel">
+    <section v-if="!applicationId" class="panel">
       <div class="panel-head">
         <div>
           <h2>流水线体检</h2>
@@ -403,7 +418,7 @@ onMounted(async () => {
     </section>
 
     <!-- ---------- 状态筛选 ---------- -->
-    <div class="filters">
+    <div v-if="!applicationId" class="filters">
       <button
         class="chip"
         :class="{ active: activeStatus === '' }"
@@ -420,12 +435,14 @@ onMounted(async () => {
 
     <!-- ---------- 列表视图 ---------- -->
     <section v-if="viewMode === 'list'" class="panel">
-      <el-table v-loading="loading" :data="applications" style="width: 100%" empty-text="还没有投递，先点「加入岗位」">
+      <el-table v-loading="loading" :data="visibleApplications" style="width: 100%"
+                :empty-text="applicationId ? '这条投递记录无法查看' : '还没有投递记录。可从职位或匹配详情加入计划。'">
         <el-table-column label="岗位" min-width="220">
           <template #default="{ row }">
             <div class="job-cell">
               <span class="job-title">{{ row.jobTitle || `岗位 ${row.jobId}` }}</span>
               <span class="job-sub">{{ row.companyName || '—' }} · {{ row.city || '—' }} · {{ row.salaryRange || '—' }}</span>
+              <ApplicationJobLinks :application="row" />
             </div>
           </template>
         </el-table-column>
@@ -495,6 +512,7 @@ onMounted(async () => {
               >{{ n.label }}</el-button>
             </div>
             <div v-else class="card-terminal">终态</div>
+            <ApplicationJobLinks :application="app" />
           </div>
           <p v-if="!(grouped[col.code] || []).length" class="empty-col">空</p>
         </div>
@@ -579,7 +597,7 @@ onMounted(async () => {
   /* T71 §B：32px → 96px。导航栏是 position:fixed（底边 64/65px），
      原先这个上内边距只有 32px ⇒ 标题「我的投递」的 top=32 被盖住 33px（实测）。
      96px 与 JobList.vue 的 .page-header 取同一个值，不新造数值。 */
-  padding: 96px 24px 64px;
+  padding: 24px 24px 64px;
 }
 
 .page-head {
@@ -590,10 +608,14 @@ onMounted(async () => {
   margin-bottom: 20px;
 }
 
-.page-head h1 {
+.page-head h2 {
   font-size: 26px;
   color: #18181b;
   margin: 0 0 6px;
+}
+
+.plan-link {
+  color: #9a3412;
 }
 
 .sub {

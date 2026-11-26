@@ -90,6 +90,15 @@ public class ApplicationController {
                 () -> Result.success(applicationService.create(userId, request)));
     }
 
+    @PostMapping("/track")
+    public Result<ApplicationView> track(
+            @RequestBody ApplicationCreateRequest request,
+            @RequestHeader(value = JwtUtils.HEADER_NAME, required = false) String authorization) {
+        Long userId = resolveUserId(authorization);
+        return userId == null ? Result.error(ResultCode.UNAUTHORIZED)
+                : Result.success(applicationService.track(userId, request));
+    }
+
     /**
      * 切换状态 —— 状态机校验在这里生效。
      *

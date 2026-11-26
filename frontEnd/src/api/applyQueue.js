@@ -26,6 +26,14 @@ export const searchApplyQueue = (payload) =>
 export const getApplyQueue = (params = {}) =>
   request.get('/apply/queue', { params })
 
+export const getApplyQueueItem = (id) => request.get(`/apply/queue/${id}`)
+
+export const addJobToApplyQueue = (jobId, resumeId) =>
+  request.post(`/apply/queue/jobs/${jobId}`, undefined, { params: { resumeId } })
+
+export const trackApplyQueueJob = (id, matchId) =>
+  request.post(`/apply/queue/${id}/track`, undefined, { params: { matchId } })
+
 /** 顶部统计卡 */
 export const getApplyQueueStats = () =>
   request.get('/apply/queue/stats')
@@ -35,8 +43,8 @@ export const updateApplyQueueStatus = (id, status) =>
   request.patch(`/apply/queue/${id}`, { status })
 
 /** 生成 / 重生成招呼语（命中系统内岗位时复用 T211） */
-export const draftApplyGreeting = (id) =>
-  request.post(`/apply/queue/${id}/draft`, undefined, { timeout: SLOW_TIMEOUT })
+export const draftApplyGreeting = (id, resumeId) =>
+  request.post(`/apply/queue/${id}/draft`, undefined, { timeout: SLOW_TIMEOUT, params: { resumeId } })
 
 /** 用户在行内改写招呼语（≤120 字） */
 export const updateApplyGreeting = (id, greeting) =>

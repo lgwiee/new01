@@ -36,6 +36,7 @@ import com.smartrecruit.match.service.ai.MatchExplainAssistant;
 import com.smartrecruit.match.service.rule.RuleAdviceGenerator;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
@@ -122,21 +123,13 @@ public class MatchServiceImpl implements MatchService {
         // 不借《修 bug》之名顺手改掉一个未被点名的端点契约。
         ResumeDTO resume = requireResume(request.getResumeId());
 
-        // 检查是否已存在匹配记录
-        MatchRecord existRecord = matchRecordMapper.selectByUserAndJob(
-                request.getUserId(), request.getJobId());
-
+        MatchResponse calcResult = calculateMatch(request, resume);
+        MatchRecord existRecord = matchRecordMapper.selectByUserResumeAndJob(
+                request.getUserId(), request.getResumeId(), request.getJobId());
         if (existRecord != null) {
-            // 更新
-            MatchResponse calcResult = calculateMatch(request, resume);
-            existRecord.setMatchScore(calcResult.getMatchScore());
-            existRecord.setScoreDetail(calcResult.getScoreDetail());
-            matchRecordMapper.updateById(existRecord);
-            return convertToResponse(existRecord);
+            return updateSavedMatch(existRecord, calcResult);
         }
 
-        // 新建
-        MatchResponse calcResult = calculateMatch(request, resume);
         MatchRecord record = new MatchRecord();
         record.setUserId(request.getUserId());
         record.setResumeId(request.getResumeId());
@@ -145,8 +138,24 @@ public class MatchServiceImpl implements MatchService {
         record.setScoreDetail(calcResult.getScoreDetail());
         record.setIsFavorite(0);
         record.setIsIgnored(0);
-        matchRecordMapper.insert(record);
+        try {
+            matchRecordMapper.insert(record);
+        } catch (DuplicateKeyException e) {
+            MatchRecord concurrent = matchRecordMapper.selectByUserResumeAndJob(
+                    request.getUserId(), request.getResumeId(), request.getJobId());
+            if (concurrent == null) {
+                throw e;
+            }
+            return updateSavedMatch(concurrent, calcResult);
+        }
 
+        return convertToResponse(record);
+    }
+
+    private MatchResponse updateSavedMatch(MatchRecord record, MatchResponse score) {
+        record.setMatchScore(score.getMatchScore());
+        record.setScoreDetail(score.getScoreDetail());
+        matchRecordMapper.updateScore(record.getId(), record.getMatchScore(), record.getScoreDetail());
         return convertToResponse(record);
     }
 

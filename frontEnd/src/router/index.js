@@ -20,10 +20,30 @@ const routes = [
         component: () => import('@/views/seeker/JobList.vue')
       },
       {
-        // T221：AI 找岗（透明投递队列）。AI 检索/打分/起草，逐条由用户确认后才真实发送。
+        path: 'seeker/plan',
+        component: () => import('@/views/seeker/Plan.vue'),
+        children: [
+          {
+            path: '',
+            name: 'PlanApplications',
+            component: () => import('@/views/seeker/MyApplications.vue')
+          },
+          {
+            path: 'ai-apply',
+            name: 'PlanAiApply',
+            component: () => import('@/views/seeker/ApplyQueue.vue')
+          },
+          {
+            path: 'career',
+            name: 'PlanCareer',
+            component: () => import('@/views/seeker/CareerMap.vue')
+          }
+        ]
+      },
+      {
         path: 'seeker/apply-queue',
         name: 'ApplyQueue',
-        component: () => import('@/views/seeker/ApplyQueue.vue')
+        redirect: to => ({ name: 'PlanAiApply', query: to.query, hash: to.hash })
       },
       {
         // T190: 整页 JobDetail.vue 已删除，卡片弹窗是唯一实现。
@@ -54,10 +74,9 @@ const routes = [
         component: () => import('@/views/seeker/Profile.vue')
       },
       {
-        // T16/P3 求职管理面：投递流水线（列表 + 看板 + 状态切换 + 体检）
         path: 'seeker/applications',
         name: 'MyApplications',
-        component: () => import('@/views/seeker/MyApplications.vue')
+        redirect: to => ({ name: 'PlanApplications', query: to.query, hash: to.hash })
       },
       {
         // T16/P3 求职管理面：经历素材库（STAR，面向在校生）
@@ -72,18 +91,14 @@ const routes = [
         component: () => import('@/views/seeker/QuestionBank.vue')
       },
       {
-        // T212：求职时间线（12 条路径 × 9 个阶段的静态知识表，零接口）。
-        // 与「面试题库」相邻：一个管"怎么考"，一个管"什么时候该做什么"。
         path: 'seeker/career-map',
         name: 'CareerMap',
-        component: () => import('@/views/seeker/CareerMap.vue')
+        redirect: to => ({ name: 'PlanCareer', query: to.query, hash: to.hash })
       },
       {
-        // T214 P1-5b：系统能力清单（MCP 工具）。静态页，数据取自 utils/capabilities.js，
-        // 与 MCP Server 的 TOOLS 通过对拍脚本校验，防止页面/服务端漂移。
         path: 'seeker/capabilities',
         name: 'Capabilities',
-        component: () => import('@/views/seeker/Capabilities.vue')
+        redirect: to => ({ name: 'Tools', query: { ...to.query, tab: 'mcp' }, hash: to.hash })
       },
       {
         // T67 §C：站内通知（铃铛入口 + 列表 + 标记已读）

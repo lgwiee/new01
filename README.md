@@ -112,17 +112,19 @@ E:\ds\boss-preflight.ps1        # 采集前硬门：cookie 四件套 / bridge �
 |---|---|
 | [docs/01-系统架构与设计.md](docs/01-系统架构与设计.md) | 模块职责、关键链路、评测口径、设计取舍 |
 | [docs/02-本地部署与运维.md](docs/02-本地部署与运维.md) | 依赖、启动、配置、**8 个高频故障与修法** |
-| [docs/03-接口清单.md](docs/03-接口清单.md) | 160 个接口（方法/路径/鉴权），自动生成（`python tools/gen_api_doc.py`） |
+| [docs/03-接口清单.md](docs/03-接口清单.md) | 接口方法、路径与鉴权，自动生成（`python tools/gen_api_doc.py`） |
 | [docs/prompts/](docs/prompts/README.md) | AI 提示词资产（结构门 / 结构化解析 / 简历诊断 / 匹配理由 / 招呼语草稿） |
 | [tools/mcp_server/](tools/mcp_server/tsg_mcp_server.py) | MCP Server（3 个只读工具，零依赖 stdio；冒烟 `python tools/mcp_server/mcp_smoke.py`） |
 
-### 前端新增页面（2026-11）
+### 求职端入口
 
 | 路由 | 说明 |
 |---|---|
-| `/seeker/career-map` | 求职时间线：12 条路径 × 9 个阶段（静态知识表） |
-| `/seeker/capabilities` | 系统能力（MCP 工具清单：入参/出参/权限） |
-| 岗位详情弹窗 | 「诊断我的简历」（技能覆盖率）+「相关面试题」；投递弹窗「生成打招呼语」（只生成不发送） |
+| `/seeker/plan` | 计划，包含投递记录、AI 投递与求职规划。投递记录展示同一岗位的 AI 队列状态。 |
+| `/seeker/plan/ai-apply` | 逐条审阅和准备招呼语。由匹配详情进入时携带当前简历，可返回同一岗位的匹配或打开投递记录。 |
+| `/seeker/plan/career` | 求职时间线，12 条路径 × 9 个阶段。 |
+| `/seeker/tools` | 采集工具、链接安全检查和 MCP 清单。MCP 可以通过 `?tab=mcp` 直达。 |
+| 岗位与匹配详情 | 按岗位 ID 加入投递计划。可用的 BOSS 岗位可以进入 AI 投递，已有记录会复用。 |
 
 ## 7. 评测口径（只认这一套）
 

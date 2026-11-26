@@ -13,6 +13,7 @@ import com.smartrecruit.match.dto.ApplyQueueSendRequest;
 import com.smartrecruit.match.dto.ApplyQueueStats;
 import com.smartrecruit.match.dto.ApplyQueueStatusRequest;
 import com.smartrecruit.match.dto.ApplyQueueView;
+import com.smartrecruit.match.dto.ApplicationView;
 import com.smartrecruit.match.service.ApplyQueueService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -27,7 +28,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * T221 透明投递队列接口（设计文档 §2 的全部 7 个端点）。
+ * 透明投递队列和库内岗位的联动接口。
  *
  * <p><b>身份纪律</b>：userId 只从 Authorization 解析，请求体里没有也不接受 userId。
  *
@@ -78,6 +79,32 @@ public class ApplyQueueController {
         return Result.success(applyQueueService.stats(userId));
     }
 
+    @GetMapping("/{id}")
+    public Result<ApplyQueueView> get(
+            @PathVariable("id") Long id,
+            @RequestHeader(value = JwtUtils.HEADER_NAME, required = false) String authorization) {
+        Long userId = TokenAuth.userId(authorization);
+        return userId == null ? TokenAuth.unauthorized() : Result.success(applyQueueService.get(userId, id));
+    }
+
+    @PostMapping("/jobs/{jobId}")
+    public Result<ApplyQueueView> addJob(
+            @PathVariable("jobId") Long jobId,
+            @RequestParam(value = "resumeId", required = false) Long resumeId,
+            @RequestHeader(value = JwtUtils.HEADER_NAME, required = false) String authorization) {
+        Long userId = TokenAuth.userId(authorization);
+        return userId == null ? TokenAuth.unauthorized() : Result.success(applyQueueService.addJob(userId, jobId, resumeId));
+    }
+
+    @PostMapping("/{id}/track")
+    public Result<ApplicationView> track(
+            @PathVariable("id") Long id,
+            @RequestParam(value = "matchId", required = false) Long matchId,
+            @RequestHeader(value = JwtUtils.HEADER_NAME, required = false) String authorization) {
+        Long userId = TokenAuth.userId(authorization);
+        return userId == null ? TokenAuth.unauthorized() : Result.success(applyQueueService.track(userId, id, matchId));
+    }
+
     @PatchMapping("/{id}")
     public Result<ApplyQueueView> changeStatus(
             @PathVariable("id") Long id,
@@ -93,12 +120,13 @@ public class ApplyQueueController {
     @PostMapping("/{id}/draft")
     public Result<ApplyQueueDraftResponse> draft(
             @PathVariable("id") Long id,
+            @RequestParam(value = "resumeId", required = false) Long resumeId,
             @RequestHeader(value = JwtUtils.HEADER_NAME, required = false) String authorization) {
         Long userId = TokenAuth.userId(authorization);
         if (userId == null) {
             return TokenAuth.unauthorized();
         }
-        return Result.success(applyQueueService.draft(userId, authorization, id));
+        return Result.success(applyQueueService.draft(userId, authorization, id, resumeId));
     }
 
     @PatchMapping("/{id}/greeting")

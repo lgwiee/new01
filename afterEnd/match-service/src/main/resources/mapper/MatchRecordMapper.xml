@@ -10,8 +10,8 @@
         SELECT * FROM match_record WHERE resume_id = #{resumeId} ORDER BY created_at DESC
     </select>
 
-    <select id="selectByUserAndJob" resultType="com.smartrecruit.match.entity.MatchRecord">
-        SELECT * FROM match_record WHERE user_id = #{userId} AND job_id = #{jobId} LIMIT 1
+    <select id="selectByUserResumeAndJob" resultType="com.smartrecruit.match.entity.MatchRecord">
+        SELECT * FROM match_record WHERE user_id = #{userId} AND resume_id = #{resumeId} AND job_id = #{jobId}
     </select>
 
 </mapper>

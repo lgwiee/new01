@@ -6,6 +6,7 @@ import com.smartrecruit.match.entity.Application;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
+import org.apache.ibatis.annotations.Update;
 
 import java.util.List;
 
@@ -23,19 +24,24 @@ import java.util.List;
 @Mapper
 public interface ApplicationMapper extends BaseMapper<Application> {
 
-    /** 某用户全部投递 + 岗位摘要，按"最近有动作"倒序。 */
-    @Select("SELECT a.*, j.title AS job_title, j.company_name AS company_name, "
-            + "j.city AS city, j.salary_range AS salary_range "
+    String VIEW_SELECT = "SELECT a.*, j.title AS job_title, j.company_name AS company_name, "
+            + "j.city AS city, j.salary_range AS salary_range, j.source_url AS job_source_url, m.resume_id, "
+            + "q.id AS ai_queue_id, q.status AS ai_queue_status "
             + "FROM application a LEFT JOIN job j ON j.id = a.job_id "
-            + "WHERE a.user_id = #{userId} "
+            + "LEFT JOIN match_record m ON m.id = a.match_id AND m.user_id = a.user_id AND m.job_id = a.job_id "
+            + "LEFT JOIN apply_queue q ON q.id = (SELECT chosen.id FROM apply_queue chosen "
+            + "WHERE chosen.user_id = a.user_id AND chosen.job_id = a.job_id "
+            + "AND BINARY SUBSTRING_INDEX(SUBSTRING_INDEX(chosen.job_url, '?', 1), '#', 1) "
+            + "= BINARY SUBSTRING_INDEX(SUBSTRING_INDEX(j.source_url, '?', 1), '#', 1) "
+            + "ORDER BY (chosen.status = 'SENT') DESC, chosen.id DESC LIMIT 1) ";
+
+    /** 某用户全部投递 + 岗位摘要，按"最近有动作"倒序。 */
+    @Select(VIEW_SELECT + "WHERE a.user_id = #{userId} "
             + "ORDER BY a.updated_at DESC, a.id DESC")
     List<ApplicationView> selectViewsByUserId(@Param("userId") Long userId);
 
     /** 单条投递 + 岗位摘要（状态变更后回显用）。 */
-    @Select("SELECT a.*, j.title AS job_title, j.company_name AS company_name, "
-            + "j.city AS city, j.salary_range AS salary_range "
-            + "FROM application a LEFT JOIN job j ON j.id = a.job_id "
-            + "WHERE a.id = #{id}")
+    @Select(VIEW_SELECT + "WHERE a.id = #{id}")
     ApplicationView selectViewById(@Param("id") Long id);
 
     /**
@@ -46,6 +52,13 @@ public interface ApplicationMapper extends BaseMapper<Application> {
      */
     @Select("SELECT * FROM application WHERE user_id = #{userId} AND job_id = #{jobId} ORDER BY id")
     List<Application> selectByUserAndJob(@Param("userId") Long userId, @Param("jobId") Long jobId);
+
+    @Select("SELECT EXISTS(SELECT 1 FROM match_record WHERE id = #{matchId} AND user_id = #{userId} AND job_id = #{jobId})")
+    boolean ownsMatch(@Param("userId") Long userId, @Param("jobId") Long jobId, @Param("matchId") Long matchId);
+
+    @Update("UPDATE application SET match_id = #{matchId}, updated_at = updated_at "
+            + "WHERE id = #{id} AND user_id = #{userId} AND match_id IS NULL")
+    void linkMatch(@Param("id") Long id, @Param("userId") Long userId, @Param("matchId") Long matchId);
 
     /** 某用户全部投递原始行（健康检查在内存里判非法值/超期，避免把状态码写进 SQL）。 */
     @Select("SELECT * FROM application WHERE user_id = #{userId} ORDER BY id")

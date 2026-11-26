@@ -62,7 +62,7 @@ const isNowStage = (i) => i === activeStage.value
 <template>
   <div class="career-map">
     <header class="page-head">
-      <h1>求职时间线</h1>
+      <h2>求职时间线</h2>
       <p class="sub">从大一到毕业，12 条路径在每个阶段该做什么</p>
     </header>
 
@@ -137,14 +137,14 @@ const isNowStage = (i) => i === activeStage.value
   margin: 0 auto;
   /* 与 QuestionBank / MyApplications 一致：固定导航栏 64px 高，
      上内边距压到 96px 让首个标题不被盖住。 */
-  padding: 96px 24px 64px;
+  padding: 24px 24px 64px;
 }
 
 .page-head {
   margin-bottom: 18px;
 }
 
-.page-head h1 {
+.page-head h2 {
   font-size: 26px;
   color: #18181b;
   margin: 0 0 6px;

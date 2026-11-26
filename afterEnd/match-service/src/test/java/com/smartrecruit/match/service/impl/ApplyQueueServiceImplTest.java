@@ -12,13 +12,19 @@ import com.smartrecruit.match.dto.ApplyQueueSearchRequest;
 import com.smartrecruit.match.dto.ApplyQueueSendRequest;
 import com.smartrecruit.match.dto.ApplyQueueStatusRequest;
 import com.smartrecruit.match.dto.ApplyQueueView;
+import com.smartrecruit.match.dto.ApplicationView;
+import com.smartrecruit.match.dto.ApplicationCreateRequest;
+import com.smartrecruit.match.dto.GreetingDraftResponse;
 import com.smartrecruit.match.entity.ApplyActionLog;
 import com.smartrecruit.match.entity.ApplyQueue;
+import com.smartrecruit.match.feign.dto.JobDetailDTO;
+import com.smartrecruit.match.feign.dto.ResumeDTO;
 import com.smartrecruit.match.idempotency.ConfirmTokenService;
 import com.smartrecruit.match.mapper.ApplyActionLogMapper;
 import com.smartrecruit.match.mapper.ApplyQueueMapper;
 import com.smartrecruit.match.mapper.ScoringDataMapper;
 import com.smartrecruit.match.service.GreetingDraftService;
+import com.smartrecruit.match.service.ApplicationService;
 import com.smartrecruit.match.support.GreetingFingerprint;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.BeforeEach;
@@ -38,8 +44,11 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -61,6 +70,7 @@ class ApplyQueueServiceImplTest {
     @Mock private ScoringDataMapper scoringDataMapper;
     @Mock private GreetingDraftService greetingDraftService;
     @Mock private CollectorApplyClient collector;
+    @Mock private ApplicationService applicationService;
 
     private ConfirmTokenService tokens;
     private ApplyQueueServiceImpl service;
@@ -69,7 +79,7 @@ class ApplyQueueServiceImplTest {
     void setUp() {
         tokens = new ConfirmTokenService(TEST_SECRET);
         service = new ApplyQueueServiceImpl(queueMapper, actionLogMapper, scoringDataMapper,
-                greetingDraftService, collector, tokens);
+                greetingDraftService, collector, tokens, applicationService);
     }
 
     private ApplyQueue approvedRow() {
@@ -83,6 +93,102 @@ class ApplyQueueServiceImplTest {
         row.setScore(82);
         row.setReason("技能=32/40;薪资=20/20;城市=20/20;标题=10/20|命中 Java");
         return row;
+    }
+
+    @Test
+    void addsTheSelectedLocalJobWithoutSearchingOrSending() {
+        JobDetailDTO job = job("https://www.zhipin.com/job_detail/abc.html?track=fixture");
+        when(queueMapper.selectLocalJob(21L)).thenReturn(job);
+        doAnswer(call -> {
+            ApplyQueue row = call.getArgument(0);
+            row.setId(QUEUE_ID);
+            assertThat(row.getJobId()).isEqualTo(21L);
+            assertThat(row.getStatus()).isEqualTo("PENDING");
+            assertThat(row.getJobUrl()).isEqualTo("https://www.zhipin.com/job_detail/abc.html");
+            return 1;
+        }).when(queueMapper).insert(any(ApplyQueue.class));
+
+        assertThat(service.addJob(USER_ID, 21L, null).getId()).isEqualTo(QUEUE_ID);
+        verifyNoInteractions(collector, applicationService);
+    }
+
+    @Test
+    void reusesTheExistingSamePostingAndKeepsItsStatus() {
+        ApplyQueue queued = approvedRow();
+        queued.setJobId(21L);
+        when(queueMapper.selectLocalJob(21L)).thenReturn(job(queued.getJobUrl()));
+        when(queueMapper.findByPosting(USER_ID, queued.getJobUrl())).thenReturn(queued);
+
+        assertThat(service.addJob(USER_ID, 21L, null).getStatus()).isEqualTo("APPROVED");
+        verify(queueMapper, never()).insert(any(ApplyQueue.class));
+        verifyNoInteractions(collector, applicationService);
+    }
+
+    @Test
+    void refusesToUseAnotherUsersResumeForTheDraft() {
+        when(queueMapper.selectById(QUEUE_ID)).thenReturn(approvedRow());
+
+        assertThatThrownBy(() -> service.draft(USER_ID, "fixture", QUEUE_ID, 35L))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("简历");
+        verifyNoInteractions(greetingDraftService, collector);
+    }
+
+    @Test
+    void usesTheResumeFromTheCurrentMatch() {
+        ApplyQueue queued = approvedRow();
+        queued.setJobId(21L);
+        ResumeDTO resume = new ResumeDTO();
+        resume.setId(35L);
+        GreetingDraftResponse draft = new GreetingDraftResponse();
+        draft.setText("你好，我有 Java 开发经验。");
+        when(queueMapper.selectById(QUEUE_ID)).thenReturn(queued);
+        when(queueMapper.selectLocalJob(21L)).thenReturn(job(queued.getJobUrl()));
+        when(queueMapper.selectOwnedResume(USER_ID, 35L)).thenReturn(resume);
+        when(greetingDraftService.draft("fixture", resume, 21L)).thenReturn(draft);
+
+        assertThat(service.draft(USER_ID, "fixture", QUEUE_ID, 35L).getGreeting()).isEqualTo(draft.getText());
+        verify(queueMapper, never()).selectLatestResumeByUserId(USER_ID);
+        verifyNoInteractions(collector);
+    }
+
+    @Test
+    void trackUsesOnlyTheVerifiedPostingAndDoesNotInventApplicationStatus() {
+        ApplyQueue queued = approvedRow();
+        queued.setJobId(21L);
+        queued.setStatus("SENT");
+        when(queueMapper.selectById(QUEUE_ID)).thenReturn(queued);
+        when(queueMapper.selectLocalJob(21L)).thenReturn(job(queued.getJobUrl()));
+        when(applicationService.track(eq(USER_ID), any(ApplicationCreateRequest.class))).thenReturn(new ApplicationView());
+
+        service.track(USER_ID, QUEUE_ID, null);
+
+        var request = ArgumentCaptor.forClass(ApplicationCreateRequest.class);
+        verify(applicationService).track(eq(USER_ID), request.capture());
+        assertThat(request.getValue().getJobId()).isEqualTo(21L);
+        assertThat(request.getValue().getStatus()).isNull();
+        verifyNoInteractions(collector);
+    }
+
+    @Test
+    void legacyQueueRecordCanBeLinkedOnceItsPostingIsInTheCatalog() {
+        ApplyQueue queued = approvedRow();
+        when(queueMapper.selectById(QUEUE_ID)).thenReturn(queued);
+        when(queueMapper.findLocalJobId(queued.getJobUrl())).thenReturn(21L);
+
+        assertThat(service.get(USER_ID, QUEUE_ID).getJobId()).isEqualTo(21L);
+        service.track(USER_ID, QUEUE_ID, null);
+
+        verify(queueMapper).associateJob(USER_ID, QUEUE_ID, 21L);
+        verifyNoInteractions(collector);
+    }
+
+    private static JobDetailDTO job(String url) {
+        JobDetailDTO job = new JobDetailDTO();
+        job.setId(21L);
+        job.setTitle("Java 开发");
+        job.setCompanyName("远山科技");
+        job.setSourceUrl(url);
+        return job;
     }
 
     @Test

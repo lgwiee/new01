@@ -82,26 +82,42 @@ public class ApplicationServiceImpl implements ApplicationService {
 
     @Override
     public ApplicationView create(Long userId, ApplicationCreateRequest request) {
+        return createOrFind(userId, request, false);
+    }
+
+    @Override
+    public ApplicationView track(Long userId, ApplicationCreateRequest request) {
+        return createOrFind(userId, request, true);
+    }
+
+    private ApplicationView createOrFind(Long userId, ApplicationCreateRequest request, boolean reuseExisting) {
         if (request == null || request.getJobId() == null) {
             throw new IllegalArgumentException("jobId 不能为空");
         }
         if (applicationMapper.countJob(request.getJobId()) == 0) {
             throw new IllegalArgumentException("岗位不存在：jobId=" + request.getJobId());
         }
+        Long matchId = request.getMatchId();
+        if (reuseExisting && matchId != null && !applicationMapper.ownsMatch(userId, request.getJobId(), matchId)) {
+            throw new IllegalArgumentException("匹配记录与当前用户或岗位不一致");
+        }
 
         // ---- 去重第一层：同岗位已在线内，直接拒绝并告诉用户在改哪一条 ----
         List<Application> existing = applicationMapper.selectByUserAndJob(userId, request.getJobId());
         if (existing != null && !existing.isEmpty()) {
+            if (reuseExisting) {
+                return trackedView(existing.get(0), matchId);
+            }
             throw alreadyInPipeline(existing.get(0));
         }
 
-        ApplicationStatus status = resolveInitialStatus(request.getStatus());
+        ApplicationStatus status = reuseExisting ? ApplicationStatus.PENDING : resolveInitialStatus(request.getStatus());
         ApplicationSource source = resolveSource(request.getSource());
 
         Application app = new Application();
         app.setUserId(userId);
         app.setJobId(request.getJobId());
-        app.setMatchId(request.getMatchId());
+        app.setMatchId(matchId);
         app.setStatus(status.getCode());
         app.setSource(source.getCode());
         app.setNote(request.getNote());
@@ -123,12 +139,22 @@ public class ApplicationServiceImpl implements ApplicationService {
                 // 冲突但不是"同用户同岗位"：说明撞的是别的约束，如实抛给上层，不要误报"已存在"
                 throw e;
             }
+            if (reuseExisting) {
+                return trackedView(conflicted.get(0), matchId);
+            }
             log.info("并发投递被唯一键拦下：userId={} jobId={}，返回与串行重复一致的提示（T223）",
                     userId, request.getJobId());
             throw alreadyInPipeline(conflicted.get(0));
         }
         log.info("投递入线：userId={} jobId={} applicationId={} status={} source={}",
                 userId, app.getJobId(), app.getId(), status.getCode(), source.getCode());
+        return decorate(applicationMapper.selectViewById(app.getId()));
+    }
+
+    private ApplicationView trackedView(Application app, Long matchId) {
+        if (matchId != null && app.getMatchId() == null) {
+            applicationMapper.linkMatch(app.getId(), app.getUserId(), matchId);
+        }
         return decorate(applicationMapper.selectViewById(app.getId()));
     }
 
