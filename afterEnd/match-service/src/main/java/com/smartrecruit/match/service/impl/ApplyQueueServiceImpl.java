@@ -441,7 +441,12 @@ public class ApplyQueueServiceImpl implements ApplyQueueService {
     /** 「滕女士：方便发一份你的简历过来吗」—— 姓名在前，页面按首个「：」拆开加粗。 */
     private static String inboundSummary(CollectorInboundItem item) {
         String peer = trim(item.getPeerName());
+        // 会话气泡的 innerText 常带换行（多行消息），摘要里压成单空格 —— 前端是一行小字，
+        // 留换行会把行高撑开；这不是改内容，只是同一个句子换个写法。
         String last = trim(item.getLastMessage());
+        if (last != null) {
+            last = last.replaceAll("\\s*\\R\\s*", " ").trim();
+        }
         String summary;
         if (hasText(peer) && hasText(last)) {
             summary = peer + "：" + last;
