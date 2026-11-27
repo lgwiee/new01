@@ -2,6 +2,7 @@ package com.smartrecruit.match.service.impl;
 
 import com.smartrecruit.common.enums.ApplicationSource;
 import com.smartrecruit.common.enums.ApplicationStatus;
+import com.smartrecruit.match.dto.AiLandingResult;
 import com.smartrecruit.match.dto.ApplicationCreateRequest;
 import com.smartrecruit.match.dto.ApplicationHealthReport;
 import com.smartrecruit.match.dto.ApplicationStatusUpdateRequest;
@@ -57,6 +58,8 @@ public class ApplicationServiceImpl implements ApplicationService {
     public static final int STALE_THRESHOLD_DAYS = 14;
 
     private final ApplicationMapper applicationMapper;
+    /** T229：AI 找岗发送成功后的落库（岗位 + 投递记录，同事务）。 */
+    private final AiApplicationLandingService aiLanding;
 
     @Override
     public List<ApplicationView> list(Long userId, String statusFilter) {
@@ -156,6 +159,16 @@ public class ApplicationServiceImpl implements ApplicationService {
             applicationMapper.linkMatch(app.getId(), app.getUserId(), matchId);
         }
         return decorate(applicationMapper.selectViewById(app.getId()));
+    }
+
+    /**
+     * T229：AI 找岗发送成功后的落库入口。全部逻辑在 {@link AiApplicationLandingService} 的
+     * 一个事务里（校验 SENT → 岗位落库 → 回填队列 job_id → upsert 投递记录），
+     * 这里只做转发 —— 规则与幂等语义见接口注释。
+     */
+    @Override
+    public AiLandingResult landSentApplication(Long userId, Long queueId, boolean alreadySent) {
+        return aiLanding.landSent(userId, queueId, alreadySent);
     }
 
     @Override
@@ -423,9 +436,18 @@ public class ApplicationServiceImpl implements ApplicationService {
             return ApplicationSource.defaultSource();
         }
         ApplicationSource source = ApplicationSource.of(raw);
+        if (source == ApplicationSource.AI) {
+            // T229：AI 这个来源代表"招呼语真的经采集端发出去了"，只能由发送成功后的自动落库写入。
+            // 手动补记时选它，会往"AI 挑的岗位是不是更容易进面试"这个指标里掺假数据。
+            throw new IllegalArgumentException("来源「AI 投递」不能手动选择：它只由 AI 找岗发送成功后自动记录"
+                    + "；手动可选：" + ApplicationSource.manualSources().stream()
+                    .map(ApplicationSource::getCode).collect(Collectors.joining(", ")));
+        }
         if (source == null) {
+            // 列"合法取值"时同样不含 AI —— 否则报错里写着"AI 合法"，照着传又会被上面那条拒绝。
             throw new IllegalArgumentException("来源渠道不合法：" + raw
-                    + "；合法取值：" + String.join(", ", ApplicationSource.codes()));
+                    + "；合法取值：" + ApplicationSource.manualSources().stream()
+                    .map(ApplicationSource::getCode).collect(Collectors.joining(", ")));
         }
         return source;
     }

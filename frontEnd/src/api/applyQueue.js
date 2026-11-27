@@ -4,7 +4,7 @@ import request from './request'
  * 慢接口专用超时（95s）：后端 CollectorApplyClient 的读超时是 90s。
  * 全局 request.js 只有 10s，直接复用会把"后端仍在处理"误报成前端超时 ——
  * 尤其是 send：后端可能已经真的发出去了，页面却显示失败，用户一重试就撞 24h 去重。
- * 只有 search / draft / send 三个会碰采集端或 AI 的接口带它，列表类仍走全局 10s。
+ * 只有 search / draft / send / inbound sync 四个会碰采集端或 AI 的接口带它，列表类仍走全局 10s。
  */
 const SLOW_TIMEOUT = 95000
 
@@ -22,11 +22,23 @@ const SLOW_TIMEOUT = 95000
 export const searchApplyQueue = (payload) =>
   request.post('/apply/queue/search', payload, { timeout: SLOW_TIMEOUT })
 
-/** 列表：按 score DESC；status / batchId 可选 */
+/** 列表：已评分在前、未评分沉底，其后 score DESC；status / batchId / source 可选（source: SEARCH | INBOUND） */
 export const getApplyQueue = (params = {}) =>
   request.get('/apply/queue', { params })
 
 export const getApplyQueueItem = (id) => request.get(`/apply/queue/${id}`)
+
+/**
+ * T230：拉一次「谁来找我」（主动找上门的会话）并落进队列。
+ *
+ * 后端会调采集端逐个打开会话（每条约 1~2 秒），所以同样走慢超时。
+ * 这个接口**只读会话、只写队列表**，不会发送任何消息；回复仍然只有 sendApplyQueue 一条路。
+ * 返回 {found, created, updated, unchanged, skipped, at, items}。
+ *
+ * @param {number} [limit] 最多看几条会话（1~20，后端默认 10）
+ */
+export const syncApplyInbound = (limit) =>
+  request.post('/apply/inbound/sync', undefined, { timeout: SLOW_TIMEOUT, params: limit ? { limit } : undefined })
 
 export const addJobToApplyQueue = (jobId, resumeId) =>
   request.post(`/apply/queue/jobs/${jobId}`, undefined, { params: { resumeId } })

@@ -24,6 +24,7 @@ import java.util.Map;
  * <ul>
  *   <li>搜索：{@code GET /api/jobs/search?query=&city=&page=1&count=N}（采集端既有端点）</li>
  *   <li>发送：{@code POST /api/apply/send}（设计文档 §3 新增端点，由 DSH 在 Python 侧实现）</li>
+ *   <li>T230 主动找来的会话：{@code POST /api/apply/inbound/sync}（只读，由 DSH 在 Python 侧实现）</li>
  * </ul>
  *
  * <p><b>中文编码</b>沿用 admin/job 两个服务踩过坑后确定的写法：先 encode 成纯 ASCII，
@@ -40,6 +41,8 @@ public class CollectorApplyClient {
 
     private static final String SEARCH_PATH = "/api/jobs/search";
     private static final String SEND_PATH = "/api/apply/send";
+    /** T230：拉「谁来找我」（采集端只读端点，由 DSH 在 Python 侧实现）。 */
+    private static final String INBOUND_PATH = "/api/apply/inbound/sync";
 
     private final RestClient restClient;
     private final String baseUrl;
@@ -119,8 +122,65 @@ public class CollectorApplyClient {
         }
     }
 
+    /**
+     * T230：拉「谁来找我」—— 会话列表里对方的姓名/公司/岗位/薪资/城市 + 最后一句。
+     *
+     * <p>采集端契约（{@code api_server.py#apply_inbound_sync}，只读，不发送、不新建会话）：
+     * <pre>
+     *   POST /api/apply/inbound/sync   {"limit": 10, "withJobUrl": true}
+     *   200  {"ok": true,  "count": N, "items": [...], "at": "yyyy-MM-dd HH:mm:ss"}
+     *   502  {"ok": false, "reason": "读取会话失败: …", "items": []}
+     *   503  {"ok": false, "reason": "采集端未配置已启动浏览器的调试端口"}
+     * </pre>
+     * item：{@code peerName / company / role / lastMessage / at / jobTitle / salary / city / jobUrl}，
+     * 单条读取失败时是 {@code {"error": "...", "index": n}}（会被跳过）。
+     *
+     * <p><b>和 send 一样用 exchange 而不是 retrieve()</b>：502/503 的人话原因在响应体里，
+     * retrieve 遇非 2xx 直接抛，会把"采集端没起"误报成一句看不懂的 HTTP 错误。
+     *
+     * <p><b>失败就抛，不返回空列表</b>：空列表和"没拉到"在 service 里是同一条路（不落库），
+     * 但页面上必须能区分"没有人找我"和"采集端没开"—— 所以这里抛带原因的异常。
+     */
+    public List<CollectorInboundItem> inbound(int limit) {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("limit", limit);
+        payload.put("withJobUrl", true);
+        log.info("T230 调采集端拉取「谁来找我」：limit={}", limit);
+        try {
+            return restClient.post()
+                    .uri(baseUrl + INBOUND_PATH)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(payload)
+                    .exchange((request, response) -> {
+                        int status = response.getStatusCode().value();
+                        String raw = response.getBody() == null ? ""
+                                : new String(response.getBody().readAllBytes(), StandardCharsets.UTF_8);
+                        Map<String, Object> body;
+                        try {
+                            body = objectMapper.readValue(raw,
+                                    new com.fasterxml.jackson.core.type.TypeReference<Map<String, Object>>() { });
+                        } catch (Exception e) {
+                            body = null;
+                        }
+                        String reason = body == null ? null : str(body.get("reason"));
+                        boolean ok = status == 200 && body != null && Boolean.TRUE.equals(body.get("ok"));
+                        if (!ok) {
+                            String why = hasText(reason) ? reason
+                                    : "采集端返回 HTTP " + status + (raw.isBlank() ? "" : "：" + abbreviate(raw, 160));
+                            throw new IllegalStateException(why);
+                        }
+                        Object items = body.get("items");
+                        return items instanceof List<?> list ? CollectorInboundItem.parse(list) : Collections.emptyList();
+                    });
+        } catch (ResourceAccessException e) {
+            // 断网 / 采集端没起：人话 + 抛出（不落库、不假装"没人找我"）。
+            throw new IllegalStateException("未收到采集端回执，请先确认采集端已启动", e);
+        }
+    }
+
     /** 只接受经会话回读或本地发送记录确认的回执。 */
     SendResult interpret(int status, String raw) {
+
         Map<String, Object> body;
         try {
             body = objectMapper.readValue(raw, new com.fasterxml.jackson.core.type.TypeReference<Map<String, Object>>() { });

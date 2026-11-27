@@ -26,6 +26,25 @@ public interface ApplyQueueMapper extends BaseMapper<ApplyQueue> {
     @Select("SELECT status, COUNT(*) AS cnt FROM apply_queue WHERE user_id = #{userId} GROUP BY status")
     List<Map<String, Object>> countByStatus(@Param("userId") Long userId);
 
+    /** T230 两个分组的角标：按来源计数（不分状态）。老库没跑 DDL 时这一句会报错，所以 DDL 必须先行。 */
+    @Select("SELECT source, COUNT(*) AS cnt FROM apply_queue WHERE user_id = #{userId} GROUP BY source")
+    List<Map<String, Object>> countBySource(@Param("userId") Long userId);
+
+    /**
+     * T230「冲突即更新」：同一会话再次被拉到时，刷新最后一句、把来源升为 INBOUND、刷新时间。
+     *
+     * <p>只碰这三样，<b>不碰 status / score / greeting</b> —— 用户已经通过、跳过、发过的结论不能被同步抹掉。
+     *
+     * <p>{@code NOT (inbound_summary <=> #{summary})}：NULL 安全比较，<b>最后一句没变就一行都不写</b>。
+     * 这是"重复 sync 不重复"的第二层：第一层是 {@code uk_user_url} 挡住重复插入，
+     * 这一层保证重复调用不产生无意义的更新（时间戳也不会被白白刷新）。
+     * 只有 SEARCH 行第一次被对方联系时，才会因为 summary 从 NULL 变成有值而命中。
+     */
+    @Update("UPDATE apply_queue SET inbound_summary = #{summary}, source = 'INBOUND', created_at = NOW() "
+            + "WHERE id = #{queueId} AND user_id = #{userId} AND NOT (inbound_summary <=> #{summary})")
+    int touchInbound(@Param("userId") Long userId, @Param("queueId") Long queueId,
+                     @Param("summary") String summary);
+
     /**
      * 24 小时去重：同用户同链接是否已经成功发过（§3 采集端也会挡一道，这里先挡）。
      *

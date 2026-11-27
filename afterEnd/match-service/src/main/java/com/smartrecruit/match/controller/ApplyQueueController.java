@@ -14,6 +14,7 @@ import com.smartrecruit.match.dto.ApplyQueueStats;
 import com.smartrecruit.match.dto.ApplyQueueStatusRequest;
 import com.smartrecruit.match.dto.ApplyQueueView;
 import com.smartrecruit.match.dto.ApplicationView;
+import com.smartrecruit.match.dto.AiLandingResult;
 import com.smartrecruit.match.service.ApplyQueueService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -59,6 +60,7 @@ public class ApplyQueueController {
     public Result<ApplyQueuePage> list(
             @RequestParam(value = "status", required = false) String status,
             @RequestParam(value = "batchId", required = false) String batchId,
+            @RequestParam(value = "source", required = false) String source,
             @RequestParam(value = "page", defaultValue = "1") int page,
             @RequestParam(value = "size", defaultValue = "20") int size,
             @RequestHeader(value = JwtUtils.HEADER_NAME, required = false) String authorization) {
@@ -66,7 +68,7 @@ public class ApplyQueueController {
         if (userId == null) {
             return TokenAuth.unauthorized();
         }
-        return Result.success(applyQueueService.list(userId, status, batchId, page, size));
+        return Result.success(applyQueueService.list(userId, status, batchId, source, page, size));
     }
 
     @GetMapping("/stats")
@@ -153,5 +155,22 @@ public class ApplyQueueController {
             return TokenAuth.unauthorized();
         }
         return Result.success(applyQueueService.send(userId, id, request));
+    }
+
+    /**
+     * T229 对账补记：把一条已发送的队列行落成投递记录（幂等）。
+     *
+     * <p>不碰采集端、不发任何东西 —— 给本单上线前就已 SENT 的行、以及人工对账改成 SENT 的行补记用。
+     * 身份仍只来自 Authorization；队列行不是 SENT 会被拒绝（{@code code=400}），不产生投递记录。
+     */
+    @PostMapping("/{id}/sync-application")
+    public Result<AiLandingResult> syncApplication(
+            @PathVariable("id") Long id,
+            @RequestHeader(value = JwtUtils.HEADER_NAME, required = false) String authorization) {
+        Long userId = TokenAuth.userId(authorization);
+        if (userId == null) {
+            return TokenAuth.unauthorized();
+        }
+        return Result.success(applyQueueService.syncApplication(userId, id));
     }
 }

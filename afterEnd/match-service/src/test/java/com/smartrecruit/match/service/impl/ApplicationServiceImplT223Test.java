@@ -36,7 +36,8 @@ class ApplicationServiceImplT223Test {
     @BeforeEach
     void setUp() {
         mapper = mock(ApplicationMapper.class);
-        service = new ApplicationServiceImpl(mapper);
+        // T229 起构造器多一个 AI 落库服务；T223 这些用例不经过它，传 null 即可（T229 的用例另有测试类）。
+        service = new ApplicationServiceImpl(mapper, null);
         given(mapper.countJob(JOB_ID)).willReturn(1);
     }
 

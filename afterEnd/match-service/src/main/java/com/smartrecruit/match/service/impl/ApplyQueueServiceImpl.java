@@ -5,7 +5,9 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.smartrecruit.common.exception.BusinessException;
 import com.smartrecruit.common.result.ResultCode;
 import com.smartrecruit.match.client.CollectorApplyClient;
+import com.smartrecruit.match.client.CollectorInboundItem;
 import com.smartrecruit.match.client.CollectorJobItem;
+import com.smartrecruit.match.dto.ApplyInboundSyncResult;
 import com.smartrecruit.match.dto.ApplyQueueDraftResponse;
 import com.smartrecruit.match.dto.ApplyQueueGreetingRequest;
 import com.smartrecruit.match.dto.ApplyQueuePage;
@@ -17,6 +19,8 @@ import com.smartrecruit.match.dto.ApplyQueueStats;
 import com.smartrecruit.match.dto.ApplyQueueStatusRequest;
 import com.smartrecruit.match.dto.ApplyQueueView;
 import com.smartrecruit.match.dto.ApplicationCreateRequest;
+import com.smartrecruit.match.dto.AiApplicationResult;
+import com.smartrecruit.match.dto.AiLandingResult;
 import com.smartrecruit.match.dto.ApplicationView;
 import com.smartrecruit.match.dto.GreetingDraftResponse;
 import com.smartrecruit.match.entity.ApplyActionLog;
@@ -32,6 +36,7 @@ import com.smartrecruit.match.scoring.model.JobSkillRow;
 import com.smartrecruit.match.service.ApplicationService;
 import com.smartrecruit.match.service.ApplyQueueService;
 import com.smartrecruit.match.service.GreetingDraftService;
+import com.smartrecruit.match.support.BossPostings;
 import com.smartrecruit.match.support.GreetingFingerprint;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -41,7 +46,6 @@ import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
-import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeParseException;
@@ -53,7 +57,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
-import java.util.regex.Pattern;
 
 /**
  * T221 审阅队列实现。
@@ -75,11 +78,34 @@ public class ApplyQueueServiceImpl implements ApplyQueueService {
     static final String SENT = "SENT";
     static final String FAILED = "FAILED";
 
+    /** T230 来源。 */
+    static final String SEARCH = "SEARCH";
+    static final String INBOUND = "INBOUND";
+
+    private static final int DEFAULT_INBOUND_LIMIT = 10;
+    /** 每条会话采集端要打开一次（约 1~2 秒）再抓一次岗位链接，20 条已经贴近 90s 读超时，不放更宽。 */
+    private static final int MAX_INBOUND_LIMIT = 20;
+
+    /**
+     * T230 列表排序：已评分在前、未评分沉底；其后才是 score DESC。
+     *
+     * <p><b>为什么必须排在 SQL 里而不是查出来再用 Java 排</b>：列表是分页的 ——
+     * 未评分行若按 score 混在第 1 页，会把本该在前面的已评分行挤到第 2 页，页内排序救不回来。
+     *
+     * <p>括号里的表达式必须与 {@link ApplyQueueScorer#isScored} 同口径
+     * （reason 以「技能=」开头 **且** hit/miss 不全空）。改一处就要改另一处，由
+     * {@code ApplyQueueScorerT230Test} 两头对钉。
+     */
+    static final String ORDER_BY_SCORED_FIRST = "ORDER BY (reason LIKE '技能=%' "
+            + "AND (COALESCE(hit_skills,'') <> '' OR COALESCE(miss_skills,'') <> '')) DESC,"
+            + "score DESC,created_at DESC,id DESC";
+
+    /** 无岗位链接的会话用这个前缀合成稳定键（同 {@link #resolveJobUrl} 的 {@code synthetic:} 约定）。 */
+    private static final String INBOUND_KEY_PREFIX = "inbound:";
+
     private static final int DEFAULT_LIMIT = 10;
     private static final int MAX_LIMIT = 50;
     private static final int MAX_GREETING_CHARS = 120;
-    private static final String BOSS_HOST = "www.zhipin.com";
-    private static final Pattern BOSS_JOB_PATH = Pattern.compile("/job_detail/[A-Za-z0-9_~-]+[.]html");
 
     private final ApplyQueueMapper queueMapper;
     private final ApplyActionLogMapper actionLogMapper;
@@ -141,6 +167,7 @@ public class ApplyQueueServiceImpl implements ApplyQueueService {
             row.setCity(trimTo(job.getCity(), 64));
             row.setSalary(trimTo(job.getSalary(), 64));
             row.setPlatform("BOSS");
+            row.setSource(SEARCH);
             row.setScore(score.total);
             row.setReason(trimTo(score.reason, 500));
             row.setHitSkills(join(score.hitSkills));
@@ -252,16 +279,18 @@ public class ApplyQueueServiceImpl implements ApplyQueueService {
 
     @Override
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
-    public ApplyQueuePage list(Long userId, String status, String batchId, int page, int size) {
+    public ApplyQueuePage list(Long userId, String status, String batchId, String source, int page, int size) {
         int p = Math.max(1, page);
         int s = size < 1 ? 20 : Math.min(size, 100);
         String statusFilter = emptyToNull(status);
         String batchIdFilter = emptyToNull(batchId);
+        String sourceFilter = sourceFilter(source);
         LambdaQueryWrapper<ApplyQueue> query = new LambdaQueryWrapper<ApplyQueue>()
                 .eq(ApplyQueue::getUserId, userId)
                 .eq(StringUtils.hasLength(statusFilter), ApplyQueue::getStatus, statusFilter)
                 .eq(StringUtils.hasLength(batchIdFilter), ApplyQueue::getBatchId, batchIdFilter)
-                .orderByDesc(ApplyQueue::getScore, ApplyQueue::getCreatedAt, ApplyQueue::getId);
+                .eq(StringUtils.hasLength(sourceFilter), ApplyQueue::getSource, sourceFilter)
+                .last(ORDER_BY_SCORED_FIRST);
         Page<ApplyQueue> rows = queueMapper.selectPage(new Page<>(p, s), query);
         ApplyQueuePage result = new ApplyQueuePage();
         result.setRecords(resolveJobsForViews(rows.getRecords()));
@@ -269,6 +298,12 @@ public class ApplyQueueServiceImpl implements ApplyQueueService {
         result.setPage(p);
         result.setSize(s);
         return result;
+    }
+
+    /** source 大小写不敏感；与 status 同口径 —— 乱传的值过滤出 0 行，不报错也不当成"不过滤"。 */
+    private static String sourceFilter(String source) {
+        String value = emptyToNull(source);
+        return value == null ? null : value.toUpperCase(java.util.Locale.ROOT);
     }
 
     @Override
@@ -285,7 +320,187 @@ public class ApplyQueueServiceImpl implements ApplyQueueService {
                 default -> { /* 未知状态不进统计卡，但记录照常显示 */ }
             }
         }
+        for (Map<String, Object> row : queueMapper.countBySource(userId)) {
+            int count = row.get("cnt") instanceof Number n ? n.intValue() : 0;
+            if (SEARCH.equals(String.valueOf(row.get("source")))) {
+                stats.setSearchCount(count);
+            } else if (INBOUND.equals(String.valueOf(row.get("source")))) {
+                stats.setInboundCount(count);
+            }
+        }
         return stats;
+    }
+
+    // ==================== ②b INBOUND：主动找上门的会话（T230） ====================
+
+    @Override
+    public ApplyInboundSyncResult syncInbound(Long userId, Integer limit) {
+        int n = limit == null ? DEFAULT_INBOUND_LIMIT : limit;
+        if (n < 1 || n > MAX_INBOUND_LIMIT) {
+            throw new IllegalArgumentException("拉取数量必须在 1~" + MAX_INBOUND_LIMIT + " 之间");
+        }
+        List<CollectorInboundItem> found;
+        try {
+            found = collector.inbound(n);
+        } catch (RuntimeException e) {
+            // 采集端没开 / 读会话失败：一行都不写，但把"试过且失败"留下，别让它看起来像"没人找我"。
+            record(userId, null, "INBOUND_SYNC_FAIL", trimTo(String.valueOf(e.getMessage()), 400));
+            throw e;
+        }
+
+        ApplyInboundSyncResult result = new ApplyInboundSyncResult();
+        result.setFound(found.size());
+        List<ApplyQueueView> views = new ArrayList<>();
+        // 简历只在真要打分时才读一次（大多数 INBOUND 命不中库内岗位，根本用不上）。
+        InboundContext context = new InboundContext();
+
+        for (CollectorInboundItem item : found) {
+            if (hasText(item.getError())) {
+                // 采集端逐条读会话，单条超时不影响整批 —— 但要数出来，别让用户以为"就只有这么多人找我"。
+                result.setSkipped(result.getSkipped() + 1);
+                log.warn("T230 采集端未读到第 {} 条会话：{}", item.getIndex(), trimTo(item.getError(), 200));
+                continue;
+            }
+            String key = inboundKey(item);
+            if (key == null) {
+                // 既没抓到岗位链接、又切不出对方和岗位名 —— 没有任何稳定标识，无法幂等，只能不收。
+                result.setSkipped(result.getSkipped() + 1);
+                continue;
+            }
+            String summary = inboundSummary(item);
+            ApplyQueue existing = queueMapper.findByPosting(userId, key);
+            if (existing == null) {
+                ApplyQueue row = buildInboundRow(userId, item, key, context);
+                try {
+                    queueMapper.insert(row);
+                    result.setCreated(result.getCreated() + 1);
+                    views.add(toView(row, row.getJobId()));
+                    continue;
+                } catch (DuplicateKeyException e) {
+                    // 并发同步撞唯一键：按"已存在"处理，不新建第二行。
+                    existing = queueMapper.selectOne(new LambdaQueryWrapper<ApplyQueue>()
+                            .eq(ApplyQueue::getUserId, userId)
+                            .eq(ApplyQueue::getJobUrl, key)
+                            .last("LIMIT 1"));
+                    if (existing == null) {
+                        log.warn("T230 唯一键冲突但没查到原行，跳过该会话：userId={}, key={}", userId, trimTo(key, 80));
+                        result.setSkipped(result.getSkipped() + 1);
+                        continue;
+                    }
+                }
+            }
+            // 冲突即更新：只刷最后一句 + 来源 + 时间，status 一个字不动。
+            if (queueMapper.touchInbound(userId, existing.getId(), summary) > 0) {
+                existing.setInboundSummary(summary);
+                existing.setSource(INBOUND);
+                result.setUpdated(result.getUpdated() + 1);
+            } else {
+                result.setUnchanged(result.getUnchanged() + 1);
+            }
+            views.add(toView(existing, verifiedJobId(existing)));
+        }
+        result.setItems(views);
+
+        record(userId, null, "INBOUND_SYNC", "found=" + result.getFound() + ", new=" + result.getCreated()
+                + ", updated=" + result.getUpdated() + ", unchanged=" + result.getUnchanged()
+                + ", skipped=" + result.getSkipped());
+        log.info("T230 「谁来找我」同步完成：userId={}, found={}, new={}, updated={}, unchanged={}, skipped={}",
+                userId, result.getFound(), result.getCreated(), result.getUpdated(),
+                result.getUnchanged(), result.getSkipped());
+        return result;
+    }
+
+    /**
+     * 会话的幂等键。
+     *
+     * <p>抓到了 BOSS 岗位链接 → 用归一化后的链接（与检索入库同一个键，所以我搜过的岗位
+     * 若对方也来找了我，会落到同一行上）。没抓到 → 用「对方 + 公司 + 岗位」合成
+     * {@code inbound:<uuid>}：{@code uk_user_url} 对 NULL 不去重，直接留空会让同一个会话
+     * 每同步一次多一行。
+     *
+     * @return 键；三样信息都没有时返回 null（无法幂等，调用方跳过）
+     */
+    private static String inboundKey(CollectorInboundItem item) {
+        String posting = bossPosting(item.getJobUrl());
+        if (posting != null) {
+            return posting;
+        }
+        String peer = trim(item.getPeerName());
+        String title = trim(item.getJobTitle());
+        if (!hasText(peer) && !hasText(title)) {
+            return null;
+        }
+        String seed = peer + "|" + trim(item.getCompany()) + "|" + title;
+        return INBOUND_KEY_PREFIX + UUID.nameUUIDFromBytes(seed.getBytes(StandardCharsets.UTF_8));
+    }
+
+    /** 「滕女士：方便发一份你的简历过来吗」—— 姓名在前，页面按首个「：」拆开加粗。 */
+    private static String inboundSummary(CollectorInboundItem item) {
+        String peer = trim(item.getPeerName());
+        String last = trim(item.getLastMessage());
+        String summary;
+        if (hasText(peer) && hasText(last)) {
+            summary = peer + "：" + last;
+        } else {
+            summary = hasText(peer) ? peer : (last == null ? "" : last);
+        }
+        return trimTo(summary, 255);
+    }
+
+    /** 一次同步内的懒加载缓存：简历与简历技能最多各读一次，且只在真要打分时才读。 */
+    private static final class InboundContext {
+        private boolean loaded;
+        private ResumeDTO resume;
+        private List<String> resumeSkills = Collections.emptyList();
+    }
+
+    /** 组装一条新的 INBOUND 行。有技能数据才打分；没有就是「未评分」（score=0 + 未评分 reason）。 */
+    private ApplyQueue buildInboundRow(Long userId, CollectorInboundItem item, String key, InboundContext ctx) {
+        String posting = key.startsWith(INBOUND_KEY_PREFIX) ? null : key;
+        Long jobId = posting == null ? null : queueMapper.findLocalJobId(posting);
+        List<String> skills = new ArrayList<>(item.getSkills());
+        if (skills.isEmpty() && jobId != null) {
+            // 采集端不回技能：岗位链接命中库内岗位时，技能从我们自己的 job_skill 里取。
+            skills = scoringDataMapper.selectJobSkills(jobId).stream()
+                    .map(JobSkillRow::getSkillName).filter(ApplyQueueServiceImpl::hasText).toList();
+        }
+        String title = hasText(item.getJobTitle()) ? trimTo(item.getJobTitle(), 128)
+                : "与" + (hasText(item.getPeerName()) ? item.getPeerName().trim() : "对方") + "的沟通";
+
+        ApplyQueue row = new ApplyQueue();
+        row.setUserId(userId);
+        row.setSource(INBOUND);
+        row.setPlatform("BOSS");
+        row.setStatus(PENDING);
+        row.setJobUrl(key);
+        row.setJobId(jobId);
+        row.setTitle(title);
+        // 对方公司为空时退而显示对方职位（如「人事主管」），别让这一行看起来什么信息都没有。
+        row.setCompany(trimTo(hasText(item.getCompany()) ? item.getCompany() : item.getRole(), 128));
+        row.setCity(trimTo(item.getCity(), 64));
+        row.setSalary(trimTo(item.getSalary(), 64));
+        row.setInboundSummary(inboundSummary(item));
+
+        if (skills.isEmpty()) {
+            // 没技能就不评分：score=0，reason 用未评分文案（不以「技能=」开头，isScored 自然判 false）。
+            row.setScore(0);
+            row.setReason(ApplyQueueScorer.UNSCORED_REASON);
+            return row;
+        }
+        if (!ctx.loaded) {
+            ctx.loaded = true;
+            ctx.resume = queueMapper.selectLatestResumeByUserId(userId);
+            ctx.resumeSkills = loadResumeSkillNames(ctx.resume);
+        }
+        ApplyQueueScorer.Breakdown score = ApplyQueueScorer.score("",
+                ctx.resume == null ? null : ctx.resume.getExpectedCity(),
+                ctx.resume == null ? null : ctx.resume.getExpectedSalary(),
+                ctx.resumeSkills, title, item.getCity(), null, item.getSalary(), skills);
+        row.setScore(score.total);
+        row.setReason(trimTo(score.reason, 500));
+        row.setHitSkills(join(score.hitSkills));
+        row.setMissSkills(join(score.missSkills));
+        return row;
     }
 
     // ==================== ③ 通过 / 跳过 ====================
@@ -345,7 +560,9 @@ public class ApplyQueueServiceImpl implements ApplyQueueService {
         response.setGreeting(text);
         response.setUsedFacts(splitSkills(row.getHitSkills()));
         response.setFallback(true);
-        response.setNote("该岗位尚未命中系统内岗位，已用命中技能生成中性招呼语；可以直接修改后再发送。");
+        response.setNote(INBOUND.equals(row.getSource())
+                ? "这条会话的岗位尚未命中系统内岗位，已用中性模板生成回复；可以直接修改后再发送。"
+                : "该岗位尚未命中系统内岗位，已用命中技能生成中性招呼语；可以直接修改后再发送。");
         return response;
     }
 
@@ -386,6 +603,13 @@ public class ApplyQueueServiceImpl implements ApplyQueueService {
                     "必须携带确认弹窗中展示的文案（greeting）与文案指纹（greetingHash）");
         }
 
+        // 闸门 4 前移（T229）：请求体自洽是**纯请求级**校验，没必要先读库。
+        // 顺序理由：请求本身就不成立时，连"这条队列记录存在吗"都不该去查 ——
+        // 少一次 DB 往返，也让"闸门在读库之前"这条约束成立。
+        if (!GreetingFingerprint.matches(snapshot, snapshotHash)) {
+            throw new IllegalArgumentException("文案指纹与文案不一致，请重新打开确认弹窗后再发送");
+        }
+
         ApplyQueue row = requireOwned(userId, id);
         // 闸门 3：必须先「通过」。FAILED 允许重试，但重试仍要走这一步和上面的确认。
         if (!APPROVED.equals(row.getStatus()) && !FAILED.equals(row.getStatus())) {
@@ -398,12 +622,6 @@ public class ApplyQueueServiceImpl implements ApplyQueueService {
             throw new IllegalArgumentException("该岗位没有可用链接，不能发送");
         }
 
-        // 闸门 4（T222 ②）：请求体自洽 —— greetingHash 必须就是 greeting 的 SHA-256。
-        // 这一步挡的是"文本在传输/组装环节被改了但指纹没跟着改"（前端 bug、手写脚本、
-        // 中间代理改写 body），与闸门 5 的"文本和库里那份不一样"是两件事，都要有。
-        if (!GreetingFingerprint.matches(snapshot, snapshotHash)) {
-            throw new IllegalArgumentException("文案指纹与文案不一致，请重新打开确认弹窗后再发送");
-        }
         // 闸门 5（T222 ②）：与库内当前 greeting **trim 后逐字一致**。
         // 不一致说明用户看到的那份已经过期（典型路径：先开弹窗、又在行内点了「生成招呼语」
         // 重新起草，库里的文本当场被换掉，而弹窗还是旧的）——
@@ -464,9 +682,67 @@ public class ApplyQueueServiceImpl implements ApplyQueueService {
         queueMapper.updateById(row);
         log.info("T221 发送结局：userId={}, queueId={}, sent={}, alreadySent={}",
                 userId, id, result.isSent(), result.isAlreadySent());
+        // T229：已发送（含 409「24h 已发过」对账）→ 自动落投递记录：外部岗位先落 job 表、
+        // 回填队列 job_id，再 upsert 一条 已投递/AI 的投递记录。FAILED 不走这里。
+        // 落库失败不能把发送结果带崩 —— 招呼语已经发出去了是既成事实，失败只提示并留痕（见 landAfterSent）。
+        String landNote = SENT.equals(row.getStatus())
+                ? landAfterSent(userId, row, result.isAlreadySent()) : null;
         ApplyQueueView view = toView(row, verifiedJobId(row));
-        view.setSendNote(sendNote);
+        view.setSendNote(sendNote != null ? sendNote : landNote);
         return view;
+    }
+
+    // ==================== ⑥ 对账补记（T229） ====================
+
+    /**
+     * T229：把一条<b>已发送</b>的队列行落成投递记录（幂等）。
+     *
+     * <p>给谁用：本单上线之前就已经 SENT 的行、以及像 id=21 那样被<b>人工对账</b>改成 SENT 的行 ——
+     * 它们没有经过 {@link #send} 的自动落库，这里是唯一能补上的入口。重复调用多少次都只有一条。
+     *
+     * <p>不碰采集端、不发任何东西：这条路径上从头到尾都没有外部调用。
+     * "必须是 SENT 才能落"在落库服务里判（同一道闸管住 {@code send()} 与这里）。
+     */
+    @Override
+    public AiLandingResult syncApplication(Long userId, Long id) {
+        requireOwned(userId, id);
+        AiLandingResult result = applicationService.landSentApplication(userId, id, false);
+        record(userId, id, "APPLY_LAND_OK", describeLanding(result) + "；via=sync-application");
+        return result;
+    }
+
+    /**
+     * 发送成功后的自动落库。<b>绝不向上抛</b>：此时招呼语已经发到平台上了，
+     * 因为"投递记录没写进去"就让用户看到"发送失败"，他会再发一遍 —— 那才是真事故。
+     *
+     * @return 给用户看的提示；落库成功返回 {@code null}
+     */
+    private String landAfterSent(Long userId, ApplyQueue row, boolean alreadySent) {
+        try {
+            AiLandingResult result = applicationService.landSentApplication(userId, row.getId(), alreadySent);
+            // result 为 null 只可能是替身对象（单测里的 mock）；真实实现恒返回结果。这里只取 jobId，不依赖其它字段。
+            if (result != null && result.getJobId() != null) {
+                row.setJobId(result.getJobId());
+            }
+            record(userId, row.getId(), "APPLY_LAND_OK", describeLanding(result) + "；via=send");
+            return null;
+        } catch (RuntimeException e) {
+            log.error("T229 发送成功但投递记录落库失败：userId={}, queueId={}", userId, row.getId(), e);
+            record(userId, row.getId(), "APPLY_LAND_FAIL", trimTo(String.valueOf(e.getMessage()), 300));
+            return "招呼语已发送，但投递记录没有写进去：" + trimTo(e.getMessage(), 120)
+                    + "。可对该条重新执行对账补记。";
+        }
+    }
+
+    private static String describeLanding(AiLandingResult result) {
+        if (result == null) {
+            return "no-result";
+        }
+        AiApplicationResult app = result.getApplication();
+        return "jobId=" + result.getJobId() + "；jobCreated=" + result.isJobCreated()
+                + "；applicationId=" + (app == null ? null : app.getApplicationId())
+                + "；created=" + (app == null ? null : app.isCreated())
+                + "；statusBefore=" + (app == null ? null : app.getStatusBefore());
     }
 
     // ==================== 内部工具 ====================
@@ -555,21 +831,9 @@ public class ApplyQueueServiceImpl implements ApplyQueueService {
         return queueMapper.findLocalJobId(posting);
     }
 
+    /** BOSS 链接归一化只有一份实现（{@link BossPostings}）；T229 起这里只做委托，调用点不变。 */
     private static String bossPosting(String link) {
-        if (!hasText(link)) {
-            return null;
-        }
-        try {
-            URI uri = URI.create(link.strip());
-            String path = uri.getRawPath();
-            if ("https".equals(uri.getScheme()) && BOSS_HOST.equals(uri.getRawAuthority())
-                    && path != null && BOSS_JOB_PATH.matcher(path).matches()) {
-                return "https://" + BOSS_HOST + path;
-            }
-        } catch (IllegalArgumentException ignored) {
-            // 链接格式无法校验时保持未关联。
-        }
-        return null;
+        return BossPostings.normalize(link);
     }
 
     /**
@@ -588,11 +852,17 @@ public class ApplyQueueServiceImpl implements ApplyQueueService {
     private static String templateGreeting(ApplyQueue row) {
         String title = hasText(row.getTitle()) ? row.getTitle().trim() : "这个岗位";
         List<String> hits = splitSkills(row.getHitSkills());
+        // T230：对方先来找的我，开头不该再是"我对贵岗位很感兴趣"那种冷启动口气。
+        // 只换开场白，不声称任何系统没做的事（比如"简历已发" —— 发简历是另一个动作）。
+        String opener = INBOUND.equals(row.getSource())
+                ? "您好，感谢联系。我对" + title + "岗位很感兴趣。"
+                : "你好，我对" + title + "岗位很感兴趣。";
         if (hits.isEmpty()) {
-            return "你好，我对" + title + "岗位很感兴趣。希望能有机会进一步沟通，"
-                    + "了解岗位的具体职责和要求，也方便的话我会介绍自己的经历。";
+            return opener + (INBOUND.equals(row.getSource())
+                    ? "方便的话我们进一步沟通，我可以详细介绍自己的经历。"
+                    : "希望能有机会进一步沟通，了解岗位的具体职责和要求，也方便的话我会介绍自己的经历。");
         }
-        return "你好，我对" + title + "岗位很感兴趣。我的经历涉及" + String.join("、", hits.subList(0, Math.min(3, hits.size())))
+        return opener + "我的经历涉及" + String.join("、", hits.subList(0, Math.min(3, hits.size())))
                 + "，与岗位要求有一定契合，希望能进一步沟通，了解岗位的具体情况。";
     }
 
@@ -625,6 +895,10 @@ public class ApplyQueueServiceImpl implements ApplyQueueService {
         view.setReason(row.getReason());
         view.setHitSkills(splitSkills(row.getHitSkills()));
         view.setMissSkills(splitSkills(row.getMissSkills()));
+        // T230：未评分行照样把数字带回去（前端不展示它当分数），但 scored=false 明确说"这不是评估结果"。
+        view.setScored(ApplyQueueScorer.isScored(row.getReason(), view.getHitSkills(), view.getMissSkills()));
+        view.setSource(row.getSource() == null ? SEARCH : row.getSource());
+        view.setInboundSummary(row.getInboundSummary());
         view.setStatus(row.getStatus());
         view.setGreeting(row.getGreeting());
         view.setJobUrl(row.getJobUrl());

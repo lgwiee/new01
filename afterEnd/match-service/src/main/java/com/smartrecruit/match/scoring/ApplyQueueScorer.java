@@ -32,6 +32,15 @@ import java.util.regex.Pattern;
  */
 public final class ApplyQueueScorer {
 
+    /** reason 固定前缀的头两个 token：有它才算"走过打分器"。 */
+    private static final String SCORED_PREFIX = "技能=";
+
+    /**
+     * T230 未评分行的 reason。**故意不以 {@link #SCORED_PREFIX} 开头**，
+     * 这样 {@link #isScored} 不需要额外标记列就能把它认出来。
+     */
+    public static final String UNSCORED_REASON = "未评分：该岗位没有技能标签，未参与评分";
+
     private static final Pattern RANGE = Pattern.compile("(\\d+(?:\\.\\d+)?)\\s*[-~－—]\\s*(\\d+(?:\\.\\d+)?)");
     private static final Pattern SINGLE = Pattern.compile("(\\d+(?:\\.\\d+)?)");
     private static final Pattern DETAIL_PREFIX = Pattern.compile(
@@ -119,6 +128,31 @@ public final class ApplyQueueScorer {
         return detail;
     }
 
+    /**
+     * T230：这一行到底有没有被评分器算过。
+     *
+     * <p>判据（工单原话）：{@code reason} 不以 {@code 技能=} 开头，<b>或</b>
+     * {@code hitSkills} 与 {@code missSkills} 都为空 → <b>未评分</b>。
+     *
+     * <p>为什么要第二条：岗位没写技能时，打分器会给技能项 20 分中性分并照常写出前缀
+     * （{@code 技能=20/40;…}），但 hit/miss 两个列表都是空的 —— 分数里没有一点
+     * "技能匹配"的事实，画成进度条就是在把中性分冒充成评估结果（id=8 就是这种）。
+     *
+     * <p>这是前后端共用的**单一真源**：列表排序（SQL 里同口径的表达式）、
+     * {@code ApplyQueueView.scored}、INBOUND 落库"没技能就不评分"都认它。
+     * 前端在拿不到 {@code scored} 字段时（老后端未重启）用同样的规则兜底。
+     *
+     * @return true = 已评分；false = 未评分（页面显示「未评分」、不画四条进度条、排在已评分之后）
+     */
+    public static boolean isScored(String reason, List<String> hitSkills, List<String> missSkills) {
+        if (!hasText(reason) || !reason.startsWith(SCORED_PREFIX)) {
+            return false;
+        }
+        boolean noHits = hitSkills == null || hitSkills.isEmpty();
+        boolean noMiss = missSkills == null || missSkills.isEmpty();
+        return !(noHits && noMiss);
+    }
+
     // ==================== 四个分项 ====================
 
     private static int scoreSalary(String expected, String jobSalary) {
@@ -204,7 +238,7 @@ public final class ApplyQueueScorer {
                                       List<String> hit, List<String> miss,
                                       int salaryScore, int cityScore, int titleScore) {
         StringBuilder sb = new StringBuilder(220);
-        sb.append("技能=").append(skill).append("/40;薪资=").append(salary)
+        sb.append(SCORED_PREFIX).append(skill).append("/40;薪资=").append(salary)
                 .append("/20;城市=").append(city).append("/20;标题=").append(title).append("/20|");
 
         if (!hit.isEmpty()) {

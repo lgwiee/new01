@@ -36,7 +36,7 @@ public class Application {
     @TableField("status")
     private String status;
 
-    /** 来源渠道码，取值见 {@code ApplicationSource} 的 3 个 code。 */
+    /** 来源渠道码，取值见 {@code ApplicationSource} 的 4 个 code（含 T229 的 AI，只由发送成功自动写入）。 */
     @TableField("source")
     private String source;
 

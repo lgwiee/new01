@@ -8,6 +8,11 @@
  *      将要发送的完整文案摆出来，并写明「发送后无法撤回」，然后才让用户点确认。
  *   3. 一次只发一条 —— 没有全选、没有批量按钮；全局 sending 锁住所有发送入口。
  *
+ * T230 加了两件事：
+ *   A. 「未评分」不再画成 0 分 —— 没走打分器的行显示「未评分」、不画四条进度条、排在已评分之后；
+ *   B. 队列分成两组：我搜到的（SEARCH）｜对方找来的（INBOUND）。INBOUND 行显示「对方说：…」，
+ *      按钮叫 [生成回复] / [回复]，但**走的是同一套通过 → 逐条确认弹窗 → 发送**的闸门。
+ *
  * 接口全部来自 api/applyQueue.js；身份由 request.js 的 Authorization 头统一注入，
  * 这里不传也不该传 userId。后端返回的统一信封是 {code,message,data}，故统一用 ok()。
  */
@@ -18,6 +23,7 @@ import { sha256HexSync } from '@/utils/sha256'
 import { isBossPosting, planQueryId } from '@/utils/planLinks'
 import {
   searchApplyQueue,
+  syncApplyInbound,
   getApplyQueue,
   getApplyQueueItem,
   trackApplyQueueJob,
@@ -45,6 +51,38 @@ const focusId = computed(() => planQueryId(route.query.queueId))
 const focusResumeId = computed(() => focusId.value ? planQueryId(route.query.resumeId) : undefined)
 const focusMatchId = computed(() => focusId.value ? planQueryId(route.query.matchId) : undefined)
 
+// ---------- T230：来源分组 / 未评分 ----------
+const isBossPost = (url) => !!isBossPosting(url)
+const isInbound = (row) => row?.source === 'INBOUND'
+
+/**
+ * 这一行到底有没有被评分（T230）。
+ *
+ * 优先用后端给的 `row.scored`（单一真源：ApplyQueueScorer#isScored）。
+ * 老后端没重启时没有这个字段 —— 此时按同一判据本地兜底：
+ * reason 不以「技能=」开头，或 hitSkills 与 missSkills 都为空 → 未评分。
+ * 不兜底的话，后端没重启前手工登记的行又会画回"0 分 + 四条 0 进度条"。
+ */
+function isUnscored (row) {
+  if (typeof row?.scored === 'boolean') return !row.scored
+  const reason = String(row?.reason || '')
+  const noHit = !row?.hitSkills?.length
+  const noMiss = !row?.missSkills?.length
+  return !reason.startsWith('技能=') || (noHit && noMiss)
+}
+
+/** 「滕女士：方便发一份你的简历过来吗」→ { peer: '滕女士', text: '方便发…' }；没有冒号时整句当 text。 */
+function inboundPeer (row) {
+  const summary = String(row?.inboundSummary || '')
+  const idx = summary.indexOf('：')
+  if (idx < 0) return { peer: '', text: summary }
+  return { peer: summary.slice(0, idx), text: summary.slice(idx + 1) }
+}
+
+const activeSource = ref('SEARCH')
+const syncingInbound = ref(false)
+const inboundNotice = ref(null)
+
 // ---------- ① 检索条 ----------
 const form = reactive({ keyword: 'Java', city: '', limit: 10 })
 const searching = ref(false)
@@ -52,7 +90,7 @@ const progressText = ref('')
 const searchNotice = ref(null)
 
 // ---------- ② 统计卡 / ③ 列表 ----------
-const stats = ref({ pending: 0, approved: 0, sent: 0, rejected: 0, failed: 0 })
+const stats = ref({ pending: 0, approved: 0, sent: 0, rejected: 0, failed: 0, searchCount: 0, inboundCount: 0 })
 const activeStatus = ref('')
 const records = ref([])
 const total = ref(0)
@@ -62,8 +100,14 @@ const loading = ref(false)
 const listError = ref('')
 let listRequest = 0
 
+// 「全部」只数五个状态。stats 里还有 searchCount / inboundCount 两个**来源维度**的计数，
+// 不能一起加 —— 同一条记录既算进某个状态、也算进某个来源，加一起就翻倍了。
+const statusTotal = computed(() =>
+  ['pending', 'approved', 'sent', 'rejected', 'failed'].reduce((sum, key) => sum + (Number(stats.value[key]) || 0), 0)
+)
+
 const statsCards = computed(() => [
-  { key: '', label: '全部', value: Object.values(stats.value).reduce((a, b) => a + b, 0), tone: 'all' },
+  { key: '', label: '全部', value: statusTotal.value, tone: 'all' },
   { key: 'PENDING', label: '待审阅', value: stats.value.pending, tone: 'pending' },
   { key: 'APPROVED', label: '已通过', value: stats.value.approved, tone: 'approved' },
   { key: 'SENT', label: '已发送', value: stats.value.sent, tone: 'sent' },
@@ -71,9 +115,25 @@ const statsCards = computed(() => [
   { key: 'FAILED', label: '发送失败', value: stats.value.failed, tone: 'failed' }
 ])
 
-// 后端已按 score DESC, created_at DESC 排；这里再按 score 稳一次，保证页面可见的排序口径。
+// T230：两个来源分组，角标 = 该来源的记录数（不分状态，与后端 stats.searchCount / inboundCount 对应）。
+const sourceTabs = computed(() => [
+  { key: 'SEARCH', label: '我搜到的', value: stats.value.searchCount },
+  { key: 'INBOUND', label: '对方找来的', value: stats.value.inboundCount }
+])
+
+/**
+ * 后端已在 SQL 里按「已评分在前 → score DESC → created_at DESC」排好（分页也按这个口径）。
+ * 这里只是在**本页内**再稳一次，并保证未评分一定沉在本页最后：
+ * 未评分行的 score 可能是 0，也可能是中性分（如搜索到但无技能标签的岗位是 50），
+ * 只按 score 排会让后者跑到前面，看起来像"系统给它打了分"。
+ */
 const sortedRecords = computed(() =>
-  [...records.value].sort((a, b) => (Number(b.score) || 0) - (Number(a.score) || 0))
+  [...records.value].sort((a, b) => {
+    const ua = isUnscored(a) ? 1 : 0
+    const ub = isUnscored(b) ? 1 : 0
+    if (ua !== ub) return ua - ub
+    return (Number(b.score) || 0) - (Number(a.score) || 0)
+  })
 )
 
 // ---------- 行内展开状态 ----------
@@ -133,6 +193,9 @@ async function loadList () {
   listError.value = ''
   try {
     const params = { page: page.value, size: pageSize.value }
+    // T230：按来源分组。老后端的 list 没有 source 这个参数，Spring 会忽略未知的查询参数，
+    // 所以后端没重启时两个分组会显示成一样的列表 —— 这是升级中间态，重启后即恢复。
+    if (activeSource.value) params.source = activeSource.value
     if (activeStatus.value) params.status = activeStatus.value
     const res = selected ? await getApplyQueueItem(selected) : await getApplyQueue(params)
     if (requestId !== listRequest) return
@@ -159,6 +222,7 @@ async function loadList () {
 
 watch(focusId, () => {
   activeStatus.value = ''
+  activeSource.value = 'SEARCH'
   page.value = 1
   records.value = []
   total.value = 0
@@ -174,6 +238,48 @@ function selectStatus (key) {
   activeStatus.value = key
   page.value = 1
   loadList()
+}
+
+function selectSource (key) {
+  if (activeSource.value === key) return
+  activeSource.value = key
+  activeStatus.value = ''
+  page.value = 1
+  loadList()
+}
+
+/**
+ * T230：拉一次「谁来找我」。只读会话、只写队列表，不发送任何消息。
+ * 重复点是安全的：后端按会话幂等（撞上已有行只刷新最后一句，不新建）。
+ */
+async function handleSyncInbound () {
+  if (syncingInbound.value) return
+  syncingInbound.value = true
+  inboundNotice.value = null
+  try {
+    const res = await syncApplyInbound()
+    if (ok(res)) {
+      const d = res.data || {}
+      inboundNotice.value = {
+        found: d.found || 0,
+        created: d.created || 0,
+        updated: d.updated || 0,
+        unchanged: d.unchanged || 0,
+        skipped: d.skipped || 0
+      }
+      activeStatus.value = ''
+      page.value = 1
+      reload()
+      ElMessage.success(`拉到 ${d.found || 0} 条会话，新增 ${d.created || 0} 条`)
+    } else {
+      // 采集端没开 / 读会话失败：后端原样给出原因，这里照实显示，不要吞成"没有新会话"
+      ElMessage.error(res?.message || '拉取「谁来找我」失败')
+    }
+  } catch (e) {
+    ElMessage.error('拉取「谁来找我」失败：' + (e?.response?.data?.message || e?.message || '网络错误'))
+  } finally {
+    syncingInbound.value = false
+  }
 }
 
 async function handleSearch () {
@@ -316,6 +422,13 @@ function openConfirm (row, isRetry = false) {
     ElMessage.warning('该岗位没有可用链接，不能发送')
     return
   }
+  // T230：INBOUND 会话没抓到岗位链接时，jobUrl 是 "inbound:…" 合成键（只用于幂等，不是真链接）。
+  // 采集端的发送要靠真实岗位链接打开会话，合成键发过去只会失败 —— 在这里就挡住并说清楚。
+  // 只管 INBOUND；SEARCH 行的既有行为不变。
+  if (isInbound(row) && !isBossPost(row.jobUrl)) {
+    ElMessage.warning('这条会话没有抓到岗位链接，不能在这里回复，请到 BOSS 会话里回复')
+    return
+  }
   confirmTarget.value = row
   confirmRetry.value = isRetry
   // 关键：快照必须在**打开弹窗这一刻**取，并且此后不再跟着 row.greeting 变
@@ -409,6 +522,15 @@ function scoreTone (s) {
   return n >= 80 ? 'high' : n >= 60 ? 'mid' : 'low'
 }
 
+/** INBOUND 行的按钮文案：对方先来找的我，叫「回复」而不是「打招呼」；走的是同一套闸门。 */
+function draftLabel (row) {
+  if (draftState[row.id]?.open) return isInbound(row) ? '收起回复' : '收起草稿'
+  return isInbound(row) ? '生成回复' : '生成招呼语'
+}
+
+const confirmTitle = computed(() => (isInbound(confirmTarget.value) ? '确认回复这一条' : '确认发送这一条'))
+const confirmButton = computed(() => (isInbound(confirmTarget.value) ? '确认回复这一条' : '确认发送这一条'))
+
 function scoreItems (row) {
   const d = row.scoreDetail || {}
   return [
@@ -437,8 +559,25 @@ onMounted(() => {
       <router-link v-else :to="{ name: 'MatchRecommend' }" class="queue-link">去岗位匹配选岗</router-link>
     </header>
 
-    <!-- ① 顶部检索条 -->
-    <section v-if="!focusId" class="search-bar">
+    <!-- T230：来源分组 -->
+    <div v-if="!focusId" class="tabs" role="tablist" aria-label="队列来源">
+      <button
+        v-for="tab in sourceTabs"
+        :key="tab.key"
+        type="button"
+        role="tab"
+        class="tab"
+        :class="{ 'tab--active': activeSource === tab.key }"
+        :aria-selected="activeSource === tab.key"
+        @click="selectSource(tab.key)"
+      >
+        {{ tab.label }}
+        <span class="tab__count">{{ tab.value }}</span>
+      </button>
+    </div>
+
+    <!-- ① 顶部检索条（只有「我搜到的」才有） -->
+    <section v-if="!focusId && activeSource === 'SEARCH'" class="search-bar">
       <div class="search-bar__fields">
         <label class="field">
           <span>关键词</span>
@@ -464,6 +603,22 @@ onMounted(() => {
       <p v-else class="search-bar__hint">检索只会把岗位放进审阅队列，不会自动发送任何消息。</p>
     </section>
 
+    <!-- T230：「对方找来的」同步条。只读会话、只写队列；回复仍要逐条通过 + 确认 -->
+    <section v-else-if="!focusId" class="search-bar">
+      <div class="search-bar__fields">
+        <el-button type="primary" :loading="syncingInbound" :disabled="syncingInbound || sending" @click="handleSyncInbound">
+          拉取「谁来找我」
+        </el-button>
+        <span class="search-bar__inline">读取 BOSS 上主动联系我的会话（每条约 1~2 秒），不会发送任何消息。</span>
+      </div>
+      <p v-if="inboundNotice" class="search-bar__notice">
+        拉到 <b>{{ inboundNotice.found }}</b> 条会话，新增 <b>{{ inboundNotice.created }}</b> 条，更新 <b>{{ inboundNotice.updated }}</b> 条
+        <span v-if="inboundNotice.skipped"> · {{ inboundNotice.skipped }} 条没读到岗位信息，未收</span>
+        <span v-if="!inboundNotice.created && !inboundNotice.updated && inboundNotice.unchanged"> · 内容没变，未重复写入</span>
+      </p>
+      <p v-else class="search-bar__hint">对方发来的最后一句会显示在这里；回复前仍要先「通过」再逐条确认。</p>
+    </section>
+
     <!-- ② 统计卡（点卡片即筛选） -->
     <section v-if="!focusId" class="stats">
       <button
@@ -482,23 +637,29 @@ onMounted(() => {
     <section class="queue">
       <header class="queue__head">
         <h3>审阅队列 <span class="queue__count">{{ total }} 条</span></h3>
-        <span v-if="!focusId" class="queue__sort">按匹配分数降序</span>
+        <span v-if="!focusId" class="queue__sort">按匹配分数降序 · 未评分排在最后</span>
       </header>
 
       <p v-if="loading" class="empty">加载中…</p>
       <p v-else-if="listError" class="empty" role="alert">{{ listError }}</p>
       <p v-else-if="!sortedRecords.length" class="empty">
-        {{ focusId ? '这条队列记录无法查看' : '队列中还没有岗位。可以检索，或从职位和匹配详情选岗。' }}
+        {{ focusId ? '这条队列记录无法查看'
+          : activeSource === 'INBOUND' ? '还没有拉取「谁来找我」。点上面的按钮读取主动联系你的会话。'
+          : '队列中还没有岗位。可以检索，或从职位和匹配详情选岗。' }}
       </p>
 
       <article
         v-for="row in sortedRecords"
         :key="row.id"
         class="row"
-        :class="`row--${statusTone(row.status)}`"
+        :class="[`row--${statusTone(row.status)}`, { 'row--inbound': isInbound(row), 'row--unscored': isUnscored(row) }]"
       >
         <div class="row__main">
-          <div class="score" :class="`score--${scoreTone(row.score)}`">
+          <!-- T230：没走打分器的行显示「未评分」，不拿 0 分冒充评估结果 -->
+          <div v-if="isUnscored(row)" class="score score--none" title="该岗位没有技能标签，未参与评分">
+            <strong>未评分</strong>
+          </div>
+          <div v-else class="score" :class="`score--${scoreTone(row.score)}`">
             <strong>{{ row.score ?? 0 }}</strong><span>分</span>
           </div>
 
@@ -516,13 +677,22 @@ onMounted(() => {
               <span v-if="row.salary">· {{ row.salary }}</span>
             </div>
 
+            <!-- T230：对方找来的 —— 谁找我、说了什么 -->
+            <p v-if="isInbound(row) && row.inboundSummary" class="inbound">
+              <span class="inbound__label">对方说</span>
+              <b v-if="inboundPeer(row).peer">{{ inboundPeer(row).peer }}</b>
+              <span v-if="inboundPeer(row).text">{{ inboundPeer(row).text }}</span>
+            </p>
+
             <!-- 可见性 1：理由、命中/缺失技能常驻，不点也能看见 -->
             <div class="chips">
               <span v-for="s in (row.hitSkills || [])" :key="`h-${s}`" class="chip chip--hit">命中 {{ s }}</span>
               <span v-for="s in (row.missSkills || [])" :key="`m-${s}`" class="chip chip--miss">缺 {{ s }}</span>
               <span v-if="!row.hitSkills?.length && !row.missSkills?.length" class="chip chip--plain">暂无技能数据</span>
             </div>
-            <p class="reason">{{ row.reason || '暂无推荐说明' }}</p>
+            <!-- 未评分行不展示「技能=20/40;…」那种带分项的原文：徽标写「未评分」而旁边写着分项，就是自相矛盾。
+                 原文没有藏起来 —— 展开面板里有「库内原始记录」。 -->
+            <p class="reason">{{ isUnscored(row) ? '该岗位没有技能标签，未参与评分' : (row.reason || '暂无推荐说明') }}</p>
             <div class="queue-job-links">
               <button v-if="row.jobId" type="button" class="btn btn--ghost" :disabled="!!rowBusy[row.id] || sending"
                       @click="openTrackedApplication(row)">打开投递记录</button>
@@ -534,10 +704,10 @@ onMounted(() => {
 
           <div class="row__actions">
             <button class="btn btn--ghost" @click="toggleReason(row)">
-              {{ reasonOpen[row.id] ? '收起理由' : '看理由' }}
+              {{ reasonOpen[row.id] ? (isUnscored(row) ? '收起说明' : '收起理由') : (isUnscored(row) ? '为什么没有分数' : '看理由') }}
             </button>
             <button class="btn btn--ghost" :disabled="!!rowBusy[row.id]" @click="handleDraft(row)">
-              {{ draftState[row.id]?.open ? '收起草稿' : '生成招呼语' }}
+              {{ draftLabel(row) }}
             </button>
             <template v-if="row.status === 'PENDING'">
               <button class="btn btn--approve" :disabled="!!rowBusy[row.id] || sending" @click="changeStatus(row, 'APPROVED')">
@@ -547,13 +717,13 @@ onMounted(() => {
                 跳过
               </button>
             </template>
-            <!-- 可见性 2：只有通过后才出现红色发送按钮 -->
+            <!-- 可见性 2：只有通过后才出现红色发送按钮。INBOUND 叫「回复」，走的是同一个确认弹窗 -->
             <button
               v-if="row.status === 'APPROVED'"
               class="btn btn--send"
               :disabled="sending"
               @click="openConfirm(row, false)"
-            >确认发送…（真实发送）</button>
+            >{{ isInbound(row) ? '回复…（真实发送）' : '确认发送…（真实发送）' }}</button>
             <!-- ⑤ 失败重试：仍要重新走确认弹窗 -->
             <button
               v-if="row.status === 'FAILED'"
@@ -564,27 +734,34 @@ onMounted(() => {
           </div>
         </div>
 
-        <!-- 看理由：四个分项 -->
+        <!-- 看理由：已评分画四个分项；未评分只写一句话，绝不画四条 0 进度条 -->
         <div v-if="reasonOpen[row.id]" class="panel">
-          <h3>这个分数怎么来的</h3>
-          <div class="breakdown">
-            <div v-for="item in scoreItems(row)" :key="item.key" class="breakdown__item">
-              <span class="breakdown__label">{{ item.label }}</span>
-              <div class="bar"><i :style="{ width: `${Math.min(100, (item.value / item.max) * 100)}%` }"></i></div>
-              <span class="breakdown__num">{{ item.value }}/{{ item.max }}</span>
+          <template v-if="isUnscored(row)">
+            <h3>为什么没有分数</h3>
+            <p class="panel__note panel__note--lead">该岗位没有技能标签，未参与评分。</p>
+            <p v-if="row.reason" class="panel__raw">库内原始记录：{{ row.reason }}</p>
+          </template>
+          <template v-else>
+            <h3>这个分数怎么来的</h3>
+            <div class="breakdown">
+              <div v-for="item in scoreItems(row)" :key="item.key" class="breakdown__item">
+                <span class="breakdown__label">{{ item.label }}</span>
+                <div class="bar"><i :style="{ width: `${Math.min(100, (item.value / item.max) * 100)}%` }"></i></div>
+                <span class="breakdown__num">{{ item.value }}/{{ item.max }}</span>
+              </div>
             </div>
-          </div>
-          <p class="panel__note">{{ row.reason || '暂无匹配详情' }}</p>
+            <p class="panel__note">{{ row.reason || '暂无匹配详情' }}</p>
+          </template>
         </div>
 
-        <!-- 生成招呼语：行内可编辑草稿 + 保存 -->
+        <!-- 生成招呼语 / 回复：行内可编辑草稿 + 保存 -->
         <div v-if="draftState[row.id]?.open" class="panel panel--draft">
-          <h3>这次要发出去的文案（可改写）</h3>
+          <h3>{{ isInbound(row) ? '这次要回复出去的文案（可改写）' : '这次要发出去的文案（可改写）' }}</h3>
           <textarea
             v-model="draftState[row.id].text"
             class="draft-area"
             rows="3"
-            placeholder="写一段给招聘方看的招呼语"
+            :placeholder="isInbound(row) ? '写一段回复对方的话' : '写一段给招聘方看的招呼语'"
           ></textarea>
           <div class="draft-foot">
             <span class="counter" :class="{ 'counter--over': greetingLength(draftState[row.id].text) > 120 }">
@@ -624,16 +801,16 @@ onMounted(() => {
       </div>
     </section>
 
-    <!-- ④ 确认弹窗：展示完整信息后才允许点确认 -->
+    <!-- ④ 确认弹窗：展示完整信息后才允许点确认。SEARCH 与 INBOUND 共用这一个 -->
     <el-dialog
       v-model="confirmVisible"
-      title="确认发送这一条"
+      :title="confirmTitle"
       width="540px"
       :close-on-click-modal="false"
       :close-on-press-escape="!sending"
     >
       <div v-if="confirmTarget" class="confirm">
-        <div class="confirm__warning">发送后无法撤回，请确认下面这条就是要投的岗位。</div>
+        <div class="confirm__warning">发送后无法撤回，请确认下面这条就是要{{ isInbound(confirmTarget) ? '回复' : '投' }}的对象。</div>
         <!-- T222 ②：后端判定"你确认的那份文案已经过期"（409）时的显式提示。
              此时弹窗不关，下面展示的就是刷新后的最新文案 —— 用户必须重新点一次确认。 -->
         <div v-if="confirmStale" class="confirm__stale">
@@ -641,6 +818,12 @@ onMounted(() => {
           和你刚才看到的不一样 —— 确认后发出去的是这一份。
         </div>
         <p v-if="confirmRetry" class="confirm__retry">这是重试：采集端按 24 小时去重，若该岗位已发过会返回说明。</p>
+        <!-- 对方找来的：把"谁找我、说了什么"也摆出来，别只显示岗位 -->
+        <div v-if="isInbound(confirmTarget) && confirmTarget.inboundSummary" class="confirm__inbound">
+          <span class="confirm__inboundLabel">对方说</span>
+          <b v-if="inboundPeer(confirmTarget).peer">{{ inboundPeer(confirmTarget).peer }}</b>
+          <span>{{ inboundPeer(confirmTarget).text }}</span>
+        </div>
         <dl class="confirm__facts">
           <div><dt>公司</dt><dd>{{ confirmTarget.company || '—' }}</dd></div>
           <div><dt>岗位</dt><dd>{{ confirmTarget.title || '—' }}</dd></div>
@@ -660,7 +843,7 @@ onMounted(() => {
           :loading="sending"
           :disabled="!confirmSnapshot.greeting || !confirmTarget?.jobUrl"
           @click="doSend"
-        >确认发送这一条</el-button>
+        >{{ confirmButton }}</el-button>
       </template>
     </el-dialog>
   </div>
@@ -712,6 +895,62 @@ onMounted(() => {
 
 .sub strong {
   color: #ea580c;
+}
+
+/* T230 来源分组 */
+.tabs {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border: 1px solid #e7e5e4;
+  border-radius: 9999px;
+  background: #ffffff;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  color: #57534e;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.tab:hover {
+  border-color: #fdba74;
+  background: #fffbf5;
+}
+
+.tab--active {
+  color: #9a3412;
+  border-color: #f97316;
+  background: #ffedd5;
+}
+
+.tab__count {
+  min-width: 22px;
+  padding: 0 7px;
+  border-radius: 9999px;
+  background: #f5f5f4;
+  color: #78716c;
+  font-size: 12px;
+  line-height: 18px;
+  text-align: center;
+}
+
+.tab--active .tab__count {
+  background: #f97316;
+  color: #ffffff;
+}
+
+.search-bar__inline {
+  font-size: 13px;
+  color: #78716c;
+  line-height: 32px;
 }
 
 /* ① 检索条 */
@@ -906,6 +1145,48 @@ onMounted(() => {
 .score--mid { color: #ea580c; background: #ffedd5; }
 .score--low { color: #78716c; background: #f5f5f4; }
 
+/* T230 未评分：中性灰 + 虚线框，和"低分"的实心块区分开 —— 它不是分数低，是没有分数 */
+.score--none {
+  width: 66px;
+  border: 1px dashed #d6d3d1;
+  background: #fafaf9;
+  color: #78716c;
+}
+
+.score--none strong {
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* T230 对方找来的行：左侧一条橙色边线，与"我搜到的"在视觉上分开 */
+.row--inbound {
+  box-shadow: inset 3px 0 0 #fdba74;
+}
+
+.inbound {
+  margin: 8px 0 0;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: #fff7ed;
+  border: 1px solid #fed7aa;
+  font-size: 13px;
+  line-height: 1.6;
+  color: #292524;
+  word-break: break-word;
+}
+
+.inbound__label {
+  margin-right: 8px;
+  color: #c2410c;
+  font-weight: 600;
+}
+
+.inbound b {
+  margin-right: 6px;
+  color: #9a3412;
+}
+
 .row__info {
   flex: 1;
   min-width: 0;
@@ -1088,6 +1369,22 @@ a.row__title:hover {
   line-height: 1.6;
 }
 
+.panel__note--lead {
+  margin: 0;
+  font-size: 13px;
+}
+
+/* 未评分行的"库内原始记录"：比正文淡，只在想知道来龙去脉时看 */
+.panel__raw {
+  margin: 10px 0 0;
+  padding-top: 8px;
+  border-top: 1px dashed #e7e5e4;
+  font-size: 11.5px;
+  color: #a8a29e;
+  line-height: 1.6;
+  word-break: break-word;
+}
+
 .panel--draft { background: #fffbf5; border-color: #fed7aa; }
 
 .draft-area {
@@ -1179,6 +1476,29 @@ a.row__title:hover {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
+}
+
+.confirm__inbound {
+  margin-top: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #fff7ed;
+  border: 1px solid #fed7aa;
+  font-size: 13px;
+  line-height: 1.6;
+  color: #292524;
+  word-break: break-word;
+}
+
+.confirm__inboundLabel {
+  margin-right: 8px;
+  color: #c2410c;
+  font-weight: 600;
+}
+
+.confirm__inbound b {
+  margin-right: 6px;
+  color: #9a3412;
 }
 
 .confirm__facts div {

@@ -46,6 +46,16 @@ public class ApplyQueue {
     @TableField("platform")
     private String platform;
 
+    /**
+     * T230 来源：{@code SEARCH} 我搜到的（检索 / 从岗位库加入）/ {@code INBOUND} 对方找来的 /
+     * {@code IMPORT} 预留（本单没有写入方）。
+     *
+     * <p>只升不降：SEARCH 行一旦被对方主动联系，同步时改成 INBOUND；INBOUND 永远不会被改回 SEARCH。
+     * 来源变化**不触碰** {@link #status} —— 用户已经通过的 / 跳过的 / 发过的，结论照旧。
+     */
+    @TableField("source")
+    private String source;
+
     @TableField("score")
     private Integer score;
 
@@ -58,6 +68,13 @@ public class ApplyQueue {
 
     @TableField("miss_skills")
     private String missSkills;
+
+    /**
+     * T230 对方最后一句，存成 {@code 滕女士：方便发一份你的简历过来吗}（按首个「：」拆出姓名）。
+     * 只有 {@code source=INBOUND} 的行有值。
+     */
+    @TableField("inbound_summary")
+    private String inboundSummary;
 
     @TableField("greeting")
     private String greeting;

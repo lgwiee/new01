@@ -200,14 +200,16 @@ class ApplyQueueServiceImplTest {
             assertThat(page.getCurrent()).isEqualTo(2);
             assertThat(page.getSize()).isEqualTo(3);
             assertThat(query.getSqlSegment()).containsPattern("user_id = .* AND status = .* AND batch_id = .*")
-                    .endsWith("ORDER BY score DESC,created_at DESC,id DESC");
+                    // T230：已评分在前、未评分沉底，其后才按 score / created_at / id
+                    .endsWith("ORDER BY (reason LIKE '技能=%' AND (COALESCE(hit_skills,'') <> '' "
+                            + "OR COALESCE(miss_skills,'') <> '')) DESC,score DESC,created_at DESC,id DESC");
             assertThat(query.getParamNameValuePairs()).containsValues(USER_ID, "APPROVED", "batch-1");
             page.setTotal(9);
             page.setRecords(List.of(approvedRow()));
             return page;
         });
 
-        ApplyQueuePage result = service.list(USER_ID, " APPROVED ", " batch-1 ", 2, 3);
+        ApplyQueuePage result = service.list(USER_ID, " APPROVED ", " batch-1 ", null, 2, 3);
 
         assertThat(result.getTotal()).isEqualTo(9);
         assertThat(result.getRecords()).extracting(ApplyQueueView::getId).containsExactly(QUEUE_ID);
@@ -220,12 +222,12 @@ class ApplyQueueServiceImplTest {
             Page<ApplyQueue> page = invocation.getArgument(0);
             LambdaQueryWrapper<ApplyQueue> query = invocation.getArgument(1);
             assertThat(page.offset()).isEqualTo(214748364600L);
-            assertThat(query.getSqlSegment()).doesNotContain("status =", "batch_id =");
+            assertThat(query.getSqlSegment()).doesNotContain("status =", "batch_id =", "source =");
             page.setTotal(1);
             return page;
         });
 
-        ApplyQueuePage result = service.list(USER_ID, " ", "\0", Integer.MAX_VALUE, 100);
+        ApplyQueuePage result = service.list(USER_ID, " ", "\0", null, Integer.MAX_VALUE, 100);
 
         assertThat(result.getTotal()).isEqualTo(1);
         assertThat(result.getRecords()).isEmpty();
@@ -281,13 +283,14 @@ class ApplyQueueServiceImplTest {
     @DisplayName("T222 ②：指纹与文案对不上 → 拒绝（请求体自洽校验）")
     void sendRejectsTamperedHash() {
         ApplyQueue row = approvedRow();
-        when(queueMapper.selectById(QUEUE_ID)).thenReturn(row);
         ApplyQueueSendRequest req = confirmed(row);
         req.setGreetingHash(GreetingFingerprint.sha256Hex("另一段完全不同的文案"));
 
         assertThatThrownBy(() -> service.send(USER_ID, QUEUE_ID, req))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("指纹");
+        // T229 起指纹自洽校验前移到读库之前：请求本身不成立时，连队列行都不该去查。
+        verifyNoInteractions(queueMapper);
         verify(collector, never()).send(anyLong(), anyString(), anyString(), anyString());
     }
 

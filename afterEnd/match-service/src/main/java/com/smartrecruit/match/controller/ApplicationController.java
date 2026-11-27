@@ -157,7 +157,9 @@ public class ApplicationController {
     public Result<Map<String, Object>> options() {
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("statuses", ApplicationStatus.options());
-        data.put("sources", ApplicationSource.options());
+        // T229：手动"补记岗位"的下拉不含 AI —— 那个来源只由 AI 找岗发送成功后自动写入。
+        // 与 ApplicationServiceImpl#resolveSource 的拒绝是同一条规则的两端（下拉不出现 + 接口直接拒）。
+        data.put("sources", ApplicationSource.manualOptions());
         data.put("staleThresholdDays", 14);
         return Result.success(data);
     }

@@ -19,6 +19,21 @@ public class ApplyQueueView {
     private String reason;
     private List<String> hitSkills = Collections.emptyList();
     private List<String> missSkills = Collections.emptyList();
+
+    /**
+     * T230：这一行有没有被评分器算过（判据见 {@code ApplyQueueScorer#isScored}）。
+     *
+     * <p>{@code false} 时页面显示「未评分」、不画四条进度条、排在已评分之后 ——
+     * 这时 {@link #score} 里的数字（0 或中性分）**不是评估结果**，不许拿它当分数展示。
+     */
+    private boolean scored;
+
+    /** T230 来源：SEARCH / INBOUND / IMPORT。 */
+    private String source;
+
+    /** T230 「对方说」的最后一句，形如 {@code 滕女士：方便发一份你的简历过来吗}；只有 INBOUND 行有值。 */
+    private String inboundSummary;
+
     private String status;
     private String greeting;
     private String jobUrl;
