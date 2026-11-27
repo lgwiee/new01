@@ -121,11 +121,12 @@ class ApplyQueueUnscoredT230Test {
     void orderByExpressionAgreesWithJavaPredicate() {
         String orderBy = ApplyQueueServiceImpl.ORDER_BY_SCORED_FIRST;
         assertThat(orderBy).contains("reason LIKE '技能=%'")
-                .contains("COALESCE(hit_skills,'') <> ''")
-                .contains("COALESCE(miss_skills,'') <> ''")
+                // 技能串要先去掉分隔符再判空：只剩 ",," 的串在 Java 侧 split 出来是空列表
+                .contains("REPLACE(COALESCE(hit_skills,''), ',', '') <> ''")
+                .contains("REPLACE(COALESCE(miss_skills,''), ',', '') <> ''")
                 // 已评分 DESC = true(1) 在前、false(0) 在后
-                .startsWith("ORDER BY (reason LIKE '技能=%' AND (COALESCE(hit_skills,'') <> '' "
-                        + "OR COALESCE(miss_skills,'') <> '')) DESC,")
+                .startsWith("ORDER BY (reason LIKE '技能=%' AND (REPLACE(COALESCE(hit_skills,''), ',', '') <> '' "
+                        + "OR REPLACE(COALESCE(miss_skills,''), ',', '') <> '')) DESC,")
                 .endsWith("score DESC,created_at DESC,id DESC");
 
         // 用 Java 把那个 SQL 布尔表达式逐字翻译一遍，对同一组输入比对

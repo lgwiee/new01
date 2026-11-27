@@ -127,8 +127,10 @@ public class CollectorApplyClient {
      *
      * <p>采集端契约（{@code api_server.py#apply_inbound_sync}，只读，不发送、不新建会话）：
      * <pre>
-     *   POST /api/apply/inbound/sync   {"limit": 10, "withJobUrl": true}
+     *   POST /api/apply/inbound/sync   {"userId": "5", "token": "<exp.sig>", "limit": 10, "withJobUrl": true}
      *   200  {"ok": true,  "count": N, "items": [...], "at": "yyyy-MM-dd HH:mm:ss"}
+     *   401  {"ok": false, "reason": "入站同步令牌已过期/校验失败", "items": []}
+     *   403  {"ok": false, "reason": "登录的招聘账号与当前用户绑定不一致", "items": []}
      *   502  {"ok": false, "reason": "读取会话失败: …", "items": []}
      *   503  {"ok": false, "reason": "采集端未配置已启动浏览器的调试端口"}
      * </pre>
@@ -141,11 +143,15 @@ public class CollectorApplyClient {
      * <p><b>失败就抛，不返回空列表</b>：空列表和"没拉到"在 service 里是同一条路（不落库），
      * 但页面上必须能区分"没有人找我"和"采集端没开"—— 所以这里抛带原因的异常。
      */
-    public List<CollectorInboundItem> inbound(int limit) {
+    public List<CollectorInboundItem> inbound(Long userId, String token, int limit) {
         Map<String, Object> payload = new LinkedHashMap<>();
+        // T231 P1：采集端是共享的，必须带上"谁在读"与一次性令牌，
+        // 否则它会拿同一个已登录 BOSS 账号的会话写进任何人的队列。
+        payload.put("userId", String.valueOf(userId));
+        payload.put("token", token);
         payload.put("limit", limit);
         payload.put("withJobUrl", true);
-        log.info("T230 调采集端拉取「谁来找我」：limit={}", limit);
+        log.info("T230 调采集端拉取「谁来找我」：userId={}, limit={}", userId, limit);
         try {
             return restClient.post()
                     .uri(baseUrl + INBOUND_PATH)

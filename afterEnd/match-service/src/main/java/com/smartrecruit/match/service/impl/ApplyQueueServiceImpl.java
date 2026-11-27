@@ -97,7 +97,10 @@ public class ApplyQueueServiceImpl implements ApplyQueueService {
      * {@code ApplyQueueScorerT230Test} 两头对钉。
      */
     static final String ORDER_BY_SCORED_FIRST = "ORDER BY (reason LIKE '技能=%' "
-            + "AND (COALESCE(hit_skills,'') <> '' OR COALESCE(miss_skills,'') <> '')) DESC,"
+            // 技能串要先去掉分隔符再判空：只剩 ",," 的串 Java 侧 split 出来是空列表（=未评分），
+            // SQL 侧若只看 <> '' 会把它当已评分，同一个岗位在排序和响应里口径不一致（T231）。
+            + "AND (REPLACE(COALESCE(hit_skills,''), ',', '') <> '' "
+            + "OR REPLACE(COALESCE(miss_skills,''), ',', '') <> '')) DESC,"
             + "score DESC,created_at DESC,id DESC";
 
     /** 无岗位链接的会话用这个前缀合成稳定键（同 {@link #resolveJobUrl} 的 {@code synthetic:} 约定）。 */
@@ -341,7 +344,8 @@ public class ApplyQueueServiceImpl implements ApplyQueueService {
         }
         List<CollectorInboundItem> found;
         try {
-            found = collector.inbound(n);
+            // 令牌把 userId 绑进签名：采集端据此核对"浏览器里登录的 BOSS 账号"是否就是这个人。
+            found = collector.inbound(userId, confirmTokens.issueInbound(userId), n);
         } catch (RuntimeException e) {
             // 采集端没开 / 读会话失败：一行都不写，但把"试过且失败"留下，别让它看起来像"没人找我"。
             record(userId, null, "INBOUND_SYNC_FAIL", trimTo(String.valueOf(e.getMessage()), 400));
@@ -688,7 +692,9 @@ public class ApplyQueueServiceImpl implements ApplyQueueService {
         String landNote = SENT.equals(row.getStatus())
                 ? landAfterSent(userId, row, result.isAlreadySent()) : null;
         ApplyQueueView view = toView(row, verifiedJobId(row));
-        view.setSendNote(sendNote != null ? sendNote : landNote);
+        // 两条提示都要给：409 分支有"24 小时内已发过"，落库失败有"投递记录没写进去"。
+        // 早先二选一，409 那条会把落库失败盖掉（T231 审查指出）。
+        view.setSendNote(joinNotes(sendNote, landNote));
         return view;
     }
 
@@ -717,6 +723,21 @@ public class ApplyQueueServiceImpl implements ApplyQueueService {
      *
      * @return 给用户看的提示；落库成功返回 {@code null}
      */
+    /** 把多条要告诉用户的提示拼起来（都用「；」分隔，空的不占位）。 */
+    static String joinNotes(String... notes) {
+        StringBuilder sb = new StringBuilder();
+        for (String note : notes) {
+            if (note == null || note.isBlank()) {
+                continue;
+            }
+            if (sb.length() > 0) {
+                sb.append("；");
+            }
+            sb.append(note.trim());
+        }
+        return sb.length() == 0 ? null : sb.toString();
+    }
+
     private String landAfterSent(Long userId, ApplyQueue row, boolean alreadySent) {
         try {
             AiLandingResult result = applicationService.landSentApplication(userId, row.getId(), alreadySent);

@@ -122,7 +122,7 @@ class ApplyQueueInboundT230Test {
     @Test
     @DisplayName("没抓到岗位链接 + 没技能 → 新建未评分的 INBOUND 行，不去读简历")
     void createsUnscoredInboundRowWithoutTouchingResume() {
-        when(collector.inbound(10)).thenReturn(List.of(tengLady()));
+        when(collector.inbound(anyLong(), anyString(), anyInt())).thenReturn(List.of(tengLady()));
         assignIdOnInsert();
 
         ApplyInboundSyncResult result = service.syncInbound(USER_ID, null);
@@ -151,7 +151,7 @@ class ApplyQueueInboundT230Test {
     @Test
     @DisplayName("同一个无链接会话，两次同步算出同一个合成键（幂等的前提）")
     void syntheticKeyIsStableAcrossSyncs() {
-        when(collector.inbound(10)).thenReturn(List.of(tengLady()));
+        when(collector.inbound(anyLong(), anyString(), anyInt())).thenReturn(List.of(tengLady()));
         assignIdOnInsert();
 
         service.syncInbound(USER_ID, null);
@@ -169,7 +169,7 @@ class ApplyQueueInboundT230Test {
         ApplyQueue first = existingRow("INBOUND", "PENDING");
         first.setJobUrl("inbound:fixed");
         first.setInboundSummary("滕女士：方便发一份你的简历过来吗？");
-        when(collector.inbound(10)).thenReturn(List.of(tengLady()));
+        when(collector.inbound(anyLong(), anyString(), anyInt())).thenReturn(List.of(tengLady()));
         when(queueMapper.findByPosting(eq(USER_ID), anyString())).thenReturn(null, first);
 
         ApplyInboundSyncResult firstRun = service.syncInbound(USER_ID, null);
@@ -186,7 +186,7 @@ class ApplyQueueInboundT230Test {
     @DisplayName("撞上 T227 手工登记的 SEARCH 行 → 来源升为 INBOUND、status 不动")
     void legacySearchRowBecomesInboundButKeepsItsStatus() {
         ApplyQueue legacy = existingRow("SEARCH", "FAILED");
-        when(collector.inbound(10)).thenReturn(List.of(tengLady()));
+        when(collector.inbound(anyLong(), anyString(), anyInt())).thenReturn(List.of(tengLady()));
         when(queueMapper.findByPosting(eq(USER_ID), anyString())).thenReturn(legacy);
         when(queueMapper.touchInbound(eq(USER_ID), eq(QUEUE_ID), anyString())).thenReturn(1);
 
@@ -208,7 +208,7 @@ class ApplyQueueInboundT230Test {
     void duplicateKeyOnInsertFallsBackToExistingRow() {
         TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), "test"), ApplyQueue.class);
         ApplyQueue legacy = existingRow("SEARCH", "SENT");
-        when(collector.inbound(10)).thenReturn(List.of(tengLady()));
+        when(collector.inbound(anyLong(), anyString(), anyInt())).thenReturn(List.of(tengLady()));
         when(queueMapper.findByPosting(eq(USER_ID), anyString())).thenReturn(null);
         doThrow(new DuplicateKeyException("uk_user_url"))
                 .when(queueMapper).insert(any(ApplyQueue.class));
@@ -228,7 +228,7 @@ class ApplyQueueInboundT230Test {
         String posting = "https://www.zhipin.com/job_detail/0fb5598dee13edfd0nx60t-8ElZU.html";
         CollectorInboundItem item = tengLady();
         item.setJobUrl(posting + "?from=chat");
-        when(collector.inbound(10)).thenReturn(List.of(item));
+        when(collector.inbound(anyLong(), anyString(), anyInt())).thenReturn(List.of(item));
         when(queueMapper.findLocalJobId(posting)).thenReturn(54L);
         JobSkillRow java = new JobSkillRow();
         java.setSkillName("Java");
@@ -260,7 +260,7 @@ class ApplyQueueInboundT230Test {
         String posting = "https://www.zhipin.com/job_detail/0fb5598dee13edfd0nx60t-8ElZU.html";
         CollectorInboundItem item = tengLady();
         item.setJobUrl(posting);
-        when(collector.inbound(10)).thenReturn(List.of(item));
+        when(collector.inbound(anyLong(), anyString(), anyInt())).thenReturn(List.of(item));
         when(queueMapper.findLocalJobId(posting)).thenReturn(54L);
         when(scoringDataMapper.selectJobSkills(54L)).thenReturn(List.of());
         assignIdOnInsert();
@@ -276,7 +276,7 @@ class ApplyQueueInboundT230Test {
     @Test
     @DisplayName("采集端失败（没开 / 读会话失败）→ 抛出原因、一行都不写、留一条失败痕")
     void collectorFailureWritesNothing() {
-        when(collector.inbound(10)).thenThrow(new IllegalStateException("采集端未配置已启动浏览器的调试端口"));
+        when(collector.inbound(anyLong(), anyString(), anyInt())).thenThrow(new IllegalStateException("采集端未配置已启动浏览器的调试端口"));
 
         assertThatThrownBy(() -> service.syncInbound(USER_ID, null))
                 .isInstanceOf(IllegalStateException.class)
@@ -296,7 +296,7 @@ class ApplyQueueInboundT230Test {
         CollectorInboundItem broken = new CollectorInboundItem();
         broken.setError("TimeoutError: Locator.click: Timeout 30000ms exceeded");
         broken.setIndex(3);
-        when(collector.inbound(10)).thenReturn(List.of(broken));
+        when(collector.inbound(anyLong(), anyString(), anyInt())).thenReturn(List.of(broken));
 
         ApplyInboundSyncResult result = service.syncInbound(USER_ID, null);
 
@@ -311,7 +311,7 @@ class ApplyQueueInboundT230Test {
     @Test
     @DisplayName("既没岗位链接、又切不出对方和岗位名 → 没有稳定标识，跳过不收")
     void unidentifiableItemIsSkipped() {
-        when(collector.inbound(10)).thenReturn(List.of(new CollectorInboundItem()));
+        when(collector.inbound(anyLong(), anyString(), anyInt())).thenReturn(List.of(new CollectorInboundItem()));
 
         ApplyInboundSyncResult result = service.syncInbound(USER_ID, null);
 
@@ -326,7 +326,7 @@ class ApplyQueueInboundT230Test {
     void rejectsOutOfRangeLimit() {
         assertThatThrownBy(() -> service.syncInbound(USER_ID, 0)).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> service.syncInbound(USER_ID, 21)).isInstanceOf(IllegalArgumentException.class);
-        verify(collector, never()).inbound(anyInt());
+        verify(collector, never()).inbound(anyLong(), anyString(), anyInt());
     }
 
     @Test

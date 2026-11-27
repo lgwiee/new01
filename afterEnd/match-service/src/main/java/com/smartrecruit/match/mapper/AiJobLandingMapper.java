@@ -33,9 +33,13 @@ public interface AiJobLandingMapper {
 
     /**
      * 按平台岗位 ID 找（T116 判重键）。{@code uk_source_jobid} 保证至多一行。
+     *
+     * <p><b>ID 也要套 BINARY</b>：链接已经按字节比较了，ID 却沿用列的大小写不敏感排序规则，
+     * 就会出现"两个只差大小写的 ID 被当成同一岗位"的不一致（T231 审查指出）。
      * 调用方必须先判 {@code sourceJobId != null} —— NULL 不参与唯一键，查了也查不到。
      */
-    @Select("SELECT id FROM job WHERE source = #{source} AND source_job_id = #{sourceJobId} LIMIT 1")
+    @Select("SELECT id FROM job WHERE source = #{source} "
+            + "AND BINARY source_job_id = BINARY #{sourceJobId} LIMIT 1")
     Long findJobIdBySourceJob(@Param("source") String source, @Param("sourceJobId") String sourceJobId);
 
     /**

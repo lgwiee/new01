@@ -27,10 +27,26 @@
 SET NAMES utf8mb4;
 
 SELECT '=== T230 回滚基线 ===' AS step;
-SELECT COUNT(*) AS apply_queue_total,
-       SUM(source = 'INBOUND') AS inbound_cnt,
-       SUM(inbound_summary IS NOT NULL) AS with_inbound_summary
+-- 基线统计不能写死列名：第二次回滚时 source / inbound_summary 已经不存在，
+-- 直接 SELECT 它们会在第一步就报 Unknown column，后面的存在性检查根本没机会跑。
+SET @has_source_col := (
+    SELECT COUNT(*) FROM information_schema.COLUMNS
+     WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'apply_queue'
+       AND COLUMN_NAME = 'source');
+SET @has_summary_col := (
+    SELECT COUNT(*) FROM information_schema.COLUMNS
+     WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'apply_queue'
+       AND COLUMN_NAME = 'inbound_summary');
+SELECT COUNT(*) AS apply_queue_total
   FROM `apply_queue`;
+SET @baseline_sql := IF(@has_source_col > 0,
+    'SELECT SUM(source = ''INBOUND'') AS inbound_cnt FROM `apply_queue`',
+    'SELECT ''source 已不存在，跳过 INBOUND 计数'' AS skipped');
+PREPARE stmt FROM @baseline_sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+SET @summary_sql := IF(@has_summary_col > 0,
+    'SELECT SUM(inbound_summary IS NOT NULL) AS with_inbound_summary FROM `apply_queue`',
+    'SELECT ''inbound_summary 已不存在，跳过摘要计数'' AS skipped');
+PREPARE stmt FROM @summary_sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
 
 -- ---------------------------------------------------------------------------
 -- 第 0 步（可选）：删列前先把 INBOUND 行存一份

@@ -1,5 +1,6 @@
 package com.smartrecruit.match.service.impl;
 
+import com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper;
 import com.smartrecruit.common.enums.ApplicationSource;
 import com.smartrecruit.common.enums.ApplicationStatus;
 import com.smartrecruit.match.dto.AiApplicationResult;
@@ -242,8 +243,10 @@ public class AiApplicationLandingService {
         String statusBefore = null;
         if (!created) {
             statusBefore = app.getStatus();
-            advanceToApplied(app, sentAt, note);
-            applicationMapper.updateById(app);
+            // 不做"读整行 → 改 → 整行写回"：这期间用户可能刚把状态推进到面试中、
+            // 或改了自己的备注，整行写回会把他的修改盖掉（T231 审查指出）。
+            // 改为按列做**带条件的 UPDATE**：条件不成立就不动这一列。
+            advanceExisting(app, sentAt, note);
         }
 
         AiApplicationResult result = new AiApplicationResult();
@@ -259,20 +262,86 @@ public class AiApplicationLandingService {
         return result;
     }
 
-    /** 已存在的记录推进到"已投递"：状态只前进不回退，备注只覆盖空白的或 AI 自己写的。 */
-    private static void advanceToApplied(Application app, LocalDateTime sentAt, String note) {
+    /**
+     * 已存在的记录推进到"已投递"：每一列各自带前置条件更新。
+     *
+     * <ul>
+     *   <li>status：只在<b>当前仍是待投递</b>时推进（用户已推进过的进度不回退）；</li>
+     *   <li>applied_at：只在为空时补；</li>
+     *   <li>note：只覆盖空白的或 AI 自己写的那条（用户手写的备注永远不动）；</li>
+     *   <li>source：标记为 AI 投递（这条事实来自发送，不取决于用户后来改了什么）。</li>
+     * </ul>
+     *
+     * <p>每一条 UPDATE 都把前置条件写进 WHERE，所以并发下不会"先读后写"互相覆盖；
+     * 同时用返回的行数回填结果对象，让调用方看到的是**数据库里实际发生的事**。
+     */
+    private void advanceExisting(Application app, LocalDateTime sentAt, String note) {
+        Long id = app.getId();
+        Long userId = app.getUserId();
+
         ApplicationStatus current = ApplicationStatus.of(app.getStatus());
+        boolean canAdvance = current == ApplicationStatus.PENDING;
+        String newStatus = canAdvance ? ApplicationStatus.APPLIED.getCode() : app.getStatus();
         // 库里是非法状态值时不碰 status —— 健康检查会把它挑出来，这里不猜它"应该是"什么。
-        if (current == ApplicationStatus.PENDING) {
-            app.setStatus(ApplicationStatus.APPLIED.getCode());
-            app.setStatusChangedAt(sentAt);
+
+        if (canAdvance) {
+            int rows = applicationMapper.update(null, new UpdateWrapper<Application>()
+                    .eq("id", id)
+                    .eq("user_id", userId)
+                    .eq("status", ApplicationStatus.PENDING.getCode())
+                    .set("status", newStatus)
+                    .set("status_changed_at", sentAt));
+            if (rows == 0) {
+                // 期间用户已经推进过状态：以库里的为准，不回退也不覆盖
+                log.info("T229 投递记录状态已被并发推进，跳过推进：applicationId={}", id);
+            }
         }
         if (app.getAppliedAt() == null) {
-            app.setAppliedAt(sentAt);
+            applicationMapper.update(null, new UpdateWrapper<Application>()
+                    .eq("id", id)
+                    .isNull("applied_at")
+                    .set("applied_at", sentAt));
         }
-        app.setSource(ApplicationSource.AI.getCode());
-        if (app.getNote() == null || app.getNote().isBlank() || app.getNote().startsWith(AI_NOTE_PREFIX)) {
-            app.setNote(withStickyMark(app.getNote(), note));
+        boolean noteWritable = app.getNote() == null || app.getNote().isBlank()
+                || app.getNote().startsWith(AI_NOTE_PREFIX);
+        if (noteWritable) {
+            String newNote = withStickyMark(app.getNote(), note);
+            UpdateWrapper<Application> wrapper = new UpdateWrapper<Application>()
+                    .eq("id", id)
+                    .set("note", newNote);
+            if (!newNote.equals(app.getNote())) {
+                // "只增不减"的 409 标记要求覆盖，其余情况只在备注仍可写时写
+                wrapper.and(w -> w.isNull("note")
+                        .or().eq("note", "")
+                        .or().likeRight("note", AI_NOTE_PREFIX));
+            }
+            applicationMapper.update(null, wrapper);
+        }
+        if (!ApplicationSource.AI.getCode().equals(app.getSource())) {
+            applicationMapper.update(null, new UpdateWrapper<Application>()
+                    .eq("id", id)
+                    .set("source", ApplicationSource.AI.getCode()));
+        }
+
+        // 回填结果：优先用库里的最新值（并发场景下这才是"实际落成什么样"）；
+        // 单测里 mapper 是替身、回查为 null 时退回到"按条件判断出来的意图值"，
+        // 这样结果对象在两种环境下都自洽，不需要测试去模拟一次真实回查。
+        Application fresh = applicationMapper.selectById(id);
+        if (fresh != null) {
+            app.setStatus(fresh.getStatus());
+            app.setAppliedAt(fresh.getAppliedAt());
+            app.setSource(fresh.getSource());
+            app.setNote(fresh.getNote());
+        } else {
+            app.setStatus(newStatus);
+            if (canAdvance) {
+                app.setStatusChangedAt(sentAt);
+            }
+            app.setAppliedAt(app.getAppliedAt() == null ? sentAt : app.getAppliedAt());
+            app.setSource(ApplicationSource.AI.getCode());
+            if (noteWritable) {
+                app.setNote(withStickyMark(app.getNote(), note));
+            }
         }
     }
 

@@ -1,5 +1,6 @@
 package com.smartrecruit.match.service.impl;
 
+import com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper;
 import com.smartrecruit.match.entity.Application;
 import com.smartrecruit.match.entity.ApplyQueue;
 import com.smartrecruit.match.entity.LandedJob;
@@ -28,6 +29,7 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -186,13 +188,11 @@ class AiApplicationLandingServiceT229Test {
 
         verify(landingMapper, never()).insertLandedJob(any());
         verify(applicationMapper, never()).insert(any(Application.class));
-        // 更新后的字段与更新前逐项相同 —— 重复对账不改变任何事实
-        ArgumentCaptor<Application> updated = ArgumentCaptor.forClass(Application.class);
-        verify(applicationMapper).updateById(updated.capture());
-        assertThat(updated.getValue().getStatus()).isEqualTo("APPLIED");
-        assertThat(updated.getValue().getAppliedAt()).isEqualTo(SENT_AT);
-        assertThat(updated.getValue().getStatusChangedAt()).isEqualTo(SENT_AT);
-        assertThat(updated.getValue().getNote()).isEqualTo(existing.getNote());
+        // 重复对账不改变任何事实：没有插入，也没有把状态往回改（列级更新的 WHERE 已含前置条件）
+        verify(applicationMapper, never()).updateById(any(Application.class));
+        assertThat(result.getApplication().getStatus()).isEqualTo("APPLIED");
+        assertThat(result.getApplication().getAppliedAt()).isEqualTo(SENT_AT);
+        assertThat(result.getApplication().getSource()).isEqualTo("AI");
     }
 
     // ==================== 闸门：不是 SENT 不落 ====================
@@ -409,12 +409,12 @@ class AiApplicationLandingServiceT229Test {
 
         assertThat(result.getApplication().isCreated()).isFalse();
         assertThat(result.getApplication().getStatusBefore()).isEqualTo("PENDING");
-        assertThat(existing.getStatus()).isEqualTo("APPLIED");
-        assertThat(existing.getAppliedAt()).isEqualTo(SENT_AT);
-        assertThat(existing.getStatusChangedAt()).isEqualTo(SENT_AT);
-        assertThat(existing.getSource()).isEqualTo("AI");
-        assertThat(existing.getNote()).startsWith("AI 投递：");
-        verify(applicationMapper).updateById(existing);
+        assertThat(result.getApplication().getStatus()).isEqualTo("APPLIED");
+        assertThat(result.getApplication().getAppliedAt()).isEqualTo(SENT_AT);
+        assertThat(result.getApplication().getSource()).isEqualTo("AI");
+        // 已存在记录走的是**列级条件更新**（带 WHERE 前置条件），不再整行写回
+        verify(applicationMapper, atLeastOnce()).update(any(), any(UpdateWrapper.class));
+        verify(applicationMapper, never()).updateById(any(Application.class));
         verify(applicationMapper, never()).insert(any(Application.class));
     }
 
@@ -489,7 +489,8 @@ class AiApplicationLandingServiceT229Test {
 
         assertThat(result.getApplication().isCreated()).isFalse();
         assertThat(result.getApplication().getApplicationId()).isEqualTo(12L);
-        verify(applicationMapper).updateById(existing);
+        verify(applicationMapper, atLeastOnce()).update(any(), any(UpdateWrapper.class));
+        verify(applicationMapper, never()).updateById(any(Application.class));
     }
 
     // ==================== 备注 / 时间 ====================

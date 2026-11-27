@@ -201,8 +201,8 @@ class ApplyQueueServiceImplTest {
             assertThat(page.getSize()).isEqualTo(3);
             assertThat(query.getSqlSegment()).containsPattern("user_id = .* AND status = .* AND batch_id = .*")
                     // T230：已评分在前、未评分沉底，其后才按 score / created_at / id
-                    .endsWith("ORDER BY (reason LIKE '技能=%' AND (COALESCE(hit_skills,'') <> '' "
-                            + "OR COALESCE(miss_skills,'') <> '')) DESC,score DESC,created_at DESC,id DESC");
+                    .endsWith("ORDER BY (reason LIKE '技能=%' AND (REPLACE(COALESCE(hit_skills,''), ',', '') <> '' "
+                            + "OR REPLACE(COALESCE(miss_skills,''), ',', '') <> '')) DESC,score DESC,created_at DESC,id DESC");
             assertThat(query.getParamNameValuePairs()).containsValues(USER_ID, "APPROVED", "batch-1");
             page.setTotal(9);
             page.setRecords(List.of(approvedRow()));
