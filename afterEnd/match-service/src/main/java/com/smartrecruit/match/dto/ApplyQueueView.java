@@ -34,6 +34,15 @@ public class ApplyQueueView {
     /** T230 「对方说」的最后一句，形如 {@code 滕女士：方便发一份你的简历过来吗}；只有 INBOUND 行有值。 */
     private String inboundSummary;
 
+    /**
+     * 「对方找来的」这一行的**对方姓名**（T231 补）。
+     *
+     * <p>库里没有单独的列：`inbound_summary` 已经是「姓名：最后一句话」，
+     * 这里由 `syncInbound` 从采集端条目 / 摘要前缀里取出来放进响应，
+     * 免得前端和验收脚本只能自己从摘要里按「：」切。
+     */
+    private String peerName;
+
     private String status;
     private String greeting;
     private String jobUrl;

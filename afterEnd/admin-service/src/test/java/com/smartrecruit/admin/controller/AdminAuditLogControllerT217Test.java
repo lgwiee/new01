@@ -70,8 +70,8 @@ class AdminAuditLogControllerT217Test {
         row.setParams("{\"password\":\"must-not-leak\"}"); // 就算实体里有，也绝不能出现在响应里
         row.setCreatedAt(LocalDateTime.of(2026, 11, 24, 15, 0, 0));
 
-        given(auditMapper.count(any(), any(), any(), any(), any())).willReturn(1L);
-        given(auditMapper.page(any(), any(), any(), any(), any(), anyLong(), anyInt())).willReturn(List.of(row));
+        given(auditMapper.count(any(), any(), any(), any(), any(), any())).willReturn(1L);
+        given(auditMapper.page(any(), any(), any(), any(), any(), any(), anyLong(), anyInt())).willReturn(List.of(row));
     }
 
     @Test
@@ -97,7 +97,7 @@ class AdminAuditLogControllerT217Test {
                 .andExpect(jsonPath("$.data.records[0].params").doesNotExist());
 
         ArgumentCaptor<LocalDateTime> from = ArgumentCaptor.forClass(LocalDateTime.class);
-        verify(auditMapper).count(any(), any(), any(), from.capture(), any());
+        verify(auditMapper).count(any(), any(), any(), any(), from.capture(), any());
         assertThat(from.getValue().getHour()).isZero(); // 纯日期 from 取当天 00:00
     }
 
@@ -113,8 +113,22 @@ class AdminAuditLogControllerT217Test {
                         .param("targetId", "2296"))
                 .andExpect(status().isOk());
 
-        verify(auditMapper).count(any(), any(), eq(2296L), any(), any());
-        verify(auditMapper).page(any(), any(), eq(2296L), any(), any(), anyLong(), anyInt());
+        verify(auditMapper).count(any(), any(), any(), eq(2296L), any(), any());
+        verify(auditMapper).page(any(), any(), any(), eq(2296L), any(), any(), anyLong(), anyInt());
+    }
+
+    @Test
+    @DisplayName("operatorName 模糊过滤透传到 mapper（验收按操作者查）")
+    void operatorNameFilterIsPassedThrough() throws Exception {
+        stubMapper();
+        String adminToken = JwtUtils.generateToken(42L, "admin-dsh", "1");
+
+        mvc().perform(get("/api/admin/audit-logs")
+                        .header(JwtUtils.HEADER_NAME, JwtUtils.TOKEN_PREFIX + adminToken)
+                        .param("operatorName", "qa-admin"))
+                .andExpect(status().isOk());
+
+        verify(auditMapper).count(any(), any(), eq("qa-admin"), any(), any(), any());
     }
 
     @Test

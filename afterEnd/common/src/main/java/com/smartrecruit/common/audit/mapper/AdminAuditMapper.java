@@ -33,6 +33,7 @@ public interface AdminAuditMapper {
             "FROM admin_audit_log WHERE 1 = 1",
             "<if test='action != null and action != \"\"'> AND action = #{action} </if>",
             "<if test='operatorId != null'> AND operator_id = #{operatorId} </if>",
+            "<if test='operatorName != null and operatorName != \"\"'> AND operator_name LIKE CONCAT('%', #{operatorName}, '%') </if>",
             "<if test='targetId != null'> AND target_id = #{targetId} </if>",
             "<if test='from != null'> AND created_at &gt;= #{from} </if>",
             "<if test='to != null'> AND created_at &lt;= #{to} </if>",
@@ -40,6 +41,7 @@ public interface AdminAuditMapper {
             "</script>"})
     List<AdminAuditLog> page(@Param("action") String action,
                              @Param("operatorId") Long operatorId,
+                             @Param("operatorName") String operatorName,
                              @Param("targetId") Long targetId,
                              @Param("from") LocalDateTime from,
                              @Param("to") LocalDateTime to,
@@ -50,12 +52,14 @@ public interface AdminAuditMapper {
             "SELECT COUNT(*) FROM admin_audit_log WHERE 1 = 1",
             "<if test='action != null and action != \"\"'> AND action = #{action} </if>",
             "<if test='operatorId != null'> AND operator_id = #{operatorId} </if>",
+            "<if test='operatorName != null and operatorName != \"\"'> AND operator_name LIKE CONCAT('%', #{operatorName}, '%') </if>",
             "<if test='targetId != null'> AND target_id = #{targetId} </if>",
             "<if test='from != null'> AND created_at &gt;= #{from} </if>",
             "<if test='to != null'> AND created_at &lt;= #{to} </if>",
             "</script>"})
     long count(@Param("action") String action,
                @Param("operatorId") Long operatorId,
+               @Param("operatorName") String operatorName,
                @Param("targetId") Long targetId,
                @Param("from") LocalDateTime from,
                @Param("to") LocalDateTime to);

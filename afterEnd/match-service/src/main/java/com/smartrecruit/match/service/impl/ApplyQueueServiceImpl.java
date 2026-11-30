@@ -378,7 +378,7 @@ public class ApplyQueueServiceImpl implements ApplyQueueService {
                 try {
                     queueMapper.insert(row);
                     result.setCreated(result.getCreated() + 1);
-                    views.add(toView(row, row.getJobId()));
+                    views.add(withPeer(toView(row, row.getJobId()), item));
                     continue;
                 } catch (DuplicateKeyException e) {
                     // 并发同步撞唯一键：按"已存在"处理，不新建第二行。
@@ -401,7 +401,7 @@ public class ApplyQueueServiceImpl implements ApplyQueueService {
             } else {
                 result.setUnchanged(result.getUnchanged() + 1);
             }
-            views.add(toView(existing, verifiedJobId(existing)));
+            views.add(withPeer(toView(existing, verifiedJobId(existing)), item));
         }
         result.setItems(views);
 
@@ -412,6 +412,18 @@ public class ApplyQueueServiceImpl implements ApplyQueueService {
                 userId, result.getFound(), result.getCreated(), result.getUpdated(),
                 result.getUnchanged(), result.getSkipped());
         return result;
+    }
+
+    /** 把「对方姓名」带进响应视图（名单从采集端条目取，取不到就用摘要前缀）。 */
+    private static ApplyQueueView withPeer(ApplyQueueView view, CollectorInboundItem item) {
+        String peer = trim(item.getPeerName());
+        if (!hasText(peer)) {
+            String summary = view.getInboundSummary();
+            int idx = summary == null ? -1 : summary.indexOf('：');
+            peer = idx > 0 ? summary.substring(0, idx) : null;
+        }
+        view.setPeerName(peer);
+        return view;
     }
 
     /**
