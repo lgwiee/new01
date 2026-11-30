@@ -210,6 +210,9 @@ router.onError((error, to) => {
 // 兜底：浏览器前进/后退等不经过 push/replace 的导航
 router.beforeEach((to) => {
   pendingRoute = to.fullPath
+  // 后台未登录跳转已经由 setupRouterGuards()（router/guards.js）统一处理：
+  // 未登录访问任何非 publicRoutes 的页面 → Login + redirect。这里不再重复一份，
+  // 免得两处口径漂移（T231 验收 A01 就是按 guards.js 的行为判定的）。
   return true
 })
 

@@ -42,6 +42,7 @@ public class AdminAuditLogController {
     public Result<Map<String, Object>> list(
             @RequestParam(required = false) String action,
             @RequestParam(required = false) Long operatorId,
+            @RequestParam(required = false) Long targetId,
             @RequestParam(required = false) String from,
             @RequestParam(required = false) String to,
             @RequestParam(defaultValue = "1") Integer page,
@@ -59,8 +60,8 @@ public class AdminAuditLogController {
             return Result.error(ResultCode.BAD_REQUEST.getCode(), "from 不能晚于 to");
         }
 
-        long total = auditMapper.count(action, operatorId, fromTime, toTime);
-        List<AdminAuditLog> rows = auditMapper.page(action, operatorId, fromTime, toTime,
+        long total = auditMapper.count(action, operatorId, targetId, fromTime, toTime);
+        List<AdminAuditLog> rows = auditMapper.page(action, operatorId, targetId, fromTime, toTime,
                 (long) (pageNo - 1) * pageSize, pageSize);
 
         List<AuditLogRow> records = rows.stream().map(row -> new AuditLogRow(

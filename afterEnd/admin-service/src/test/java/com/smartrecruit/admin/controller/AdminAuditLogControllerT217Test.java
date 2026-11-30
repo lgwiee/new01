@@ -21,6 +21,7 @@ import java.util.List;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.verify;
@@ -69,8 +70,8 @@ class AdminAuditLogControllerT217Test {
         row.setParams("{\"password\":\"must-not-leak\"}"); // 就算实体里有，也绝不能出现在响应里
         row.setCreatedAt(LocalDateTime.of(2026, 11, 24, 15, 0, 0));
 
-        given(auditMapper.count(any(), any(), any(), any())).willReturn(1L);
-        given(auditMapper.page(any(), any(), any(), any(), anyLong(), anyInt())).willReturn(List.of(row));
+        given(auditMapper.count(any(), any(), any(), any(), any())).willReturn(1L);
+        given(auditMapper.page(any(), any(), any(), any(), any(), anyLong(), anyInt())).willReturn(List.of(row));
     }
 
     @Test
@@ -96,8 +97,24 @@ class AdminAuditLogControllerT217Test {
                 .andExpect(jsonPath("$.data.records[0].params").doesNotExist());
 
         ArgumentCaptor<LocalDateTime> from = ArgumentCaptor.forClass(LocalDateTime.class);
-        verify(auditMapper).count(any(), any(), from.capture(), any());
+        verify(auditMapper).count(any(), any(), any(), from.capture(), any());
         assertThat(from.getValue().getHour()).isZero(); // 纯日期 from 取当天 00:00
+    }
+
+    @Test
+    @DisplayName("targetId 过滤透传到 mapper（验收计划 A07 要按目标 ID 查）")
+    void targetIdFilterIsPassedThrough() throws Exception {
+        stubMapper();
+        String adminToken = JwtUtils.generateToken(42L, "admin-dsh", "1");
+
+        mvc().perform(get("/api/admin/audit-logs")
+                        .header(JwtUtils.HEADER_NAME, JwtUtils.TOKEN_PREFIX + adminToken)
+                        .param("action", "JOB_STATUS_UPDATE")
+                        .param("targetId", "2296"))
+                .andExpect(status().isOk());
+
+        verify(auditMapper).count(any(), any(), eq(2296L), any(), any());
+        verify(auditMapper).page(any(), any(), eq(2296L), any(), any(), anyLong(), anyInt());
     }
 
     @Test

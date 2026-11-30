@@ -33,12 +33,14 @@ public interface AdminAuditMapper {
             "FROM admin_audit_log WHERE 1 = 1",
             "<if test='action != null and action != \"\"'> AND action = #{action} </if>",
             "<if test='operatorId != null'> AND operator_id = #{operatorId} </if>",
+            "<if test='targetId != null'> AND target_id = #{targetId} </if>",
             "<if test='from != null'> AND created_at &gt;= #{from} </if>",
             "<if test='to != null'> AND created_at &lt;= #{to} </if>",
             "ORDER BY id DESC LIMIT #{offset}, #{size}",
             "</script>"})
     List<AdminAuditLog> page(@Param("action") String action,
                              @Param("operatorId") Long operatorId,
+                             @Param("targetId") Long targetId,
                              @Param("from") LocalDateTime from,
                              @Param("to") LocalDateTime to,
                              @Param("offset") long offset,
@@ -48,11 +50,13 @@ public interface AdminAuditMapper {
             "SELECT COUNT(*) FROM admin_audit_log WHERE 1 = 1",
             "<if test='action != null and action != \"\"'> AND action = #{action} </if>",
             "<if test='operatorId != null'> AND operator_id = #{operatorId} </if>",
+            "<if test='targetId != null'> AND target_id = #{targetId} </if>",
             "<if test='from != null'> AND created_at &gt;= #{from} </if>",
             "<if test='to != null'> AND created_at &lt;= #{to} </if>",
             "</script>"})
     long count(@Param("action") String action,
                @Param("operatorId") Long operatorId,
+               @Param("targetId") Long targetId,
                @Param("from") LocalDateTime from,
                @Param("to") LocalDateTime to);
 }
