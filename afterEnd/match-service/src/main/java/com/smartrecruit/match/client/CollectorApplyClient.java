@@ -53,6 +53,11 @@ public class CollectorApplyClient {
         factory.setConnectTimeout(Duration.ofSeconds(10));
         // 搜索不带详情通常几秒；发送走 CDP 点按 + 回读 DOM，90s 是兜底上限。
         factory.setReadTimeout(Duration.ofSeconds(90));
+        // T231：JDK 的 HttpURLConnection 在**流式**发送（Map 体默认走 chunked）时读不了 401/407 响应，
+        // 会抛 HttpRetryException("cannot retry due to server authentication, in streaming mode")，
+        // 于是采集端明明回了「令牌无效」，这边却只能报「未收到采集端回执」。
+        // 关掉流式输出后请求体整块写出，401/403 的中文原因就能正常读出来。
+        factory.setOutputStreaming(false);
         this.restClient = RestClient.builder().requestFactory(factory).build();
     }
 
@@ -122,6 +127,20 @@ public class CollectorApplyClient {
         }
     }
 
+    /** 采集端明确拒绝（401 令牌 / 403 绑定不一致）：要原样告诉前端"是谁无权"，不能当成 500。 */
+    public static class CollectorRejectedException extends RuntimeException {
+        private final int status;
+
+        public CollectorRejectedException(int status, String reason) {
+            super(reason);
+            this.status = status;
+        }
+
+        public int getStatus() {
+            return status;
+        }
+    }
+
     /**
      * T230：拉「谁来找我」—— 会话列表里对方的姓名/公司/岗位/薪资/城市 + 最后一句。
      *
@@ -170,6 +189,11 @@ public class CollectorApplyClient {
                         }
                         String reason = body == null ? null : str(body.get("reason"));
                         boolean ok = status == 200 && body != null && Boolean.TRUE.equals(body.get("ok"));
+                        if (status == 401 || status == 403) {
+                            // 采集端已经说清是"令牌/绑定"问题：原样带出去，别让前端看到 500
+                            throw new CollectorRejectedException(status,
+                                    hasText(reason) ? reason : "采集端拒绝本次同步（HTTP " + status + "）");
+                        }
                         if (!ok) {
                             String why = hasText(reason) ? reason
                                     : "采集端返回 HTTP " + status + (raw.isBlank() ? "" : "：" + abbreviate(raw, 160));

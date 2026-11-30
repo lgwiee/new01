@@ -3,6 +3,7 @@ package com.smartrecruit.match.controller;
 import com.smartrecruit.common.result.Result;
 import com.smartrecruit.common.security.TokenAuth;
 import com.smartrecruit.common.utils.JwtUtils;
+import com.smartrecruit.match.client.CollectorApplyClient;
 import com.smartrecruit.match.dto.ApplyInboundSyncResult;
 import com.smartrecruit.match.service.ApplyQueueService;
 import lombok.RequiredArgsConstructor;
@@ -48,6 +49,12 @@ public class ApplyInboundController {
         if (userId == null) {
             return TokenAuth.unauthorized();
         }
-        return Result.success(applyQueueService.syncInbound(userId, limit));
+        try {
+            return Result.success(applyQueueService.syncInbound(userId, limit));
+        } catch (CollectorApplyClient.CollectorRejectedException e) {
+            // 401（令牌）/ 403（浏览器登录的 BOSS 账号与本站用户不匹配）原样回给前端：
+            // 这是"谁无权"，不是"服务坏了"。用户看到的是"当前账号未绑定招聘账号"这类可操作提示。
+            return Result.error(e.getStatus(), e.getMessage());
+        }
     }
 }
