@@ -1,5 +1,6 @@
 package com.smartrecruit.match.config;
 
+import com.smartrecruit.common.job.SearchJobIngestBatch;
 import com.smartrecruit.common.result.ResultStatusAdvice;
 import com.smartrecruit.common.utils.JwtUtils;
 import feign.RequestInterceptor;
@@ -44,7 +45,7 @@ public class FeignAuthPropagationInterceptor implements RequestInterceptor {
     @Override
     public void apply(RequestTemplate template) {
         template.header(ResultStatusAdvice.FEIGN_CALL_HEADER, "1");
-        if (template.headers().containsKey(JwtUtils.HEADER_NAME)) {
+        if (SearchJobIngestBatch.PATH.equals(template.path()) || template.headers().containsKey(JwtUtils.HEADER_NAME)) {
             return;
         }
         if (!(RequestContextHolder.getRequestAttributes() instanceof ServletRequestAttributes attrs)) {

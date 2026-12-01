@@ -2,7 +2,7 @@
 import { computed, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import ResumePicker from '@/components/business/ResumePicker.vue'
-import { confirmApplyBatch, getApplyBatch, searchApplyBatchPlatform, startApplyBatch } from '@/api/applyBatch'
+import { confirmApplyBatch, getApplyBatch, retryApplyBatchIngest, searchApplyBatchPlatform, startApplyBatch } from '@/api/applyBatch'
 
 const platforms = [
   { id: 'BOSS', label: 'BOSS 直聘' },
@@ -15,6 +15,8 @@ const educations = ['大专', '本科', '硕士', '博士']
 const stages = ['设定检索', '筛选岗位', '投递清单']
 const phaseLabels = { waiting: '待检索', searching: '检索中', failed: '检索失败' }
 const resultLabels = { PLATFORM_REQUIRED: '需在平台提交', LINK_UNAVAILABLE: '缺少岗位链接' }
+const filterLabels = { KEYWORD: '关键词', CITY: '城市', SALARY: '薪资', EXPERIENCE: '经验', EDUCATION: '学历', OTHER: '其他' }
+const keywordEvidenceLabels = { TITLE: '职位标题', SKILLS: '岗位技能', TITLE_AND_SKILLS: '职位标题与技能' }
 const router = useRouter()
 const route = useRoute()
 const form = reactive({
@@ -23,6 +25,7 @@ const form = reactive({
 })
 const run = ref(null)
 const tasks = ref([])
+const openExclusions = ref(null)
 const selectedIds = ref([])
 const starting = ref(false)
 const loadingBatch = ref(false)
@@ -43,6 +46,18 @@ const selected = computed(() => {
   return candidates.value.filter(row => ids.has(row.id))
 })
 const stage = computed(() => (confirmed.value ? 2 : run.value ? 1 : 0))
+const exclusionTask = computed(() => tasks.value.find(task => task.id === openExclusions.value))
+const exclusionCounts = computed(() => {
+  const counts = {}
+  for (const row of exclusionTask.value?.exclusions || []) {
+    for (const field of new Set(row.reasons.map(reason => reason.field))) {
+      counts[field] = (counts[field] || 0) + 1
+    }
+  }
+  return Object.entries(filterLabels)
+    .filter(([field]) => counts[field])
+    .map(([field, name]) => ({ field, name, count: counts[field] }))
+})
 
 function label(code) {
   return platforms.find(p => p.id === code)?.label || code
@@ -66,6 +81,19 @@ function problem(error, fallback) {
   return error?.response?.data?.message || error?.message || fallback
 }
 
+function ingestSummary(ingest) {
+  if (ingest.error) return ingest.error
+  if (!ingest.submitted) return '本次无可入库岗位'
+  const { inserted, duplicated, backfilled, failed, guardRejected } = ingest.receipt
+  return [
+    `新增 ${inserted}`,
+    `已存在 ${duplicated}`,
+    backfilled && `补全 ${backfilled}`,
+    guardRejected && `校验未通过 ${guardRejected}`,
+    failed && `失败 ${failed}`
+  ].filter(Boolean).join(' · ')
+}
+
 async function lookup(task) {
   const current = run.value?.id
   if (!current || task.phase === 'searching') return
@@ -81,11 +109,30 @@ async function lookup(task) {
     }
     task.candidates = result.candidates || []
     task.excluded = result.excluded || 0
+    task.exclusions = result.exclusions
+    task.retrieved = result.retrieved
+    task.overLimit = result.overLimit
+    task.duplicateCandidates = result.duplicateCandidates
+    task.ingest = result.ingest
     task.phase = 'done'
   } catch (error) {
     task.phase = 'failed'
     task.error = problem(error, '暂时无法检索该平台')
     task.retryable = true
+  }
+}
+
+async function retryIngest(task) {
+  if (!run.value || task.retryingIngest) return
+  task.retryingIngest = true
+  task.ingestRetryError = ''
+  try {
+    const result = requireData(await retryApplyBatchIngest(run.value.id, task.id), '未收到入库结果')
+    task.ingest = result.ingest
+  } catch (error) {
+    task.ingestRetryError = problem(error, '暂时无法重试入库')
+  } finally {
+    task.retryingIngest = false
   }
 }
 
@@ -105,6 +152,7 @@ async function startSearch() {
       platforms: [...form.platforms]
     }), '无法保存本轮检索条件')
     selectedIds.value = []
+    openExclusions.value = null
     tasks.value = run.value.criteria.platforms.map(id => ({
       id, phase: 'waiting', candidates: [], excluded: 0, error: '', retryable: false
     }))
@@ -263,7 +311,7 @@ watch(requestedBatch, async (id) => {
             </select>
           </label>
           <label class="batch-field">
-            <span>每个平台最多</span>
+            <span>每个平台候选上限</span>
             <input v-model.number="form.limit" type="number" min="1" max="50" required />
           </label>
         </fieldset>
@@ -294,12 +342,38 @@ watch(requestedBatch, async (id) => {
             预览所选岗位（{{ selected.length }}）
           </el-button>
         </header>
+        <p class="job-detail batch-rules">
+          按职位标题或技能核对关键词，以及关键词中的开发、实习等职位类型。候选按简历匹配分排序。薪资区间有交集即可通过，日薪按 21.5 天折算。
+          与关键词相关、带有效平台链接的岗位会自动入库。
+        </p>
         <ul class="platform-progress" aria-label="平台检索进度" aria-live="polite">
           <li v-for="task in tasks" :key="task.id">
             <strong>{{ label(task.id) }}</strong>
-            <span v-if="task.phase === 'done'">
-              {{ task.candidates.length }} 个候选<span v-if="task.excluded"> · 排除 {{ task.excluded }} 条</span>
-            </span>
+            <template v-if="task.phase === 'done'">
+              <div class="platform-count">
+                <span v-if="task.retrieved != null">检索到 {{ task.retrieved }} 条 · </span>
+                <span>{{ task.candidates.length }} 个候选</span>
+                <button v-if="task.excluded" type="button" class="exclusion-toggle"
+                        :aria-expanded="openExclusions === task.id"
+                        :aria-controls="openExclusions === task.id ? 'platform-exclusions' : undefined"
+                        @click="openExclusions = openExclusions === task.id ? null : task.id">
+                  排除 {{ task.excluded }} 条
+                </button>
+              </div>
+              <p v-if="task.overLimit || task.duplicateCandidates" class="job-detail">
+                <span v-if="task.overLimit">{{ task.overLimit }} 条超出候选上限</span>
+                <span v-if="task.duplicateCandidates">{{ task.overLimit ? ' · ' : '' }}{{ task.duplicateCandidates }} 条候选去重</span>
+              </p>
+              <p v-if="task.ingest" class="job-detail"
+                 :class="{ 'ingest-warning': task.ingest.error || task.ingest.receipt?.failed || task.ingest.receipt?.guardRejected }">
+                入库 · {{ ingestSummary(task.ingest) }}
+                <span v-if="task.ingest.missingLink"> · 缺有效链接 {{ task.ingest.missingLink }} 条</span>
+              </p>
+              <el-button v-if="task.ingest?.error" text size="small" :loading="task.retryingIngest" @click="retryIngest(task)">
+                重试入库
+              </el-button>
+              <p v-if="task.ingestRetryError" class="batch-error" role="alert">{{ task.ingestRetryError }}</p>
+            </template>
             <span v-else>{{ phaseLabels[task.phase] }}</span>
             <template v-if="task.phase === 'failed'">
               <p class="batch-error">{{ task.error }}</p>
@@ -307,6 +381,34 @@ watch(requestedBatch, async (id) => {
             </template>
           </li>
         </ul>
+        <section v-if="exclusionTask" id="platform-exclusions" class="exclusion-panel" aria-labelledby="exclusion-heading">
+          <h3 id="exclusion-heading">{{ label(exclusionTask.id) }}排除明细（{{ exclusionTask.excluded }} 条）</h3>
+          <template v-if="exclusionTask.exclusions?.length">
+            <p class="job-detail">
+              {{ exclusionCounts.map(({ name, count }) => `${name} ${count}`).join(' · ') }}
+              <span>（同一岗位可能触发多项条件）</span>
+            </p>
+            <div class="exclusion-scroll" role="region" aria-label="被排除的岗位明细" tabindex="0">
+              <ul class="exclusion-jobs">
+                <li v-for="(row, index) in exclusionTask.exclusions" :key="index" class="batch-job">
+                  <div>
+                    <strong>{{ row.title }}</strong>
+                    <div class="batch-meta">
+                      <span v-for="(detail, i) in [row.company, row.city, row.salary, row.experience, row.education].filter(Boolean)" :key="i">{{ detail }}</span>
+                    </div>
+                    <ul class="exclusion-reasons">
+                      <li v-for="reason in row.reasons" :key="reason.field">{{ reason.message }}</li>
+                    </ul>
+                  </div>
+                  <div v-if="row.jobUrl" class="batch-job__actions">
+                    <a :href="row.jobUrl" :aria-label="'查看被排除岗位 ' + row.title" target="_blank" rel="noopener noreferrer">查看岗位</a>
+                  </div>
+                </li>
+              </ul>
+            </div>
+          </template>
+          <p v-else class="job-detail">这次检索只保存了排除总数。重新检索后可查看逐条原因。</p>
+        </section>
         <p v-if="!searching && !candidates.length" class="job-detail">
           {{ tasks.some(task => task.phase === 'done') ? '已完成的平台没有符合条件的候选岗位。' : '平台未返回候选岗位，请查看上方的检索状态。' }}
         </p>
@@ -322,9 +424,10 @@ watch(requestedBatch, async (id) => {
                   <span v-if="row.city">{{ row.city }}</span>
                   <span v-if="row.salary">{{ row.salary }}</span>
                 </span>
+                <span v-if="row.keywordEvidence" class="job-detail">关键词命中{{ keywordEvidenceLabels[row.keywordEvidence] }}</span>
                 <span v-if="row.hitSkills?.length || row.missSkills?.length" class="job-detail">
-                  <span v-if="row.hitSkills?.length">命中 {{ row.hitSkills.join('、') }}</span>
-                  <span v-if="row.missSkills?.length"> · 缺项 {{ row.missSkills.join('、') }}</span>
+                  <span v-if="row.hitSkills?.length">简历技能命中 {{ row.hitSkills.join('、') }}</span>
+                  <span v-if="row.missSkills?.length">{{ row.hitSkills?.length ? ' · ' : '' }}缺项 {{ row.missSkills.join('、') }}</span>
                 </span>
               </span>
             </label>
@@ -451,8 +554,27 @@ input[type='checkbox'] { accent-color: #c2410c; flex: none; }
   border-block: 1px solid #e7e5e4;
   padding: 10px 0;
 }
-.platform-progress li { padding: 2px 0; color: #57534e; overflow-wrap: anywhere; }
-.platform-progress li > strong { display: block; color: #292524; }
+.platform-progress > li { padding: 2px 0; color: #57534e; overflow-wrap: anywhere; }
+.platform-progress > li > strong { display: block; color: #292524; }
+.batch-rules { margin-top: 12px; }
+.platform-count { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 5px; }
+.exclusion-toggle {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #9a3412;
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+.exclusion-toggle[aria-expanded='true'] { font-weight: 600; }
+.ingest-warning { color: #991b1b; }
+.exclusion-panel { padding: 12px 14px; margin: 0 0 12px; border: 1px solid #e7e5e4; border-radius: 8px; }
+.exclusion-panel h3 { margin: 0; font-size: 1rem; }
+.exclusion-scroll { max-height: min(48vh, 430px); overflow: auto; }
+.exclusion-jobs { margin: 0; padding: 0; list-style: none; }
+.exclusion-reasons { color: #57534e; margin: 4px 0 0; padding-inline-start: 1.2rem; font-size: .88rem; }
 
 .batch-job {
   display: flex;

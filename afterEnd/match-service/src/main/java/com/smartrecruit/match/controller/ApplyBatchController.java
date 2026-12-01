@@ -51,6 +51,21 @@ public class ApplyBatchController {
         }
     }
 
+    @PostMapping("/searches/{id}/platforms/{platform}/ingest")
+    public Result<Preview> retryIngest(
+            @PathVariable("id") UUID id, @PathVariable("platform") Platform platform,
+            @RequestHeader(value = JwtUtils.HEADER_NAME, required = false) String authorization) {
+        Long userId = TokenAuth.userId(authorization);
+        if (userId == null) {
+            return TokenAuth.unauthorized();
+        }
+        try {
+            return Result.success(batches.retryIngest(userId, id, platform));
+        } catch (IllegalStateException e) {
+            return Result.error(502, e.getMessage());
+        }
+    }
+
     public record ConfirmRequest(List<Selection> selections) {
     }
 

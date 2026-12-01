@@ -552,6 +552,7 @@ public class JobIngestServiceImpl implements JobIngestService {
                 salaryParsedTotal.get(), salaryFailedTotal.get());
 
         IngestResponse response = new IngestResponse(pulled, inserted, duplicated, failed, withJdCount, backfilled);
+        response.setGuardRejected(guardResult.getRejected());
         // T158：把采集端的 detail 自述原样交出去 —— 批量补 JD 之后，这是"到底花了几次详情额度"
         // 唯一还能数得准的来源（Java 侧只发了一次 HTTP，没有逐条可数）。
         response.setDetailAttempted(detail.getAttempted());

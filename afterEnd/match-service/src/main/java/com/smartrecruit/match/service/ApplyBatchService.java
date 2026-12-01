@@ -2,8 +2,11 @@ package com.smartrecruit.match.service;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.smartrecruit.common.job.SearchJobIngestBatch;
+import com.smartrecruit.common.utils.JwtUtils;
 import com.smartrecruit.match.client.CollectorApplyClient;
 import com.smartrecruit.match.client.CollectorJobItem;
+import com.smartrecruit.match.feign.SearchJobIngestClient;
 import com.smartrecruit.match.feign.dto.ResumeDTO;
 import com.smartrecruit.match.mapper.ApplyQueueMapper;
 import com.smartrecruit.match.mapper.ScoringDataMapper;
@@ -12,6 +15,7 @@ import com.smartrecruit.match.scoring.MatchScoringEngine;
 import com.smartrecruit.match.scoring.model.ResumeSkillRow;
 import com.smartrecruit.match.support.BossPostings;
 import com.smartrecruit.match.support.GreetingFingerprint;
+import feign.FeignException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DataAccessException;
@@ -37,6 +41,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 /** One search round plus the immutable selection confirmed by its owner. */
@@ -55,12 +60,14 @@ public class ApplyBatchService {
             return 0
             """, Long.class);
     private static final int MAX_PER_PLATFORM = 50;
+    private static final int MAX_COLLECTED_DESCRIPTION = 8000;
     private static final String SEARCH = "search";
     private static final String CONFIRMED = "confirmed";
 
     private final ApplyQueueMapper resumes;
     private final ScoringDataMapper skills;
     private final CollectorApplyClient collector;
+    private final SearchJobIngestClient jobIngest;
     private final StringRedisTemplate redis;
     private final ObjectMapper json;
 
@@ -123,10 +130,28 @@ public class ApplyBatchService {
 
     public record Candidate(String id, Platform platform, String title, String company, String city,
                             String salary, String jobUrl, boolean scored, Integer score,
-                            List<String> hitSkills, List<String> missSkills) {
+                            List<String> hitSkills, List<String> missSkills, String keywordEvidence) {
     }
 
-    public record Preview(Platform platform, List<Candidate> candidates, int excluded, String error, boolean retryable) {
+    public enum FilterField { KEYWORD, CITY, SALARY, EXPERIENCE, EDUCATION, OTHER }
+
+    public record ExclusionReason(FilterField field, String message) {
+    }
+
+    public record ExcludedJob(String title, String company, String city, String salary, String experience,
+                              String education, String jobUrl, List<ExclusionReason> reasons) {
+    }
+
+    public record IngestStatus(int submitted, int missingLink, SearchJobIngestBatch.Receipt receipt, String error) {
+    }
+
+    public record Preview(Platform platform, List<Candidate> candidates, int excluded, String error, boolean retryable,
+                          Integer retrieved, Integer overLimit, Integer duplicateCandidates,
+                          List<ExcludedJob> exclusions, IngestStatus ingest) {
+        Preview withIngest(IngestStatus updated) {
+            return new Preview(platform, candidates, excluded, error, retryable, retrieved,
+                    overLimit, duplicateCandidates, exclusions, updated);
+        }
     }
 
     public record Selection(Platform platform, String id) {
@@ -155,7 +180,7 @@ public class ApplyBatchService {
         }
         int limit = input.limit() == null ? 10 : input.limit();
         if (limit < 1 || limit > MAX_PER_PLATFORM) {
-            throw new IllegalArgumentException("每个平台的检索条数须为 1 到 50");
+            throw new IllegalArgumentException("每个平台的候选上限须为 1 到 50");
         }
         List<Platform> platforms = List.copyOf(new LinkedHashSet<>(input.platforms()));
         Criteria criteria = new Criteria(input.resumeId(), keyword, clean(input.city(), 40, "城市"),
@@ -170,34 +195,67 @@ public class ApplyBatchService {
     }
 
     public Preview searchPlatform(Long userId, UUID id, Platform platform) {
-        StoredSearch run = requireSearch(userId, id);
-        if (platform == null || !run.search().criteria().platforms().contains(platform)) {
-            throw new IllegalArgumentException("该平台不在本轮检索范围内");
-        }
+        StoredSearch run = requireAllowedPlatform(userId, id, platform);
         String part = platform.name();
         Preview previous = read(userId, id, part, Preview.class);
         if (previous != null) {
             return previous;
         }
-        String lock = key(userId, id, "running:" + part);
+        return withPlatformLease(userId, id, platform, () -> {
+            Preview cached = read(userId, id, part, Preview.class);
+            if (cached != null) {
+                return cached;
+            }
+            Preview result = lookup(userId, platform, run);
+            if (result.retryable()) {
+                return result;
+            }
+            return store(userId, id, part, result, SEARCH_TTL) ? result : requirePreview(userId, id, platform);
+        });
+    }
+
+    public Preview retryIngest(Long userId, UUID id, Platform platform) {
+        requireAllowedPlatform(userId, id, platform);
+        return withPlatformLease(userId, id, platform, () -> {
+            Preview cached = requirePreview(userId, id, platform);
+            if (cached.ingest() == null || cached.ingest().error() == null) {
+                return cached;
+            }
+            String part = "ingest:" + platform.name();
+            SearchJobIngestBatch batch = read(userId, id, part, SearchJobIngestBatch.class);
+            if (batch == null) {
+                throw new IllegalArgumentException("本轮入库数据已过期，请重新检索");
+            }
+            IngestStatus status = ingest(platform, batch, cached.ingest().missingLink());
+            Preview result = cached.withIngest(status);
+            if (status.error() == null) {
+                redis.opsForValue().set(key(userId, id, platform.name()), pack(result), SEARCH_TTL);
+                redis.delete(key(userId, id, part));
+            }
+            return result;
+        });
+    }
+
+    private StoredSearch requireAllowedPlatform(Long userId, UUID id, Platform platform) {
+        StoredSearch run = requireSearch(userId, id);
+        if (platform == null || !run.search().criteria().platforms().contains(platform)) {
+            throw new IllegalArgumentException("该平台不在本轮检索范围内");
+        }
+        return run;
+    }
+
+    private Preview withPlatformLease(Long userId, UUID id, Platform platform, Supplier<Preview> action) {
+        String lock = key(userId, id, "running:" + platform.name());
         String lease = UUID.randomUUID().toString();
         if (!Boolean.TRUE.equals(redis.opsForValue().setIfAbsent(lock, lease, PLATFORM_LEASE))) {
-            previous = read(userId, id, part, Preview.class);
+            Preview previous = read(userId, id, platform.name(), Preview.class);
             if (previous != null) {
                 return previous;
             }
             throw new IllegalStateException("该平台检索正在处理，请稍后查看");
         }
         try {
-            previous = read(userId, id, part, Preview.class);
-            if (previous != null) {
-                return previous;
-            }
-            Preview result = lookup(platform, run);
-            if (result.retryable()) {
-                return result;
-            }
-            return store(userId, id, part, result, SEARCH_TTL) ? result : requirePreview(userId, id, platform);
+            return action.get();
         } finally {
             try {
                 redis.execute(RELEASE_LEASE, List.of(lock), lease);
@@ -207,7 +265,7 @@ public class ApplyBatchService {
         }
     }
 
-    private Preview lookup(Platform platform, StoredSearch run) {
+    private Preview lookup(Long userId, Platform platform, StoredSearch run) {
         Criteria c = run.search().criteria();
         var jobQuery = new CollectorApplyClient.SearchQuery(platform.collectorKey, c.keyword(), c.city(),
                 c.salary(), c.experience(), c.education(), c.limit());
@@ -215,28 +273,50 @@ public class ApplyBatchService {
         try {
             found = collector.search(jobQuery);
         } catch (CollectorApplyClient.SearchFailure e) {
-            return new Preview(platform, List.of(), 0, e.getMessage(), e.retryable());
+            return new Preview(platform, List.of(), 0, e.getMessage(), e.retryable(), null, null, null, null, null);
         }
 
         ResumeInputs resume = run.inputs();
+        var keyword = new ApplyKeywordMatcher(c.keyword());
         BigDecimal[] payFilter = MatchScoringEngine.parseSalaryRange(c.salary());
         BigDecimal[] expectedPay = MatchScoringEngine.parseSalaryRange(
                 c.salary().isEmpty() ? resume.expectedSalary() : c.salary());
-        int excluded = 0;
+        List<ExcludedJob> exclusions = new ArrayList<>();
         Map<String, Candidate> candidates = new LinkedHashMap<>();
+        Map<String, SearchJobIngestBatch.Posting> importable = new LinkedHashMap<>();
+        Set<String> missingLinks = new LinkedHashSet<>();
         for (CollectorJobItem job : found) {
             BigDecimal[] actualPay = MatchScoringEngine.parseSalaryRange(job.getSalary());
-            BigDecimal minimumExperience = "应届".equals(c.experience())
-                    ? MatchScoringEngine.parseExperienceMinYears(job.getExperience()) : null;
-            if (!job.getFilterMismatch().isEmpty() || !salaryMatches(c.salary(), payFilter, actualPay)
-                    || (minimumExperience != null && minimumExperience.signum() > 0)) {
-                excluded++;
-                continue;
-            }
             String url = platform.posting(job.getSourceUrl());
             String dedupeKey = url != null ? url : job.getPlatformJobId();
             if (dedupeKey == null || dedupeKey.isBlank()) {
                 dedupeKey = job.getTitle() + "|" + job.getCompany() + "|" + job.getCity();
+            }
+            var evidence = keyword.match(job.getTitle(), job.getSkills());
+            String keywordFailure = null;
+            if (evidence == null) {
+                keywordFailure = "职位标题和技能未匹配「" + c.keyword() + "」";
+            } else if (keyword.missesDevelopmentRole(job.getTitle())) {
+                keywordFailure = "命中技术关键词，职位标题未体现开发岗位";
+            } else if (keyword.missesInternshipRole(job.getTitle())) {
+                keywordFailure = "命中技术关键词，职位标题未体现实习岗位";
+            }
+            if (keywordFailure == null) {
+                if (url == null) {
+                    missingLinks.add(dedupeKey);
+                } else {
+                    importable.putIfAbsent(url, new SearchJobIngestBatch.Posting(url, job.getSecurityId(),
+                            job.getTitle(), job.getCompany(), job.getCity(), job.getDistrict(),
+                            job.getSalary(), job.getExperience(), job.getEducation(), job.getSkills(),
+                            abbreviateDescription(job.getDescription()), job.getIndustry(), job.getScale(),
+                            job.getStage(), job.getWelfare()));
+                }
+            }
+            List<ExclusionReason> reasons = exclusionReasons(c, job, keywordFailure, payFilter, actualPay);
+            if (!reasons.isEmpty()) {
+                exclusions.add(new ExcludedJob(job.getTitle(), job.getCompany(), job.getCity(), job.getSalary(),
+                        job.getExperience(), job.getEducation(), url, reasons));
+                continue;
             }
             if (candidates.containsKey(dedupeKey)) {
                 continue;
@@ -247,13 +327,84 @@ public class ApplyBatchService {
             boolean scored = !score.hitSkills.isEmpty() || !score.missSkills.isEmpty();
             candidates.put(dedupeKey, new Candidate(UUID.randomUUID().toString(), platform, job.getTitle(),
                     job.getCompany(), job.getCity(), job.getSalary(), url, scored, scored ? score.total : null,
-                    score.hitSkills, score.missSkills));
+                    score.hitSkills, score.missSkills, evidence.name()));
         }
         List<Candidate> ranked = candidates.values().stream()
                 .sorted(Comparator.comparing(Candidate::score, Comparator.nullsLast(Comparator.reverseOrder())))
                 .limit(c.limit())
                 .toList();
-        return new Preview(platform, ranked, excluded, null, false);
+        var batch = new SearchJobIngestBatch(platform.collectorKey, List.copyOf(importable.values()));
+        IngestStatus ingest = ingest(platform, batch, missingLinks.size());
+        if (ingest.error() != null) {
+            redis.opsForValue().set(key(userId, run.search().id(), "ingest:" + platform.name()), pack(batch), SEARCH_TTL);
+        }
+        return new Preview(platform, ranked, exclusions.size(), null, false, found.size(),
+                candidates.size() - ranked.size(), found.size() - exclusions.size() - candidates.size(),
+                List.copyOf(exclusions), ingest);
+    }
+
+    private static List<ExclusionReason> exclusionReasons(Criteria criteria, CollectorJobItem job,
+                                                          String keywordFailure,
+                                                          BigDecimal[] desiredPay, BigDecimal[] actualPay) {
+        Map<FilterField, ExclusionReason> reasons = new LinkedHashMap<>();
+        if (keywordFailure != null) {
+            reason(reasons, FilterField.KEYWORD, keywordFailure);
+        }
+        if (!criteria.city().isEmpty() && job.getCity() != null && !job.getCity().isBlank()
+                && !job.getCity().contains(criteria.city())) {
+            reason(reasons, FilterField.CITY, "岗位城市「" + job.getCity() + "」与所选「" + criteria.city() + "」不符");
+        }
+        if (!salaryMatches(criteria.salary(), desiredPay, actualPay)) {
+            reason(reasons, FilterField.SALARY, "岗位薪资「" + job.getSalary() + "」与所选「" + criteria.salary() + "」不重叠");
+        }
+        if ("应届".equals(criteria.experience())) {
+            BigDecimal minimum = MatchScoringEngine.parseExperienceMinYears(job.getExperience());
+            if (minimum != null && minimum.signum() > 0) {
+                reason(reasons, FilterField.EXPERIENCE, "岗位经验要求「" + job.getExperience() + "」，所选为「应届」");
+            }
+        }
+        for (String message : job.getFilterMismatch()) {
+            FilterField field = switch (message.substring(0, Math.min(2, message.length()))) {
+                case "城市" -> FilterField.CITY;
+                case "薪资" -> FilterField.SALARY;
+                case "经验" -> FilterField.EXPERIENCE;
+                case "学历" -> FilterField.EDUCATION;
+                default -> FilterField.OTHER;
+            };
+            reason(reasons, field, message);
+        }
+        return List.copyOf(reasons.values());
+    }
+
+    private static void reason(Map<FilterField, ExclusionReason> reasons, FilterField field, String message) {
+        reasons.putIfAbsent(field, new ExclusionReason(field, message));
+    }
+
+    private IngestStatus ingest(Platform platform, SearchJobIngestBatch batch, int missingLinks) {
+        int submitted = batch.jobs().size();
+        if (submitted == 0) {
+            return new IngestStatus(0, missingLinks, new SearchJobIngestBatch.Receipt(0, 0, 0, 0, 0), null);
+        }
+        try {
+            byte[] body = json.writeValueAsBytes(batch);
+            if (body.length > SearchJobIngestBatch.MAX_BYTES) {
+                throw new IllegalStateException("岗位入库请求体过大");
+            }
+            var response = jobIngest.ingest(JwtUtils.signSearchJobIngest(body), body);
+            if (response != null && Integer.valueOf(200).equals(response.getCode()) && response.getData() != null) {
+                return new IngestStatus(submitted, missingLinks, response.getData(), null);
+            }
+            log.warn("岗位检索入库未被接受：platform={}, code={}", platform,
+                    response == null ? null : response.getCode());
+        } catch (FeignException | IllegalStateException | JsonProcessingException e) {
+            log.warn("未能确认岗位检索入库结果：platform={}, type={}", platform, e.getClass().getSimpleName());
+        }
+        return new IngestStatus(submitted, missingLinks, null, "暂未能确认入库结果");
+    }
+
+    private static String abbreviateDescription(String description) {
+        return description != null && description.length() > MAX_COLLECTED_DESCRIPTION
+                ? description.substring(0, MAX_COLLECTED_DESCRIPTION) : description;
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
@@ -395,9 +546,12 @@ public class ApplyBatchService {
     }
 
     private boolean store(Long userId, UUID id, String part, Object value, Duration ttl) {
+        return Boolean.TRUE.equals(redis.opsForValue().setIfAbsent(key(userId, id, part), pack(value), ttl));
+    }
+
+    private String pack(Object value) {
         try {
-            return Boolean.TRUE.equals(redis.opsForValue().setIfAbsent(key(userId, id, part),
-                    json.writeValueAsString(value), ttl));
+            return json.writeValueAsString(value);
         } catch (JsonProcessingException e) {
             throw new IllegalStateException("本轮投递数据未能保存", e);
         }

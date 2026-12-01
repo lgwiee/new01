@@ -35,6 +35,9 @@ public class IngestResponse {
     /** 入库失败条数 */
     private Integer failed;
 
+    /** 入库校验拒绝条数，尚未进入写库循环。 */
+    private int guardRejected;
+
     /**
      * 本次实际写入的条数（等于 inserted）。
      * 前端 Dashboard 导入后提示"已提交清洗，共 N 条"用的就是它，

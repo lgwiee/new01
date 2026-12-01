@@ -1,16 +1,23 @@
 package com.smartrecruit.match.service;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.smartrecruit.common.job.SearchJobIngestBatch;
+import com.smartrecruit.common.result.Result;
+import com.smartrecruit.common.utils.JwtUtils;
 import com.smartrecruit.match.client.CollectorApplyClient;
 import com.smartrecruit.match.client.CollectorJobItem;
+import com.smartrecruit.match.feign.SearchJobIngestClient;
 import com.smartrecruit.match.feign.dto.ResumeDTO;
 import com.smartrecruit.match.mapper.ApplyQueueMapper;
 import com.smartrecruit.match.mapper.ScoringDataMapper;
 import com.smartrecruit.match.scoring.model.ResumeSkillRow;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
+import org.springframework.data.redis.core.script.RedisScript;
 
 import java.time.Duration;
 import java.time.LocalDateTime;
@@ -23,6 +30,10 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import static com.smartrecruit.match.service.ApplyBatchService.FilterField.CITY;
+import static com.smartrecruit.match.service.ApplyBatchService.FilterField.EDUCATION;
+import static com.smartrecruit.match.service.ApplyBatchService.FilterField.KEYWORD;
+import static com.smartrecruit.match.service.ApplyBatchService.FilterField.SALARY;
 import static com.smartrecruit.match.service.ApplyBatchService.Platform.BOSS;
 import static com.smartrecruit.match.service.ApplyBatchService.Platform.LIEPIN;
 import static com.smartrecruit.match.service.ApplyBatchService.Platform.ZHILIAN;
@@ -37,23 +48,43 @@ class ApplyBatchServiceTest {
     private final ApplyQueueMapper resumes = mock(ApplyQueueMapper.class);
     private final ScoringDataMapper skills = mock(ScoringDataMapper.class);
     private final CollectorApplyClient collector = mock(CollectorApplyClient.class);
+    private final SearchJobIngestClient importer = mock(SearchJobIngestClient.class);
+    private final ObjectMapper json = new ObjectMapper().findAndRegisterModules();
+    private final Map<String, String> records = new ConcurrentHashMap<>();
     private ApplyBatchService service;
+
+    @BeforeAll
+    static void initSignatureKey() {
+        JwtUtils.init("apply-search-test-key-for-signing-fixtures", 1000L);
+    }
 
     @BeforeEach
     @SuppressWarnings("unchecked")
     void setup() {
         StringRedisTemplate redis = mock(StringRedisTemplate.class);
         ValueOperations<String, String> values = mock(ValueOperations.class);
-        Map<String, String> records = new ConcurrentHashMap<>();
         when(redis.opsForValue()).thenReturn(values);
         when(values.get(anyString())).thenAnswer(call -> records.get(call.getArgument(0)));
         when(values.setIfAbsent(anyString(), anyString(), any(Duration.class))).thenAnswer(call ->
                 records.putIfAbsent(call.getArgument(0), call.getArgument(1)) == null);
+        doAnswer(call -> {
+            records.put(call.getArgument(0), call.getArgument(1));
+            return null;
+        }).when(values).set(anyString(), anyString(), any(Duration.class));
+        when(redis.delete(anyString())).thenAnswer(call -> records.remove(call.getArgument(0)) != null);
+        when(redis.execute(any(RedisScript.class), anyList(), anyString())).thenAnswer(call -> {
+            List<String> keys = call.getArgument(1);
+            return records.remove(keys.get(0), call.getArgument(2)) ? 1L : 0L;
+        });
         when(resumes.selectOwnedResume(USER, RESUME)).thenReturn(resume(3));
         ResumeSkillRow java = new ResumeSkillRow();
         java.setSkillName("Java");
         when(skills.selectResumeSkills(RESUME)).thenReturn(List.of(java));
-        service = new ApplyBatchService(resumes, skills, collector, redis, new ObjectMapper().findAndRegisterModules());
+        when(importer.ingest(anyString(), any(byte[].class))).thenAnswer(call -> {
+            var batch = json.readValue(call.getArgument(1, byte[].class), SearchJobIngestBatch.class);
+            return Result.success(new SearchJobIngestBatch.Receipt(batch.jobs().size(), 0, 0, 0, 0));
+        });
+        service = new ApplyBatchService(resumes, skills, collector, importer, redis, json);
     }
 
     @Test
@@ -71,6 +102,8 @@ class ApplyBatchServiceTest {
         assertEquals(3, run.resume().version());
         assertEquals("后端版.pdf", run.resume().name());
         assertEquals(1, results.excluded());
+        assertEquals(List.of(new ApplyBatchService.ExclusionReason(SALARY, "薪资不匹配")),
+                results.exclusions().get(0).reasons());
         var row = results.candidates().get(0);
         assertEquals(1, results.candidates().size());
         assertEquals(List.of("Java"), row.hitSkills());
@@ -78,6 +111,7 @@ class ApplyBatchServiceTest {
         assertEquals("https://www.liepin.com/job/1234.shtml", row.jobUrl());
         assertEquals(results, service.searchPlatform(USER, run.id(), LIEPIN));
         verify(collector).search(query);
+        verify(importer).ingest(anyString(), any(byte[].class));
         verify(resumes, never()).selectLatestResumeByUserId(anyLong());
     }
 
@@ -196,6 +230,172 @@ class ApplyBatchServiceTest {
         assertEquals("https://jobs.zhaopin.com/CC1234J7890.htm", zhilian.candidates().get(0).jobUrl());
         assertEquals("https://www.liepin.com/a/12345.shtml",
                 service.searchPlatform(USER, id, LIEPIN).candidates().get(0).jobUrl());
+    }
+
+    @Test
+    void filtersIrrelevantTitlesEvenWhenCityAndSalaryMatch() {
+        var stock = job("股票/期货操盘手", "https://www.zhipin.com/job_detail/stock1234.html");
+        stock.setSkills(List.of("交易"));
+        stock.setCity("广州");
+        stock.setSalary("2-3K");
+        var javascript = job("JavaScript 开发", "https://www.zhipin.com/job_detail/front1234.html");
+        javascript.setSkills(List.of("JavaScript"));
+        javascript.setCity("广州");
+        javascript.setSalary("2-3K");
+        var intern = job("java实习生", "https://www.zhipin.com/job_detail/java1234.html");
+        intern.setSkills(List.of());
+        intern.setCity("广州");
+        intern.setSalary("2-3K");
+        var backend = job("后端开发实习生", "https://www.zhipin.com/job_detail/backend1234.html");
+        backend.setCity("广州");
+        backend.setSalary("130-150元/天");
+        var trainer = job("Java开发培训讲师", "https://www.zhipin.com/job_detail/train1234.html");
+        trainer.setCity("广州");
+        trainer.setSalary("3-5K");
+        var versioned = job("Java17 后端开发", "https://www.zhipin.com/job_detail/ver12345.html");
+        versioned.setCity("广州");
+        versioned.setSalary("3-5K");
+        versioned.setSkills(List.of());
+        var sales = job("Java Sales Manager", "https://www.zhipin.com/job_detail/sales123.html");
+        sales.setCity("广州");
+        sales.setSalary("3-5K");
+        var developer = job("Java Developer", "https://www.zhipin.com/job_detail/dev12345.html");
+        developer.setCity("广州");
+        developer.setSalary("3-5K");
+        developer.setSkills(List.of());
+        when(collector.search(any(CollectorApplyClient.SearchQuery.class)))
+                .thenReturn(List.of(stock, javascript, intern, backend, trainer, versioned, sales, developer));
+        var query = new ApplyBatchService.Criteria(RESUME, "Java开发", "广州", "3-5K", "", "", 10,
+                List.of(BOSS));
+
+        var result = service.searchPlatform(USER, service.start(USER, query).id(), BOSS);
+
+        assertEquals(4, result.excluded());
+        assertEquals(List.of("后端开发实习生", "java实习生", "Java17 后端开发", "Java Developer"),
+                result.candidates().stream().map(ApplyBatchService.Candidate::title).toList());
+        assertEquals(List.of("SKILLS", "TITLE", "TITLE", "TITLE"),
+                result.candidates().stream().map(ApplyBatchService.Candidate::keywordEvidence).toList());
+        assertEquals(List.of(KEYWORD, KEYWORD, KEYWORD, KEYWORD),
+                result.exclusions().stream().map(row -> row.reasons().get(0).field()).toList());
+        assertEquals("命中技术关键词，职位标题未体现开发岗位", result.exclusions().get(2).reasons().get(0).message());
+    }
+
+    @Test
+    void returnsAllFilterFailuresAndImportsKeywordMatchesBeforeThePersonalFiltersAndDisplayLimit() throws Exception {
+        var first = job("Java 后端", "https://www.liepin.com/job/1234.shtml?from=search");
+        var capped = job("Java 平台开发", "https://www.liepin.com/job/2345.shtml");
+        var excluded = job("Java 后端实习", "https://www.liepin.com/job/3456.shtml");
+        excluded.setCity("深圳");
+        excluded.setSalary("3-5K");
+        excluded.setEducation("高中");
+        excluded.setDescription("协助维护后端接口并实现业务服务。");
+        excluded.setIndustry("软件服务");
+        excluded.setScale("100-499人");
+        excluded.setStage("已上市");
+        excluded.setWelfare(List.of("带薪年假"));
+        excluded.setFilterMismatch(List.of("城市不匹配: 深圳 != 长沙", "学历不足: 高中 < 大专"));
+        var unrelated = job("C++实习生", "https://www.liepin.com/job/4567.shtml");
+        unrelated.setSkills(List.of("C++", "Qt"));
+        var linkless = job("Java 开发工程师", "https://liepin.example.test/job/5678.shtml");
+        when(collector.search(any(CollectorApplyClient.SearchQuery.class)))
+                .thenReturn(List.of(first, first, capped, excluded, unrelated, linkless));
+        var criteria = new ApplyBatchService.Criteria(RESUME, "Java开发", "长沙", "10-20K", "", "大专", 1,
+                List.of(LIEPIN));
+
+        var run = service.start(USER, criteria);
+        var result = service.searchPlatform(USER, run.id(), LIEPIN);
+
+        assertEquals(6, result.retrieved());
+        assertEquals(2, result.excluded());
+        assertEquals(2, result.overLimit());
+        assertEquals(1, result.duplicateCandidates());
+        assertEquals(List.of(CITY, SALARY, EDUCATION),
+                result.exclusions().get(0).reasons().stream().map(ApplyBatchService.ExclusionReason::field).toList());
+        assertEquals("高中", result.exclusions().get(0).education());
+        assertEquals("https://www.liepin.com/job/3456.shtml", result.exclusions().get(0).jobUrl());
+        assertEquals(3, result.ingest().receipt().inserted());
+        assertEquals(1, result.ingest().missingLink());
+        assertEquals(result, service.searchPlatform(USER, run.id(), LIEPIN));
+
+        var body = ArgumentCaptor.forClass(byte[].class);
+        var signature = ArgumentCaptor.forClass(String.class);
+        verify(importer).ingest(signature.capture(), body.capture());
+        assertTrue(JwtUtils.verifySearchJobIngest(signature.getValue(), body.getValue()));
+        var batch = json.readValue(body.getValue(), SearchJobIngestBatch.class);
+        assertEquals("liepin", batch.platform());
+        assertEquals(List.of(first.getTitle(), capped.getTitle(), excluded.getTitle()),
+                batch.jobs().stream().map(SearchJobIngestBatch.Posting::title).toList());
+        assertEquals("https://www.liepin.com/job/1234.shtml", batch.jobs().get(0).sourceUrl());
+        assertEquals(excluded.getDescription(), batch.jobs().get(2).description());
+        assertEquals("软件服务", batch.jobs().get(2).industry());
+        assertEquals(List.of("带薪年假"), batch.jobs().get(2).welfare());
+        assertFalse(json.readTree(body.getValue()).has("resumeId"));
+    }
+
+    @Test
+    void respectsExplicitInternshipRoleInKeyword() {
+        when(collector.search(any(CollectorApplyClient.SearchQuery.class))).thenReturn(List.of(
+                job("Java 后端开发工程师（无需实习经验）", "https://www.zhipin.com/job_detail/dev12345.html"),
+                job("Java 实习生", "https://www.zhipin.com/job_detail/intern01.html"),
+                job("Java Developer Intern", "https://www.zhipin.com/job_detail/intern02.html")));
+        var query = new ApplyBatchService.Criteria(RESUME, "Java实习", "", "", "", "", 10, List.of(BOSS));
+
+        var result = service.searchPlatform(USER, service.start(USER, query).id(), BOSS);
+
+        assertEquals(2, result.candidates().size());
+        assertEquals(1, result.excluded());
+        assertEquals("命中技术关键词，职位标题未体现实习岗位", result.exclusions().get(0).reasons().get(0).message());
+    }
+
+    @Test
+    void keepsCandidatesAndRetriesIngestWithoutRequeryingPlatform() {
+        when(collector.search(any(CollectorApplyClient.SearchQuery.class))).thenReturn(
+                List.of(job("Java 开发", "https://www.zhipin.com/job_detail/job12345.html")));
+        when(importer.ingest(anyString(), any(byte[].class))).thenReturn(Result.error(503, "服务不可用"),
+                Result.success(new SearchJobIngestBatch.Receipt(0, 1, 0, 0, 0)));
+        var run = service.start(USER, criteria());
+
+        var result = service.searchPlatform(USER, run.id(), BOSS);
+
+        assertEquals(1, result.candidates().size());
+        assertNull(result.error());
+        assertEquals(1, result.ingest().submitted());
+        assertNull(result.ingest().receipt());
+        assertNotNull(result.ingest().error());
+        assertEquals(result, service.searchPlatform(USER, run.id(), BOSS));
+        assertThrows(IllegalArgumentException.class, () -> service.retryIngest(USER + 1, run.id(), BOSS));
+        var retried = service.retryIngest(USER, run.id(), BOSS);
+        assertEquals(1, retried.ingest().receipt().duplicated());
+        assertEquals(result.candidates(), retried.candidates());
+        assertEquals(retried, service.searchPlatform(USER, run.id(), BOSS));
+        assertEquals(retried, service.retryIngest(USER, run.id(), BOSS));
+        verify(collector, times(1)).search(any(CollectorApplyClient.SearchQuery.class));
+        var body = ArgumentCaptor.forClass(byte[].class);
+        verify(importer, times(2)).ingest(anyString(), body.capture());
+        assertArrayEquals(body.getAllValues().get(0), body.getAllValues().get(1));
+    }
+
+    @Test
+    void retriesOnlyTheLatestPayloadIfThePlatformPreviewWasLost() throws Exception {
+        var older = job("旧 Java 岗位", "https://www.zhipin.com/job_detail/old12345.html");
+        var current = job("当前 Java 岗位", "https://www.zhipin.com/job_detail/new12345.html");
+        when(collector.search(any(CollectorApplyClient.SearchQuery.class)))
+                .thenReturn(List.of(older), List.of(current));
+        when(importer.ingest(anyString(), any(byte[].class))).thenReturn(Result.error(503, "暂不可用"),
+                Result.error(503, "暂不可用"), Result.success(new SearchJobIngestBatch.Receipt(1, 0, 0, 0, 0)));
+        UUID id = service.start(USER, criteria()).id();
+
+        service.searchPlatform(USER, id, BOSS);
+        records.remove("apply:batch:" + USER + ":" + id + ":BOSS");
+        var result = service.searchPlatform(USER, id, BOSS);
+        assertEquals("当前 Java 岗位", result.candidates().get(0).title());
+        service.retryIngest(USER, id, BOSS);
+
+        var body = ArgumentCaptor.forClass(byte[].class);
+        verify(importer, times(3)).ingest(anyString(), body.capture());
+        assertArrayEquals(body.getAllValues().get(1), body.getValue());
+        var imported = json.readValue(body.getValue(), SearchJobIngestBatch.class);
+        assertEquals(current.getSourceUrl(), imported.jobs().get(0).sourceUrl());
     }
 
     private static ApplyBatchService.Criteria criteria() {

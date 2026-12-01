@@ -5,9 +5,15 @@ import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.security.Keys;
 import lombok.extern.slf4j.Slf4j;
 
+import javax.crypto.Mac;
 import javax.crypto.SecretKey;
+import javax.crypto.spec.SecretKeySpec;
 import java.nio.charset.StandardCharsets;
+import java.security.GeneralSecurityException;
+import java.security.MessageDigest;
+import java.time.Instant;
 import java.util.Arrays;
+import java.util.Base64;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.Map;
@@ -269,6 +275,45 @@ public class JwtUtils {
             return claims.get("role", String.class);
         }
         return null;
+    }
+
+    /** Authenticates this internal write and its exact body for 90 seconds. */
+    public static String signSearchJobIngest(byte[] body) {
+        long expires = Instant.now().getEpochSecond() + 90;
+        return expires + "." + Base64.getUrlEncoder().withoutPadding()
+                .encodeToString(searchJobIngestMac(expires, body));
+    }
+
+    public static boolean verifySearchJobIngest(String signature, byte[] body) {
+        if (signature == null || signature.length() > 64) {
+            return false;
+        }
+        int separator = signature.indexOf('.');
+        if (separator < 1) {
+            return false;
+        }
+        try {
+            long expires = Long.parseLong(signature.substring(0, separator));
+            long now = Instant.now().getEpochSecond();
+            if (expires < now || expires > now + 120) {
+                return false;
+            }
+            byte[] supplied = Base64.getUrlDecoder().decode(signature.substring(separator + 1));
+            return MessageDigest.isEqual(searchJobIngestMac(expires, body), supplied);
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+    }
+
+    private static byte[] searchJobIngestMac(long expires, byte[] body) {
+        try {
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(secretKey().getEncoded(), "HmacSHA256"));
+            mac.update(("smartrecruit:search-job-ingest:v1\n" + expires + "\n").getBytes(StandardCharsets.UTF_8));
+            return mac.doFinal(body);
+        } catch (GeneralSecurityException e) {
+            throw new IllegalStateException("无法签署内部岗位入库请求", e);
+        }
     }
 
 }

@@ -400,11 +400,18 @@ public class CollectorApplyClient {
             item.setSalary(firstText(m, "salary", "salary_desc", "salaryDesc"));
             item.setCity(firstText(m, "city", "city_name", "cityName"));
             item.setExperience(firstText(m, "experience", "jobExperience"));
+            item.setEducation(firstText(m, "education", "jobDegree", "degree"));
+            item.setDescription(firstText(m, "description"));
             item.setDistrict(firstText(m, "district", "district_name"));
-            item.setSkills(parseSkills(m.get("skills")));
-            item.setFilterMismatch(parseSkills(m.get("filter_mismatch")));
+            item.setIndustry(firstText(m, "industry"));
+            item.setScale(firstText(m, "scale", "company_scale"));
+            item.setStage(firstText(m, "stage"));
+            item.setSkills(parseStringList(m.get("skills")));
+            item.setWelfare(parseStringList(m.get("welfare")));
+            item.setFilterMismatch(parseStringList(m.get("filter_mismatch")));
             item.setSourceUrl(firstText(m, "source_url", "sourceUrl", "job_url", "jobUrl", "url"));
-            item.setPlatformJobId(firstText(m, "job_id", "jobId", "security_id", "securityId", "source_job_id"));
+            item.setPlatformJobId(firstText(m, "job_id", "jobId", "source_job_id", "security_id", "securityId"));
+            item.setSecurityId(firstText(m, "security_id", "securityId"));
             if (hasText(item.getTitle())) {
                 items.add(item);
             }
@@ -412,7 +419,7 @@ public class CollectorApplyClient {
         return items;
     }
 
-    private static List<String> parseSkills(Object value) {
+    private static List<String> parseStringList(Object value) {
         if (!(value instanceof List<?> list)) {
             return Collections.emptyList();
         }
