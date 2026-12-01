@@ -88,7 +88,7 @@ public interface ApplyQueueMapper extends BaseMapper<ApplyQueue> {
             + "FROM resume WHERE user_id = #{userId} ORDER BY id DESC LIMIT 1")
     ResumeDTO selectLatestResumeByUserId(@Param("userId") Long userId);
 
-    @Select("SELECT id, user_id, full_name, email, phone, summary, expected_city, expected_salary "
+    @Select("SELECT id, user_id, full_name, email, phone, summary, expected_city, expected_salary, version, file_url, updated_at "
             + "FROM resume WHERE user_id = #{userId} AND id = #{resumeId} AND parse_status = 1")
     ResumeDTO selectOwnedResume(@Param("userId") Long userId, @Param("resumeId") Long resumeId);
 }

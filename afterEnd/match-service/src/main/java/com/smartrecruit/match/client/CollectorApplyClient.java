@@ -8,6 +8,7 @@ import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestClientResponseException;
 import org.springframework.web.util.UriComponentsBuilder;
 
 import java.net.URI;
@@ -63,15 +64,76 @@ public class CollectorApplyClient {
 
     /** 触发一轮检索，返回采集端清洗后的岗位条目。采集端不可用时抛出异常，由 service 转成页面提示。 */
     public List<CollectorJobItem> search(String keyword, String city, int limit) {
-        UriComponentsBuilder builder = UriComponentsBuilder.fromUriString(baseUrl + SEARCH_PATH)
-                .queryParam("query", keyword)
-                .queryParam("page", 1)
-                .queryParam("count", limit)
-                .queryParam("platform", "zhipin");
-        if (city != null && !city.isBlank()) {
-            builder.queryParam("city", city);
+        return search(new SearchQuery("zhipin", keyword, city, null, null, null, limit), false);
+    }
+
+    public record SearchQuery(String platform, String keyword, String city, String salary,
+                              String experience, String education, int limit) {
+    }
+
+    public List<CollectorJobItem> search(SearchQuery query) {
+        try {
+            return search(query, true);
+        } catch (RestClientResponseException e) {
+            int status = e.getStatusCode().value();
+            String reason = switch (status) {
+                case 400, 422 -> "平台无法使用本轮检索条件，请检查条件后重试";
+                case 401, 403 -> "平台登录或授权已失效，请检查采集工具的登录状态后重试";
+                case 409 -> "岗位平台要求暂停检索，请在平台核对账号状态";
+                case 429 -> "平台暂时限制检索频率，请等待恢复";
+                case 501 -> "当前采集工具尚未接通这个平台的检索";
+                default -> "采集端未能取得该平台岗位（HTTP " + status + "）";
+            };
+            boolean retryable = status != 400 && status != 409 && status != 422 && status != 429 && status != 501;
+            throw new SearchFailure(reason, retryable, e);
+        } catch (ResourceAccessException e) {
+            throw new SearchFailure("采集端未响应，请检查采集工具是否正在运行", true, e);
         }
-        URI uri = URI.create(builder.encode(StandardCharsets.UTF_8).toUriString());
+    }
+
+    public static final class SearchFailure extends IllegalStateException {
+        private final boolean retryable;
+
+        public SearchFailure(String message, boolean retryable, Throwable cause) {
+            super(message, cause);
+            this.retryable = retryable;
+        }
+
+        public boolean retryable() {
+            return retryable;
+        }
+    }
+
+    private List<CollectorJobItem> search(SearchQuery query, boolean strictResponse) {
+        Map<String, String> parameters = new LinkedHashMap<>();
+        parameters.put("query", query.keyword());
+        parameters.put("page", "1");
+        int count = query.limit();
+        if (strictResponse) {
+            int pageSize = switch (query.platform()) {
+                case "zhilian" -> 20;
+                case "liepin" -> 40;
+                default -> 15;
+            };
+            int pages = Math.min(5, 1 + Math.max(0, query.limit() - 1) / pageSize);
+            parameters.put("pages", String.valueOf(pages));
+            // 取足已查询页容量，留给上层过滤和去重后再限制本轮候选条数。
+            count = Math.min(100, pages * pageSize);
+        }
+        parameters.put("count", String.valueOf(count));
+        parameters.put("platform", query.platform());
+        parameters.put("city", query.city());
+        parameters.put("salary", query.salary());
+        parameters.put("experience", query.experience());
+        parameters.put("education", query.education());
+        UriComponentsBuilder builder = UriComponentsBuilder.fromUriString(baseUrl + SEARCH_PATH);
+        parameters.forEach((name, value) -> {
+            if (hasText(value)) {
+                builder.queryParam(name, "{" + name + "}");
+            }
+        });
+        // 值按 URI 模板变量编码，C++ 的加号到采集端仍是加号。
+        URI uri = builder.encode(StandardCharsets.UTF_8).buildAndExpand(parameters).toUri();
         log.info("T221 调采集端检索：{}", uri);
 
         Object body = restClient.get().uri(uri).retrieve().body(Object.class);
@@ -92,7 +154,13 @@ public class CollectorApplyClient {
         if (data == null) {
             data = map.get("items");
         }
-        return data instanceof List<?> list ? parseItems(list) : Collections.emptyList();
+        if (data instanceof List<?> list) {
+            return parseItems(list);
+        }
+        if (strictResponse) {
+            throw new IllegalStateException("采集端返回了无法识别的岗位数据");
+        }
+        return Collections.emptyList();
     }
 
     /** 发出用户已确认的单条文案。userId 来自服务端认证身份。 */
@@ -331,8 +399,10 @@ public class CollectorApplyClient {
             item.setCompany(firstText(m, "company", "company_name", "companyName"));
             item.setSalary(firstText(m, "salary", "salary_desc", "salaryDesc"));
             item.setCity(firstText(m, "city", "city_name", "cityName"));
+            item.setExperience(firstText(m, "experience", "jobExperience"));
             item.setDistrict(firstText(m, "district", "district_name"));
             item.setSkills(parseSkills(m.get("skills")));
+            item.setFilterMismatch(parseSkills(m.get("filter_mismatch")));
             item.setSourceUrl(firstText(m, "source_url", "sourceUrl", "job_url", "jobUrl", "url"));
             item.setPlatformJobId(firstText(m, "job_id", "jobId", "security_id", "securityId", "source_job_id"));
             if (hasText(item.getTitle())) {

@@ -22,17 +22,17 @@ import { ElMessage } from 'element-plus/es/components/message/index.mjs'
 import { sha256HexSync } from '@/utils/sha256'
 import { isBossPosting, planQueryId } from '@/utils/planLinks'
 import {
-  searchApplyQueue,
   syncApplyInbound,
   getApplyQueue,
   getApplyQueueItem,
   trackApplyQueueJob,
-  getApplyQueueStats,
   updateApplyQueueStatus,
   draftApplyGreeting,
   updateApplyGreeting,
   sendApplyQueue
 } from '@/api/applyQueue'
+
+const props = defineProps({ source: { type: String, default: 'SEARCH' } })
 
 const STATUS = {
   PENDING: { label: '待审阅', tone: 'pending' },
@@ -79,18 +79,11 @@ function inboundPeer (row) {
   return { peer: summary.slice(0, idx), text: summary.slice(idx + 1) }
 }
 
-const activeSource = ref('SEARCH')
+const activeSource = computed(() => props.source)
 const syncingInbound = ref(false)
 const inboundNotice = ref(null)
 
-// ---------- ① 检索条 ----------
-const form = reactive({ keyword: 'Java', city: '', limit: 10 })
-const searching = ref(false)
-const progressText = ref('')
-const searchNotice = ref(null)
-
-// ---------- ② 统计卡 / ③ 列表 ----------
-const stats = ref({ pending: 0, approved: 0, sent: 0, rejected: 0, failed: 0, searchCount: 0, inboundCount: 0 })
+// ---------- 状态筛选 / 列表 ----------
 const activeStatus = ref('')
 const records = ref([])
 const total = ref(0)
@@ -100,26 +93,10 @@ const loading = ref(false)
 const listError = ref('')
 let listRequest = 0
 
-// 「全部」只数五个状态。stats 里还有 searchCount / inboundCount 两个**来源维度**的计数，
-// 不能一起加 —— 同一条记录既算进某个状态、也算进某个来源，加一起就翻倍了。
-const statusTotal = computed(() =>
-  ['pending', 'approved', 'sent', 'rejected', 'failed'].reduce((sum, key) => sum + (Number(stats.value[key]) || 0), 0)
-)
-
-const statsCards = computed(() => [
-  { key: '', label: '全部', value: statusTotal.value, tone: 'all' },
-  { key: 'PENDING', label: '待审阅', value: stats.value.pending, tone: 'pending' },
-  { key: 'APPROVED', label: '已通过', value: stats.value.approved, tone: 'approved' },
-  { key: 'SENT', label: '已发送', value: stats.value.sent, tone: 'sent' },
-  { key: 'REJECTED', label: '已跳过', value: stats.value.rejected, tone: 'rejected' },
-  { key: 'FAILED', label: '发送失败', value: stats.value.failed, tone: 'failed' }
-])
-
-// T230：两个来源分组，角标 = 该来源的记录数（不分状态，与后端 stats.searchCount / inboundCount 对应）。
-const sourceTabs = computed(() => [
-  { key: 'SEARCH', label: '我搜到的', value: stats.value.searchCount },
-  { key: 'INBOUND', label: '对方找来的', value: stats.value.inboundCount }
-])
+const statusFilters = [
+  { key: '', label: '全部' },
+  ...Object.entries(STATUS).map(([key, { label }]) => ({ key, label }))
+]
 
 /**
  * 后端已在 SQL 里按「已评分在前 → score DESC → created_at DESC」排好（分页也按这个口径）。
@@ -177,15 +154,6 @@ function snapshotOf (row) {
   return { greeting, hash: sha256HexSync(greeting) }
 }
 
-async function loadStats () {
-  try {
-    const res = await getApplyQueueStats()
-    if (ok(res)) stats.value = { ...stats.value, ...(res.data || {}) }
-  } catch (e) {
-    // 统计卡是辅助信息，取不到就保持 0；列表自己的请求会给出真实错误提示
-  }
-}
-
 async function loadList () {
   const requestId = ++listRequest
   const selected = focusId.value
@@ -220,9 +188,8 @@ async function loadList () {
   }
 }
 
-watch(focusId, () => {
+watch([focusId, activeSource], () => {
   activeStatus.value = ''
-  activeSource.value = 'SEARCH'
   page.value = 1
   records.value = []
   total.value = 0
@@ -230,20 +197,11 @@ watch(focusId, () => {
 })
 
 function reload () {
-  loadStats()
   loadList()
 }
 
 function selectStatus (key) {
   activeStatus.value = key
-  page.value = 1
-  loadList()
-}
-
-function selectSource (key) {
-  if (activeSource.value === key) return
-  activeSource.value = key
-  activeStatus.value = ''
   page.value = 1
   loadList()
 }
@@ -279,40 +237,6 @@ async function handleSyncInbound () {
     ElMessage.error('拉取「谁来找我」失败：' + (e?.response?.data?.message || e?.message || '网络错误'))
   } finally {
     syncingInbound.value = false
-  }
-}
-
-async function handleSearch () {
-  const keyword = String(form.keyword || '').trim()
-  if (!keyword) {
-    ElMessage.warning('请先填写检索关键词')
-    return
-  }
-  searching.value = true
-  progressText.value = '正在 BOSS 检索（第 1 批）…'
-  searchNotice.value = null
-  try {
-    const res = await searchApplyQueue({
-      keyword,
-      city: String(form.city || '').trim(),
-      limit: Number(form.limit) || 10
-    })
-    if (ok(res)) {
-      const d = res.data || {}
-      searchNotice.value = { found: d.found || 0, newCount: d.newCount || 0, batchId: d.batchId }
-      // 检索完回到「全部」，让用户亲眼看到这批新岗位排在什么位置
-      activeStatus.value = ''
-      page.value = 1
-      reload()
-      ElMessage.success(`本轮找到 ${d.found || 0} 条，新增 ${d.newCount || 0} 条`)
-    } else {
-      ElMessage.error(res?.message || '检索失败')
-    }
-  } catch (e) {
-    ElMessage.error('检索失败：' + (e?.message || '网络错误'))
-  } finally {
-    progressText.value = ''
-    searching.value = false
   }
 }
 
@@ -541,70 +465,23 @@ function scoreItems (row) {
   ]
 }
 
-onMounted(() => {
-  loadStats()
-  loadList()
-})
+onMounted(loadList)
 </script>
 
 <template>
   <div class="apply-queue">
     <header class="page-head">
-      <h2>{{ focusId ? '审阅岗位' : 'AI 找岗' }}</h2>
+      <h2>{{ focusId ? '审阅岗位' : activeSource === 'INBOUND' ? '对方找来的' : '历史审阅队列' }}</h2>
       <p class="sub">
-        在这里检索岗位或准备招呼语。<strong>发送前逐条确认。</strong>
+        准备文字招呼语，<strong>发送前逐条确认。</strong>
         <span v-if="focusResumeId">本次用匹配时选择的简历生成草稿。</span>
       </p>
-      <router-link v-if="focusId" :to="{ name: 'PlanAiApply' }" class="queue-link">查看完整队列</router-link>
+      <router-link v-if="focusId" :to="{ name: 'PlanAiApply', query: { view: 'history' } }" class="queue-link">查看完整队列</router-link>
       <router-link v-else :to="{ name: 'MatchRecommend' }" class="queue-link">去岗位匹配选岗</router-link>
     </header>
 
-    <!-- T230：来源分组 -->
-    <div v-if="!focusId" class="tabs" role="tablist" aria-label="队列来源">
-      <button
-        v-for="tab in sourceTabs"
-        :key="tab.key"
-        type="button"
-        role="tab"
-        class="tab"
-        :class="{ 'tab--active': activeSource === tab.key }"
-        :aria-selected="activeSource === tab.key"
-        @click="selectSource(tab.key)"
-      >
-        {{ tab.label }}
-        <span class="tab__count">{{ tab.value }}</span>
-      </button>
-    </div>
-
-    <!-- ① 顶部检索条（只有「我搜到的」才有） -->
-    <section v-if="!focusId && activeSource === 'SEARCH'" class="search-bar">
-      <div class="search-bar__fields">
-        <label class="field">
-          <span>关键词</span>
-          <el-input v-model="form.keyword" placeholder="例如：Java" clearable :disabled="searching" @keyup.enter="handleSearch" />
-        </label>
-        <label class="field">
-          <span>城市</span>
-          <el-input v-model="form.city" placeholder="不限" clearable :disabled="searching" />
-        </label>
-        <label class="field field--num">
-          <span>数量</span>
-          <el-input-number v-model="form.limit" :min="1" :max="50" :disabled="searching" />
-        </label>
-        <el-button type="primary" :loading="searching" :disabled="searching || sending" @click="handleSearch">
-          开始检索
-        </el-button>
-      </div>
-      <p v-if="progressText" class="search-bar__progress">{{ progressText }}</p>
-      <p v-else-if="searchNotice" class="search-bar__notice">
-        本轮找到 <b>{{ searchNotice.found }}</b> 条，新增 <b>{{ searchNotice.newCount }}</b> 条
-        <span v-if="searchNotice.batchId"> · 批次 {{ searchNotice.batchId }}</span>
-      </p>
-      <p v-else class="search-bar__hint">检索只会把岗位放进审阅队列，不会自动发送任何消息。</p>
-    </section>
-
     <!-- T230：「对方找来的」同步条。只读会话、只写队列；回复仍要逐条通过 + 确认 -->
-    <section v-else-if="!focusId" class="search-bar">
+    <section v-if="!focusId && activeSource === 'INBOUND'" class="search-bar">
       <div class="search-bar__fields">
         <el-button type="primary" :loading="syncingInbound" :disabled="syncingInbound || sending" @click="handleSyncInbound">
           拉取「谁来找我」
@@ -619,16 +496,15 @@ onMounted(() => {
       <p v-else class="search-bar__hint">对方发来的最后一句会显示在这里；回复前仍要先「通过」再逐条确认。</p>
     </section>
 
-    <!-- ② 统计卡（点卡片即筛选） -->
-    <section v-if="!focusId" class="stats">
+    <section v-if="!focusId" class="stats" aria-label="按队列状态筛选">
       <button
-        v-for="card in statsCards"
+        v-for="card in statusFilters"
         :key="card.key"
         class="stat"
-        :class="[`stat--${card.tone}`, { 'stat--active': activeStatus === card.key }]"
+        :class="{ 'stat--active': activeStatus === card.key }"
+        :aria-pressed="activeStatus === card.key"
         @click="selectStatus(card.key)"
       >
-        <span class="stat__value">{{ card.value }}</span>
         <span class="stat__label">{{ card.label }}</span>
       </button>
     </section>
@@ -645,7 +521,7 @@ onMounted(() => {
       <p v-else-if="!sortedRecords.length" class="empty">
         {{ focusId ? '这条队列记录无法查看'
           : activeSource === 'INBOUND' ? '还没有拉取「谁来找我」。点上面的按钮读取主动联系你的会话。'
-          : '队列中还没有岗位。可以检索，或从职位和匹配详情选岗。' }}
+          : '历史队列中暂无岗位。可以从岗位详情或匹配详情加入。' }}
       </p>
 
       <article
@@ -898,62 +774,13 @@ onMounted(() => {
 }
 
 /* T230 来源分组 */
-.tabs {
-  display: flex;
-  gap: 8px;
-  margin-bottom: 12px;
-}
-
-.tab {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 14px;
-  border: 1px solid #e7e5e4;
-  border-radius: 9999px;
-  background: #ffffff;
-  font-family: inherit;
-  font-size: 13px;
-  font-weight: 600;
-  color: #57534e;
-  cursor: pointer;
-  transition: all 0.15s ease;
-}
-
-.tab:hover {
-  border-color: #fdba74;
-  background: #fffbf5;
-}
-
-.tab--active {
-  color: #9a3412;
-  border-color: #f97316;
-  background: #ffedd5;
-}
-
-.tab__count {
-  min-width: 22px;
-  padding: 0 7px;
-  border-radius: 9999px;
-  background: #f5f5f4;
-  color: #78716c;
-  font-size: 12px;
-  line-height: 18px;
-  text-align: center;
-}
-
-.tab--active .tab__count {
-  background: #f97316;
-  color: #ffffff;
-}
-
 .search-bar__inline {
   font-size: 13px;
   color: #78716c;
   line-height: 32px;
 }
 
-/* ① 检索条 */
+/* 入站同步 */
 .search-bar {
   background: #ffffff;
   border: 1px solid #e7e5e4;
@@ -970,34 +797,11 @@ onMounted(() => {
   flex-wrap: wrap;
 }
 
-.field {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  font-size: 12px;
-  font-weight: 600;
-  color: #78716c;
-}
-
-.field .el-input {
-  width: 220px;
-}
-
-.field--num .el-input-number {
-  width: 130px;
-}
-
-.search-bar__progress,
 .search-bar__notice,
 .search-bar__hint {
   margin: 12px 0 0;
   font-size: 13px;
   line-height: 1.6;
-}
-
-.search-bar__progress {
-  color: #ea580c;
-  font-weight: 600;
 }
 
 .search-bar__notice {
@@ -1008,20 +812,16 @@ onMounted(() => {
   color: #a8a29e;
 }
 
-/* ② 统计卡 */
+/* 按状态筛选历史记录 */
 .stats {
-  display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
-  gap: 10px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
   margin-bottom: 18px;
 }
 
 .stat {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 4px;
-  padding: 14px;
+  padding: 7px 12px;
   background: #ffffff;
   border: 1px solid #e7e5e4;
   border-radius: 12px;
@@ -1041,21 +841,10 @@ onMounted(() => {
   box-shadow: 0 0 0 2px rgba(249, 115, 22, 0.12);
 }
 
-.stat__value {
-  font-size: 22px;
-  font-weight: 700;
-  color: #18181b;
-  line-height: 1.2;
-}
-
 .stat__label {
   font-size: 12px;
   color: #78716c;
 }
-
-.stat--sent .stat__value { color: #15803d; }
-.stat--failed .stat__value { color: #dc2626; }
-.stat--approved .stat__value { color: #ea580c; }
 
 /* ③ 列表 */
 .queue {
@@ -1542,7 +1331,6 @@ a.row__title:hover {
 }
 
 @media (max-width: 900px) {
-  .stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .row__main { flex-wrap: wrap; }
   .row__actions { width: 100%; flex-direction: row; flex-wrap: wrap; }
   .breakdown { grid-template-columns: 1fr; }

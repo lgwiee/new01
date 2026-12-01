@@ -31,7 +31,7 @@ const routes = [
           {
             path: 'ai-apply',
             name: 'PlanAiApply',
-            component: () => import('@/views/seeker/ApplyQueue.vue')
+            component: () => import('@/views/seeker/ApplyWorkspace.vue')
           },
           {
             path: 'career',
@@ -43,7 +43,7 @@ const routes = [
       {
         path: 'seeker/apply-queue',
         name: 'ApplyQueue',
-        redirect: to => ({ name: 'PlanAiApply', query: to.query, hash: to.hash })
+        redirect: to => ({ name: 'PlanAiApply', query: { view: 'history', ...to.query }, hash: to.hash })
       },
       {
         // T190: 整页 JobDetail.vue 已删除，卡片弹窗是唯一实现。

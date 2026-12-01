@@ -2,6 +2,8 @@ package com.smartrecruit.match.feign.dto;
 
 import lombok.Data;
 
+import java.time.LocalDateTime;
+
 @Data
 public class ResumeDTO {
 
@@ -13,4 +15,7 @@ public class ResumeDTO {
     private String summary;
     private String expectedCity;
     private String expectedSalary;
+    private Integer version;
+    private String fileUrl;
+    private LocalDateTime updatedAt;
 }

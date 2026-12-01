@@ -1,0 +1,122 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1000" viewBox="0 0 1600 1000">
+<rect x="0" y="0" width="1600" height="1000" fill="#FFFFFF" stroke="none"/>
+<rect x="40" y="40" width="1520" height="780" fill="#FFFFFF" stroke="#9E9E9E" stroke-width="2"/>
+<rect x="40" y="40" width="1520" height="70" fill="#FFFFFF" stroke="#C9C9C9" stroke-width="1.5"/>
+<rect x="64" y="60" width="30" height="30" fill="#E3E3E3" stroke="#9E9E9E" stroke-width="1.5" rx="4"/>
+<text x="106" y="75" font-family="Microsoft YaHei, 微软雅黑, sans-serif" font-size="24" fill="#333333" text-anchor="start" font-weight="bold" dominant-baseline="middle">智能招聘系统</text>
+<text x="380" y="75" font-family="Microsoft YaHei, 微软雅黑, sans-serif" font-size="23" fill="#6B6B6B" text-anchor="start" font-weight="normal" dominant-baseline="middle">首页</text>
+<text x="466" y="75" font-family="Microsoft YaHei, 微软雅黑, sans-serif" font-size="23" fill="#333333" text-anchor="start" font-weight="bold" dominant-baseline="middle">职位搜索</text>
+<line x1="466" y1="98" x2="558" y2="98" stroke="#333333" stroke-width="3"/>
+<text x="598" y="75" font-family="Microsoft YaHei, 微软雅黑, sans-serif" font-size="23" fill="#6B6B6B" text-anchor="start" font-weight="normal" dominant-baseline="middle">推荐岗位</text>
+<text x="730" y="75" font-family="Microsoft YaHei, 微软雅黑, sans-serif" font-size="23" fill="#6B6B6B" text-anchor="start" font-weight="normal" dominant-baseline="middle">简历管理</text>
+<text x="862" y="75" font-family="Microsoft YaHei, 微软雅黑, sans-serif" font-size="23" fill="#6B6B6B" text-anchor="start" font-weight="normal" dominant-baseline="middle">求职计划</text>
+<line x1="40" y1="110" x2="1560" y2="110" stroke="#C9C9C9" stroke-width="1.5"/>
+<circle cx="1504" cy="75" r="18" fill="none" stroke="#9E9E9E" stroke-width="2"/>
+<text x="1474" y="75" font-family="Microsoft YaHei, 微软雅黑, sans-serif" font-size="22" fill="#6B6B6B" text-anchor="end" font-weight="normal" dominant-baseline="middle">用户占位</text>
+<rect x="40" y="130" width="760" height="68" fill="#FFFFFF" stroke="#9E9E9E" stroke-width="2" rx="8"/>
+<text x="96" y="164.0" font-family="Microsoft YaHei, 微软雅黑, sans-serif" font-size="24" fill="#9A9A9A" text-anchor="start" font-weight="normal" dominant-baseline="middle">搜索职位名称、公司或技能关键词</text>
+<circle cx="74" cy="164" r="9" fill="none" stroke="#6B6B6B" stroke-width="2"/>
+<line x1="80.3" y1="170.3" x2="89.3" y2="179.3" stroke="#6B6B6B" stroke-width="2"/>
+<rect x="820" y="130" width="150" height="68" fill="#D6D6D6" stroke="#9E9E9E" stroke-width="2" rx="8"/>
+<text x="895" y="164" font-family="Microsoft YaHei, 微软雅黑, sans-serif" font-size="24" fill="#333333" text-anchor="middle" font-weight="bold" dominant-baseline="middle">搜 索</text>
+<circle cx="800" cy="130" r="16" fill="#FFFFFF" stroke="#333333" stroke-width="2"/>
+<text x="800" y="131" font-family="Microsoft YaHei, 微软雅黑, sans-serif" font-size="21" fill="#333333" text-anchor="middle" font-weight="bold" dominant-baseline="middle">1</text>
+<rect x="40" y="214" width="132" height="46" fill="#F6F6F6" stroke="#9E9E9E" stroke-width="2" rx="23"/>
+<text x="106.0" y="237.0" font-family="Microsoft YaHei, 微软雅黑, sans-serif" font-size="22" fill="#6B6B6B" text-anchor="middle" font-weight="normal" dominant-baseline="middle">城市 ▾</text>
+<rect x="184" y="214" width="132" height="46" fill="#F6F6F6" stroke="#9E9E9E" stroke-width="2" rx="23"/>
+<text x="250.0" y="237.0" font-family="Microsoft YaHei, 微软雅黑, sans-serif" font-size="22" fill="#6B6B6B" text-anchor="middle" font-weight="normal" dominant-baseline="middle">薪资 ▾</text>
+<rect x="328" y="214" width="132" height="46" fill="#F6F6F6" stroke="#9E9E9E" stroke-width="2" rx="23"/>
+<text x="394.0" y="237.0" font-family="Microsoft YaHei, 微软雅黑, sans-serif" font-size="22" fill="#6B6B6B" text-anchor="middle" font-weight="normal" dominant-baseline="middle">经验 ▾</text>
+<rect x="472" y="214" width="132" height="46" fill="#F6F6F6" stroke="#9E9E9E" stroke-width="2" rx="23"/>
+<text x="538.0" y="237.0" font-family="Microsoft YaHei, 微软雅黑, sans-serif" font-size="22" fill="#6B6B6B" text-anchor="middle" font-weight="normal" dominant-baseline="middle">学历 ▾</text>
+<rect x="616" y="214" width="132" height="46" fill="#F6F6F6" stroke="#9E9E9E" stroke-width="2" rx="23"/>
+<text x="682.0" y="237.0" font-family="Microsoft YaHei, 微软雅黑, sans-serif" font-size="22" fill="#6B6B6B" text-anchor="middle" font-weight="normal" dominant-baseline="middle">行业 ▾</text>
+<rect x="760" y="214" width="132" height="46" fill="#F6F6F6" stroke="#9E9E9E" stroke-width="2" rx="23"/>
+<text x="826.0" y="237.0" font-family="Microsoft YaHei, 微软雅黑, sans-serif" font-size="22" fill="#6B6B6B" text-anchor="middle" font-weight="normal" dominant-baseline="middle">更多 ▾</text>
+<circle cx="920" cy="237" r="16" fill="#FFFFFF" stroke="#333333" stroke-width="2"/>
+<text x="920" y="238" font-family="Microsoft YaHei, 微软雅黑, sans-serif" font-size="21" fill="#333333" text-anchor="middle" font-weight="bold" dominant-baseline="middle">2</text>
+<text x="1532" y="237" font-family="Microsoft YaHei, 微软雅黑, sans-serif" font-size="22" fill="#6B6B6B" text-anchor="end" font-weight="normal" dominant-baseline="middle">共 1,204 个岗位</text>
+<rect x="40" y="288" width="736" height="190" fill="#FFFFFF" stroke="#9E9E9E" stroke-width="2" rx="8"/>
+<text x="68" y="332" font-family="Microsoft YaHei, 微软雅黑, sans-serif" font-size="26" fill="#333333" text-anchor="start" font-weight="bold" dominant-baseline="middle">岗位名称占位</text>
+<text x="748" y="332" font-family="Microsoft YaHei, 微软雅黑, sans-serif" font-size="24" fill="#333333" text-anchor="end" font-weight="bold" dominant-baseline="middle">薪资区间占位</text>
+<text x="68" y="372" font-family="Microsoft YaHei, 微软雅黑, sans-serif" font-size="21" fill="#9A9A9A" text-anchor="start" font-weight="normal" dominant-baseline="middle">公司名称占位 · 融资阶段占位 · 规模占位</text>
+<rect x="68" y="392" width="104" height="34" fill="#F6F6F6" stroke="#C9C9C9" stroke-width="2" rx="4"/>
+<text x="120.0" y="409.0" font-family="Microsoft YaHei, 微软雅黑, sans-serif" font-size="18" fill="#9A9A9A" text-anchor="middle" font-weight="normal" dominant-baseline="middle">技能标签</text>
+<rect x="186" y="392" width="104" height="34" fill="#F6F6F6" stroke="#C9C9C9" stroke-width="2" rx="4"/>
+<text x="238.0" y="409.0" font-family="Microsoft YaHei, 微软雅黑, sans-serif" font-size="18" fill="#9A9A9A" text-anchor="middle" font-weight="normal" dominant-baseline="middle">技能标签</text>
+<rect x="304" y="392" width="104" height="34" fill="#F6F6F6" stroke="#C9C9C9" stroke-width="2" rx="4"/>
+<text x="356.0" y="409.0" font-family="Microsoft YaHei, 微软雅黑, sans-serif" font-size="18" fill="#9A9A9A" text-anchor="middle" font-weight="normal" dominant-baseline="middle">技能标签</text>
+<line x1="68" y1="444" x2="748" y2="444" stroke="#C9C9C9" stroke-width="1.5"/>
+<text x="68" y="460" font-family="Microsoft YaHei, 微软雅黑, sans-serif" font-size="21" fill="#6B6B6B" text-anchor="start" font-weight="normal" dominant-baseline="middle">城市 · 经验 · 学历</text>
+<text x="748" y="460" font-family="Microsoft YaHei, 微软雅黑, sans-serif" font-size="21" fill="#333333" text-anchor="end" font-weight="normal" dominant-baseline="middle">查看详情 ›</text>
+<circle cx="762" cy="302" r="16" fill="#FFFFFF" stroke="#333333" stroke-width="2"/>
+<text x="762" y="303" font-family="Microsoft YaHei, 微软雅黑, sans-serif" font-size="21" fill="#333333" text-anchor="middle" font-weight="bold" dominant-baseline="middle">3</text>
+<rect x="796" y="288" width="736" height="190" fill="#FFFFFF" stroke="#9E9E9E" stroke-width="2" rx="8"/>
+<text x="824" y="332" font-family="Microsoft YaHei, 微软雅黑, sans-serif" font-size="26" fill="#333333" text-anchor="start" font-weight="bold" dominant-baseline="middle">岗位名称占位</text>
+<text x="1504" y="332" font-family="Microsoft YaHei, 微软雅黑, sans-serif" font-size="24" fill="#333333" text-anchor="end" font-weight="bold" dominant-baseline="middle">薪资区间占位</text>
+<text x="824" y="372" font-family="Microsoft YaHei, 微软雅黑, sans-serif" font-size="21" fill="#9A9A9A" text-anchor="start" font-weight="normal" dominant-baseline="middle">公司名称占位 · 融资阶段占位 · 规模占位</text>
+<rect x="824" y="392" width="104" height="34" fill="#F6F6F6" stroke="#C9C9C9" stroke-width="2" rx="4"/>
+<text x="876.0" y="409.0" font-family="Microsoft YaHei, 微软雅黑, sans-serif" font-size="18" fill="#9A9A9A" text-anchor="middle" font-weight="normal" dominant-baseline="middle">技能标签</text>
+<rect x="942" y="392" width="104" height="34" fill="#F6F6F6" stroke="#C9C9C9" stroke-width="2" rx="4"/>
+<text x="994.0" y="409.0" font-family="Microsoft YaHei, 微软雅黑, sans-serif" font-size="18" fill="#9A9A9A" text-anchor="middle" font-weight="normal" dominant-baseline="middle">技能标签</text>
+<rect x="1060" y="392" width="104" height="34" fill="#F6F6F6" stroke="#C9C9C9" stroke-width="2" rx="4"/>
+<text x="1112.0" y="409.0" font-family="Microsoft YaHei, 微软雅黑, sans-serif" font-size="18" fill="#9A9A9A" text-anchor="middle" font-weight="normal" dominant-baseline="middle">技能标签</text>
+<line x1="824" y1="444" x2="1504" y2="444" stroke="#C9C9C9" stroke-width="1.5"/>
+<text x="824" y="460" font-family="Microsoft YaHei, 微软雅黑, sans-serif" font-size="21" fill="#6B6B6B" text-anchor="start" font-weight="normal" dominant-baseline="middle">城市 · 经验 · 学历</text>
+<text x="1504" y="460" font-family="Microsoft YaHei, 微软雅黑, sans-serif" font-size="21" fill="#333333" text-anchor="end" font-weight="normal" dominant-baseline="middle">查看详情 ›</text>
+<rect x="40" y="498" width="736" height="190" fill="#FFFFFF" stroke="#9E9E9E" stroke-width="2" rx="8"/>
+<text x="68" y="542" font-family="Microsoft YaHei, 微软雅黑, sans-serif" font-size="26" fill="#333333" text-anchor="start" font-weight="bold" dominant-baseline="middle">岗位名称占位</text>
+<text x="748" y="542" font-family="Microsoft YaHei, 微软雅黑, sans-serif" font-size="24" fill="#333333" text-anchor="end" font-weight="bold" dominant-baseline="middle">薪资区间占位</text>
+<text x="68" y="582" font-family="Microsoft YaHei, 微软雅黑, sans-serif" font-size="21" fill="#9A9A9A" text-anchor="start" font-weight="normal" dominant-baseline="middle">公司名称占位 · 融资阶段占位 · 规模占位</text>
+<rect x="68" y="602" width="104" height="34" fill="#F6F6F6" stroke="#C9C9C9" stroke-width="2" rx="4"/>
+<text x="120.0" y="619.0" font-family="Microsoft YaHei, 微软雅黑, sans-serif" font-size="18" fill="#9A9A9A" text-anchor="middle" font-weight="normal" dominant-baseline="middle">技能标签</text>
+<rect x="186" y="602" width="104" height="34" fill="#F6F6F6" stroke="#C9C9C9" stroke-width="2" rx="4"/>
+<text x="238.0" y="619.0" font-family="Microsoft YaHei, 微软雅黑, sans-serif" font-size="18" fill="#9A9A9A" text-anchor="middle" font-weight="normal" dominant-baseline="middle">技能标签</text>
+<rect x="304" y="602" width="104" height="34" fill="#F6F6F6" stroke="#C9C9C9" stroke-width="2" rx="4"/>
+<text x="356.0" y="619.0" font-family="Microsoft YaHei, 微软雅黑, sans-serif" font-size="18" fill="#9A9A9A" text-anchor="middle" font-weight="normal" dominant-baseline="middle">技能标签</text>
+<line x1="68" y1="654" x2="748" y2="654" stroke="#C9C9C9" stroke-width="1.5"/>
+<text x="68" y="670" font-family="Microsoft YaHei, 微软雅黑, sans-serif" font-size="21" fill="#6B6B6B" text-anchor="start" font-weight="normal" dominant-baseline="middle">城市 · 经验 · 学历</text>
+<text x="748" y="670" font-family="Microsoft YaHei, 微软雅黑, sans-serif" font-size="21" fill="#333333" text-anchor="end" font-weight="normal" dominant-baseline="middle">查看详情 ›</text>
+<rect x="796" y="498" width="736" height="190" fill="#FFFFFF" stroke="#9E9E9E" stroke-width="2" rx="8"/>
+<text x="824" y="542" font-family="Microsoft YaHei, 微软雅黑, sans-serif" font-size="26" fill="#333333" text-anchor="start" font-weight="bold" dominant-baseline="middle">岗位名称占位</text>
+<text x="1504" y="542" font-family="Microsoft YaHei, 微软雅黑, sans-serif" font-size="24" fill="#333333" text-anchor="end" font-weight="bold" dominant-baseline="middle">薪资区间占位</text>
+<text x="824" y="582" font-family="Microsoft YaHei, 微软雅黑, sans-serif" font-size="21" fill="#9A9A9A" text-anchor="start" font-weight="normal" dominant-baseline="middle">公司名称占位 · 融资阶段占位 · 规模占位</text>
+<rect x="824" y="602" width="104" height="34" fill="#F6F6F6" stroke="#C9C9C9" stroke-width="2" rx="4"/>
+<text x="876.0" y="619.0" font-family="Microsoft YaHei, 微软雅黑, sans-serif" font-size="18" fill="#9A9A9A" text-anchor="middle" font-weight="normal" dominant-baseline="middle">技能标签</text>
+<rect x="942" y="602" width="104" height="34" fill="#F6F6F6" stroke="#C9C9C9" stroke-width="2" rx="4"/>
+<text x="994.0" y="619.0" font-family="Microsoft YaHei, 微软雅黑, sans-serif" font-size="18" fill="#9A9A9A" text-anchor="middle" font-weight="normal" dominant-baseline="middle">技能标签</text>
+<rect x="1060" y="602" width="104" height="34" fill="#F6F6F6" stroke="#C9C9C9" stroke-width="2" rx="4"/>
+<text x="1112.0" y="619.0" font-family="Microsoft YaHei, 微软雅黑, sans-serif" font-size="18" fill="#9A9A9A" text-anchor="middle" font-weight="normal" dominant-baseline="middle">技能标签</text>
+<line x1="824" y1="654" x2="1504" y2="654" stroke="#C9C9C9" stroke-width="1.5"/>
+<text x="824" y="670" font-family="Microsoft YaHei, 微软雅黑, sans-serif" font-size="21" fill="#6B6B6B" text-anchor="start" font-weight="normal" dominant-baseline="middle">城市 · 经验 · 学历</text>
+<text x="1504" y="670" font-family="Microsoft YaHei, 微软雅黑, sans-serif" font-size="21" fill="#333333" text-anchor="end" font-weight="normal" dominant-baseline="middle">查看详情 ›</text>
+<text x="40" y="736" font-family="Microsoft YaHei, 微软雅黑, sans-serif" font-size="22" fill="#6B6B6B" text-anchor="start" font-weight="normal" dominant-baseline="middle">第 1–20 条 / 共 1,204 条</text>
+<rect x="1428" y="712" width="104" height="48" fill="#FFFFFF" stroke="#9E9E9E" stroke-width="2" rx="6"/>
+<text x="1480.0" y="736.0" font-family="Microsoft YaHei, 微软雅黑, sans-serif" font-size="20" fill="#6B6B6B" text-anchor="middle" font-weight="normal" dominant-baseline="middle">下一页 ›</text>
+<rect x="1374" y="712" width="44" height="48" fill="#FFFFFF" stroke="#9E9E9E" stroke-width="2" rx="6"/>
+<text x="1396.0" y="736.0" font-family="Microsoft YaHei, 微软雅黑, sans-serif" font-size="20" fill="#6B6B6B" text-anchor="middle" font-weight="normal" dominant-baseline="middle">…</text>
+<rect x="1320" y="712" width="44" height="48" fill="#FFFFFF" stroke="#9E9E9E" stroke-width="2" rx="6"/>
+<text x="1342.0" y="736.0" font-family="Microsoft YaHei, 微软雅黑, sans-serif" font-size="20" fill="#6B6B6B" text-anchor="middle" font-weight="normal" dominant-baseline="middle">61</text>
+<rect x="1266" y="712" width="44" height="48" fill="#FFFFFF" stroke="#9E9E9E" stroke-width="2" rx="6"/>
+<text x="1288.0" y="736.0" font-family="Microsoft YaHei, 微软雅黑, sans-serif" font-size="20" fill="#6B6B6B" text-anchor="middle" font-weight="normal" dominant-baseline="middle">2</text>
+<rect x="1212" y="712" width="44" height="48" fill="#D6D6D6" stroke="#9E9E9E" stroke-width="2" rx="6"/>
+<text x="1234.0" y="736.0" font-family="Microsoft YaHei, 微软雅黑, sans-serif" font-size="20" fill="#333333" text-anchor="middle" font-weight="bold" dominant-baseline="middle">1</text>
+<rect x="1098" y="712" width="104" height="48" fill="#FFFFFF" stroke="#9E9E9E" stroke-width="2" rx="6"/>
+<text x="1150.0" y="736.0" font-family="Microsoft YaHei, 微软雅黑, sans-serif" font-size="20" fill="#6B6B6B" text-anchor="middle" font-weight="normal" dominant-baseline="middle">‹ 上一页</text>
+<circle cx="1054" cy="736" r="16" fill="#FFFFFF" stroke="#333333" stroke-width="2"/>
+<text x="1054" y="737" font-family="Microsoft YaHei, 微软雅黑, sans-serif" font-size="21" fill="#333333" text-anchor="middle" font-weight="bold" dominant-baseline="middle">4</text>
+<rect x="40" y="840" width="1520" height="112" fill="#F6F6F6" stroke="#C9C9C9" stroke-width="1.5" rx="8"/>
+<text x="64" y="880" font-family="Microsoft YaHei, 微软雅黑, sans-serif" font-size="22" fill="#6B6B6B" text-anchor="start" font-weight="bold" dominant-baseline="middle">图例：</text>
+<circle cx="164" cy="880" r="15" fill="#FFFFFF" stroke="#333333" stroke-width="2"/>
+<text x="164" y="881" font-family="Microsoft YaHei, 微软雅黑, sans-serif" font-size="20" fill="#333333" text-anchor="middle" font-weight="bold" dominant-baseline="middle">1</text>
+<text x="188" y="880" font-family="Microsoft YaHei, 微软雅黑, sans-serif" font-size="22" fill="#333333" text-anchor="start" font-weight="normal" dominant-baseline="middle">关键词搜索框</text>
+<circle cx="348" cy="880" r="15" fill="#FFFFFF" stroke="#333333" stroke-width="2"/>
+<text x="348" y="881" font-family="Microsoft YaHei, 微软雅黑, sans-serif" font-size="20" fill="#333333" text-anchor="middle" font-weight="bold" dominant-baseline="middle">2</text>
+<text x="372" y="880" font-family="Microsoft YaHei, 微软雅黑, sans-serif" font-size="22" fill="#333333" text-anchor="start" font-weight="normal" dominant-baseline="middle">筛选条（城市/薪资/经验/学历）</text>
+<circle cx="762" cy="880" r="15" fill="#FFFFFF" stroke="#333333" stroke-width="2"/>
+<text x="762" y="881" font-family="Microsoft YaHei, 微软雅黑, sans-serif" font-size="20" fill="#333333" text-anchor="middle" font-weight="bold" dominant-baseline="middle">3</text>
+<text x="786" y="880" font-family="Microsoft YaHei, 微软雅黑, sans-serif" font-size="22" fill="#333333" text-anchor="start" font-weight="normal" dominant-baseline="middle">岗位卡片（标题/薪资/技能标签）</text>
+<circle cx="1176" cy="880" r="15" fill="#FFFFFF" stroke="#333333" stroke-width="2"/>
+<text x="1176" y="881" font-family="Microsoft YaHei, 微软雅黑, sans-serif" font-size="20" fill="#333333" text-anchor="middle" font-weight="bold" dominant-baseline="middle">4</text>
+<text x="1200" y="880" font-family="Microsoft YaHei, 微软雅黑, sans-serif" font-size="22" fill="#333333" text-anchor="start" font-weight="normal" dominant-baseline="middle">分页控件</text>
+</svg>

@@ -14,7 +14,9 @@ public class CollectorJobItem {
     private String salary;
     private String city;
     private String district;
+    private String experience;
     private List<String> skills = Collections.emptyList();
+    private List<String> filterMismatch = Collections.emptyList();
     private String sourceUrl;
 
     /** 平台岗位 id / security_id，只用于拼合成无链接岗位的去重键。 */

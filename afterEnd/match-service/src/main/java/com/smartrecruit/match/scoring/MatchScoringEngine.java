@@ -471,7 +471,7 @@ public final class MatchScoringEngine {
      * {@code 25元/时} 等时薪不猜工时口径，直接返回 null。
      * 解析不出来返回 null，由调用方走"中性满分"，不猜。
      */
-    static BigDecimal[] parseSalaryRange(String raw) {
+    public static BigDecimal[] parseSalaryRange(String raw) {
         if (raw == null || raw.trim().isEmpty()) {
             return null;
         }
@@ -557,7 +557,7 @@ public final class MatchScoringEngine {
     }
 
     /** 解析岗位经验要求里的最低年限；"经验不限"/解析不出返回 null。 */
-    static BigDecimal parseExperienceMinYears(String raw) {
+    public static BigDecimal parseExperienceMinYears(String raw) {
         if (raw == null || raw.trim().isEmpty()) {
             return null;
         }
