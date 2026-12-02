@@ -25,7 +25,15 @@ import urllib.error
 import urllib.request
 
 MYSQL = r"C:\Program Files\MySQL\MySQL Server 8.0\bin\mysql.exe"
-HOST, PORT, USER, PWD, DB = "127.0.0.1", "3306", "root", "123456", "smart_resume"
+# 数据库连接：不写死口令，从环境变量读（MYSQL_PASSWORD 或 MYSQL_PWD）
+import os as _os
+HOST = _os.environ.get("MYSQL_HOST", "127.0.0.1")
+PORT = _os.environ.get("MYSQL_PORT", "3306")
+USER = _os.environ.get("MYSQL_USER", "root")
+DB = _os.environ.get("MYSQL_DATABASE", "smart_resume")
+PWD = _os.environ.get("MYSQL_PASSWORD") or _os.environ.get("MYSQL_PWD") or ""
+if not PWD:
+    raise SystemExit("缺少数据库口令：请先设置 MYSQL_PASSWORD 环境变量（本脚本不再内置口令）")
 GATEWAY = "http://127.0.0.1:8080"
 DEMO_USER_ID, DEMO_RESUME_ID = 5, 1
 
