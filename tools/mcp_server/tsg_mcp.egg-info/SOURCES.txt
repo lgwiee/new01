@@ -1,0 +1,8 @@
+README.md
+pyproject.toml
+tsg_mcp_server.py
+tsg_mcp.egg-info/PKG-INFO
+tsg_mcp.egg-info/SOURCES.txt
+tsg_mcp.egg-info/dependency_links.txt
+tsg_mcp.egg-info/entry_points.txt
+tsg_mcp.egg-info/top_level.txt

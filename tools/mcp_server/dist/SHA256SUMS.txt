@@ -1,0 +1,2 @@
+a6f6562507f45965e76ea1fdecc38e90a6f2ddf91567f3c26eb3e47f684e31a0  tsg_mcp-1.0.0-py3-none-any.whl
+86b48eac41f82f0d33b17b9d88d0a1b427bc80046aa5784f4102afbeea809b23  tsg-mcp-1.0.0.zip

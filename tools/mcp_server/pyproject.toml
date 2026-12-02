@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tsg-mcp"
+version = "1.0.0"
+description = "TSG 智能招聘系统 MCP Server：零依赖 stdio JSON-RPC，暴露岗位检索 / 简历诊断 / 面试抽题三个只读工具"
+readme = "README.md"
+requires-python = ">=3.9"
+authors = [{ name = "龙威屹" }]
+keywords = ["mcp", "model-context-protocol", "recruitment", "smart-recruit"]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "Operating System :: OS Independent",
+]
+
+[project.scripts]
+tsg-mcp = "tsg_mcp_server:main"
+
+[tool.setuptools]
+py-modules = ["tsg_mcp_server"]

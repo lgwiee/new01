@@ -114,7 +114,7 @@ E:\ds\boss-preflight.ps1        # 采集前硬门：cookie 四件套 / bridge �
 | [docs/02-本地部署与运维.md](docs/02-本地部署与运维.md) | 依赖、启动、配置、**8 个高频故障与修法** |
 | [docs/03-接口清单.md](docs/03-接口清单.md) | 接口方法、路径与鉴权，自动生成（`python tools/gen_api_doc.py`） |
 | [docs/prompts/](docs/prompts/README.md) | AI 提示词资产（结构门 / 结构化解析 / 简历诊断 / 匹配理由 / 招呼语草稿） |
-| [tools/mcp_server/](tools/mcp_server/tsg_mcp_server.py) | MCP Server（3 个只读工具，零依赖 stdio；冒烟 `python tools/mcp_server/mcp_smoke.py`） |
+| [tools/mcp_server/](tools/mcp_server/README.md) | MCP Server（3 个只读工具，零依赖 stdio）。**别人怎么装**：`install-mcp.ps1` / `install-mcp.sh` 一键装并打印接入命令；或 `pip install dist/tsg_mcp-1.0.0-py3-none-any.whl`；或 `dist/tsg-mcp-1.0.0.zip` 解压即用（离线）；或 Dockerfile 构建镜像 |
 
 ### 求职端入口
 

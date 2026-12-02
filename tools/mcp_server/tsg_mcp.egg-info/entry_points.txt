@@ -1,0 +1,2 @@
+[console_scripts]
+tsg-mcp = tsg_mcp_server:main
