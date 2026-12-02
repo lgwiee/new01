@@ -390,6 +390,9 @@ public interface JobMapper extends BaseMapper<Job> {
      */
     List<Map<String, Object>> countByType();
 
+    /** 在招岗位按企业的原始行业字段计数，空字符串表示未填写。 */
+    List<Map<String, Object>> countByIndustry();
+
     /**
      * 采集概况汇总，一次查询同时算出四个指标。
      *

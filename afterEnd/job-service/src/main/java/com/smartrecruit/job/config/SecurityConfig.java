@@ -53,6 +53,8 @@ public class SecurityConfig {
                 AdminOnlyAuthFilter.rule("GET", "/api/job/crawl-stats"),
                 // 岗位类型分布
                 AdminOnlyAuthFilter.rule("GET", "/api/job/type-distribution"),
+                AdminOnlyAuthFilter.rule("GET", "/api/job/admin/industry-distribution"),
+                AdminOnlyAuthFilter.rule("HEAD", "/api/job/admin/industry-distribution"),
                 // 数据新鲜度分布（T23/P0）
                 AdminOnlyAuthFilter.rule("GET", "/api/job/freshness-stats"),
                 // T54/C-2：管理端岗位列表。泄露的是岗位不是 PII，风险等级低于 C-1，

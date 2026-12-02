@@ -5,6 +5,7 @@ import { ElMessageBox } from 'element-plus/es/components/message-box/index.mjs'
 import { Promotion, VideoPause, RefreshRight, Monitor, VideoPlay, DataAnalysis } from '@element-plus/icons-vue'
 import { startSpider, stopSpider, getTaskList, checkCollectorHealth, startCollector, getDataQuality, submitJdBackfill, getJdBackfillTask, getCrawlBudget } from '@/api/admin'
 import { loadCollectErrorDict, resolveCollectError } from '@/utils/collectError'
+import CrawlQuota from '@/components/admin/CrawlQuota.vue'
 // T190: 来源显示名统一到 utils/jobDisplay.js
 import { sourceLabelForSpider as sourceLabel } from '@/utils/jobDisplay'
 
@@ -62,6 +63,8 @@ const starting = ref(false)
 const loading = ref(false)
 const tasks = ref([])
 let timer = null
+let budgetTimer = null
+let tasksPending = false
 
 const runningTasks = computed(() => tasks.value.filter(t => t.status === 0))
 
@@ -195,36 +198,37 @@ const errorTip = (row) => {
   return parts.join(' ｜ ')
 }
 
-const loadTasks = async () => {
-  loading.value = true
+const loadTasks = async (silent = false) => {
+  if (tasksPending) return
+  tasksPending = true
+  loading.value = !silent && tasks.value.length === 0
   try {
     // T147：先拉错误码字典再映射 `_err`，否则第一批任务会被翻成"未知采集错误"
     // （字典还没到 = 所有码都认不出）——那比不翻译更误导人。
     await loadCollectErrorDict()
     const res = await getTaskList()
-    const list = (res.code === 200 && Array.isArray(res.data)) ? res.data : []
+    if (res.code !== 200 || !Array.isArray(res.data)) {
+      if (!silent) ElMessage.error(res.message || '获取采集任务失败')
+      return
+    }
+    const list = res.data
+    const previousStatus = new Map(tasks.value.map((row) => [row.id, row.status]))
     tasks.value = list.map((row) => ({ ...row, _err: resolveCollectError(row.errorMessage) }))
-  } catch (e) {
-    // 轮询失败不弹提示，避免每 3 秒刷一条报错；只在首次加载时提示
-    if (!timer) ElMessage.error('获取采集任务失败')
+    if (silent && list.some((row) => previousStatus.get(row.id) !== row.status)) {
+      void loadBudget()
+    }
+  } catch {
+    if (!silent) ElMessage.error('获取采集任务失败')
   } finally {
     loading.value = false
+    tasksPending = false
   }
 }
 
-/**
- * 今日额度（T147；T168 起<b>按平台各一份</b>）。
- *
- * <p>为什么要显示：额度是<b>预占制</b> —— 提交那一刻就扣掉了，跑完才退差额。
- * 不显示的话，用户只会看到"提交被拒：今日【BOSS直聘】详情页已用 132/150"，
- * 却不知道这 132 是怎么来的（大部分是正在跑的任务预占的）。
- *
- * <p>T168 为什么必须拆成三条：上限是<b>平台属性</b>（BOSS 60/150 是风控红线、
- * 猎聘 120/300、智联 120/150），三本账互不占用。只显示一条总数的话，
- * 用户看到"详情 150/150"会以为三个平台都不能采了 —— 而实际上可能只是 BOSS 满了，
- * 猎聘和智联还有大把额度。
- */
 const budget = ref(null)
+const budgetLoading = ref(true)
+const budgetStale = ref(false)
+let budgetRequest = 0
 
 /**
  * 要渲染的额度条目。
@@ -250,13 +254,27 @@ const budgetPlatforms = computed(() => {
 })
 
 const loadBudget = async () => {
+  const request = ++budgetRequest
+  budgetLoading.value = true
   try {
     const res = await getCrawlBudget()
-    budget.value = (res.code === 200) ? res.data : null
-  } catch (e) {
-    // 额度只是辅助信息，拿不到就不显示，不打断主流程
-    budget.value = null
+    if (request !== budgetRequest) return
+    if (res.code === 200 && res.data) {
+      budget.value = res.data
+      budgetStale.value = false
+    } else {
+      budgetStale.value = true
+    }
+  } catch {
+    if (request === budgetRequest) budgetStale.value = true
+  } finally {
+    if (request === budgetRequest) budgetLoading.value = false
   }
+}
+
+const refreshHistory = () => {
+  void loadTasks()
+  void loadBudget()
 }
 
 const handleStart = async () => {
@@ -577,7 +595,10 @@ onMounted(() => {
   loadTasks()
   loadQuality()
   loadBudget()
-  timer = setInterval(loadTasks, 3000)
+  timer = setInterval(() => loadTasks(true), 3000)
+  budgetTimer = setInterval(() => {
+    if (!budgetLoading.value) void loadBudget()
+  }, 15000)
 })
 
 onBeforeUnmount(() => {
@@ -585,6 +606,7 @@ onBeforeUnmount(() => {
     clearInterval(timer)
     timer = null
   }
+  if (budgetTimer) clearInterval(budgetTimer)
   // T113：离开页面必须停掉回填轮询，否则切走后还在每 2 秒打一次接口。
   stopBackfillPolling()
 })
@@ -620,6 +642,13 @@ onBeforeUnmount(() => {
         </div>
       </div>
     </div>
+
+    <CrawlQuota
+      :platforms="budgetPlatforms"
+      :loading="budgetLoading"
+      :stale="budgetStale"
+      :enforcement-disabled="budget?.enforcementEnabled === false"
+    />
 
     <!-- T89：最近一次环境检查 / 启动的结果。没点过按钮就不显示，不占位。 -->
     <div
@@ -935,32 +964,13 @@ onBeforeUnmount(() => {
     <div class="spider-control__card spider-control__card--table">
       <div class="spider-control__cardTitle">
         采集记录
-        <!-- T147：今日额度。两个数字必须分开显示 —— 列表页与详情页的风控风险差一个量级，
-             合成一个"今天还剩 40 页"会让人以为再打 40 条详情也没事。
-             T168：再按平台分成三条 —— 上限是平台属性（BOSS 60/150 是风控红线、
-             猎聘 120/300、智联 120/150），三本账互不占用。只显示一条总数的话，
-             "详情 150/150"会让人以为三个平台都停了，实际可能只是 BOSS 满了。 -->
-        <span v-if="budgetPlatforms.length" class="spider-control__budget">
-          <span class="spider-control__budgetTitle">今日额度</span>
-          <span
-            v-for="p in budgetPlatforms"
-            :key="p.platform"
-            class="spider-control__budgetChip"
-            :class="{ 'spider-control__budgetChip--tight': p.detailPagesRemaining <= 0 || p.listPagesRemaining <= 0 }"
-            :title="`${p.platformLabel}：列表已用 ${p.listPagesUsed}/${p.listPagesLimit}，详情已用 ${p.detailPagesUsed}/${p.detailPagesLimit}`"
-          >
-            <span class="spider-control__budgetChipName">{{ p.platformLabel }}</span>
-            列表 {{ p.listPagesUsed }}/{{ p.listPagesLimit }}
-            · 详情 {{ p.detailPagesUsed }}/{{ p.detailPagesLimit }}
-            <span class="spider-control__budgetChipLeft">剩 {{ p.listPagesRemaining }}/{{ p.detailPagesRemaining }}</span>
-          </span>
-          <span v-if="budget && budget.enforcementEnabled === false" class="spider-control__budget--off">（额度校验已关闭）</span>
-        </span>
-        <el-button text :icon="RefreshRight" class="spider-control__refresh" @click="loadTasks">刷新</el-button>
+        <el-button text :icon="RefreshRight" class="spider-control__refresh" @click="refreshHistory">刷新</el-button>
       </div>
       <el-table
         v-loading="loading"
         :data="tasks"
+        row-key="id"
+        scrollbar-always-on
         stripe
         style="width: 100%"
         :header-cell-style="{ background: '#fafaf9', color: '#57534e', fontWeight: 600, fontSize: '13px' }"
@@ -1088,6 +1098,8 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
   margin-bottom: 24px;
 }
 
@@ -1115,11 +1127,13 @@ onBeforeUnmount(() => {
 .spider-control__headerRight {
   display: flex;
   align-items: center;
-  gap: 16px;
+  flex-wrap: wrap;
+  gap: 10px;
 }
 
 .spider-control__opsBtns {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
@@ -1341,8 +1355,6 @@ onBeforeUnmount(() => {
 
 .spider-control__cardTitle {
   display: flex;
-  /* T168：额度条从一条变成三条（boss/liepin/zhilian），窄屏时必须能换行，
-     否则 chip 会被挤出卡片、或者把"刷新"按钮顶到看不见的地方。 */
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
@@ -1359,63 +1371,6 @@ onBeforeUnmount(() => {
 .spider-control__refresh {
   margin-left: auto;
   color: #78716c;
-}
-
-/* T147：今日额度提示。放在卡片标题里而不是新开一张卡 —— 它是一句状态说明，
-   不值得占一整块版面；但也不能省，否则"提交被拒"时用户不知道额度去哪了。
-   T168：一条变三条（boss/liepin/zhilian），用 chip 排开；标题栏是 flex，会自动换行。 */
-.spider-control__budget {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  margin-left: 12px;
-  font-size: 12px;
-  font-weight: 400;
-  color: #78716c;
-}
-
-.spider-control__budgetTitle {
-  color: #a8a29e;
-}
-
-/* 每个平台一枚 chip。"已用/上限"是给人算的，"剩"是给人直接用的 ——
-   两者都给，是因为"150/150"要脑子转一下才知道是没额度了，而"剩 0"不用。 */
-.spider-control__budgetChip {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 1px 8px;
-  border-radius: 999px;
-  background: #f5f5f4;
-  border: 1px solid #e7e5e4;
-  white-space: nowrap;
-}
-
-.spider-control__budgetChipName {
-  font-weight: 600;
-  color: #57534e;
-}
-
-.spider-control__budgetChipLeft {
-  color: #a8a29e;
-}
-
-/* 触顶（任一计数器剩 0）：标红 —— 红色只给"这个平台现在一条都跑不了"，
-   不做成"用了 80% 就变黄"的渐进色，那种告警看久了会麻木。 */
-.spider-control__budgetChip--tight {
-  background: #fef2f2;
-  border-color: #fecaca;
-  color: #b91c1c;
-}
-
-.spider-control__budgetChip--tight .spider-control__budgetChipName,
-.spider-control__budgetChip--tight .spider-control__budgetChipLeft {
-  color: #b91c1c;
-}
-
-.spider-control__budget--off {
-  color: #b45309;
 }
 
 .spider-control__cardIcon {

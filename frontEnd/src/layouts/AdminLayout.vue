@@ -1,5 +1,5 @@
 <script setup>
-import { ref, watch, onMounted } from 'vue'
+import { ref, watch, onMounted, onBeforeUnmount } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { useUserStore } from '@/store/user'
 import {
@@ -32,6 +32,33 @@ const route = useRoute()
 const userStore = useUserStore()
 
 const isCollapsed = ref(false)
+const menuOpen = ref(false)
+const sidebar = ref(null)
+const navigationTrigger = ref(null)
+const narrowMedia = window.matchMedia('(max-width: 768px)')
+const isNarrow = ref(narrowMedia.matches)
+const updateViewport = (event) => {
+  isNarrow.value = event.matches
+  menuOpen.value = false
+}
+
+const toggleNavigation = () => {
+  if (isNarrow.value) menuOpen.value = !menuOpen.value
+  else isCollapsed.value = !isCollapsed.value
+}
+
+watch(menuOpen, (open) => {
+  requestAnimationFrame(() => {
+    if (!isNarrow.value || open !== menuOpen.value) return
+    const target = open
+      ? sidebar.value?.querySelector('[aria-current="page"]') || sidebar.value?.querySelector('nav a')
+      : navigationTrigger.value
+    target?.focus()
+  })
+}, { flush: 'post' })
+
+onMounted(() => narrowMedia.addEventListener('change', updateViewport))
+onBeforeUnmount(() => narrowMedia.removeEventListener('change', updateViewport))
 
 const menuItems = [
   { path: '/admin/dashboard', label: '数据大盘', icon: Odometer },
@@ -138,9 +165,14 @@ const handleLogout = () => {
 </script>
 
 <template>
-  <div class="admin-layout" :class="{ 'admin-layout--collapsed': isCollapsed }">
+  <div
+    class="admin-layout"
+    :class="{ 'admin-layout--collapsed': isCollapsed, 'admin-layout--menu-open': menuOpen }"
+    @keydown.esc="menuOpen = false"
+  >
+    <button v-if="menuOpen" type="button" class="admin-backdrop" aria-label="关闭管理菜单" @click="menuOpen = false" />
     <!-- 左侧 Sidebar -->
-    <aside class="admin-sidebar">
+    <aside id="admin-sidebar" ref="sidebar" class="admin-sidebar">
       <!-- Logo -->
       <div class="admin-sidebar__logo">
         <div class="admin-sidebar__logoIcon">
@@ -150,11 +182,11 @@ const handleLogout = () => {
           </svg>
         </div>
         <!-- T72 §2：英文标识位，与前台 Navbar 的 logo 保持一致（中文自称统一为「智能招聘系统」） -->
-        <span v-if="!isCollapsed" class="admin-sidebar__logoText">SmartRecruit</span>
+        <span v-if="!isCollapsed || menuOpen" class="admin-sidebar__logoText">SmartRecruit</span>
       </div>
 
       <!-- 角色标签 -->
-      <div v-if="!isCollapsed" class="admin-sidebar__role">
+      <div v-if="!isCollapsed || menuOpen" class="admin-sidebar__role">
         <span class="admin-sidebar__roleIcon">
           <el-icon><Operation /></el-icon>
         </span>
@@ -167,11 +199,13 @@ const handleLogout = () => {
           v-for="item in menuItems"
           :key="item.path"
           :to="item.path"
+          :aria-label="item.label"
           class="admin-sidebar__menuItem"
           :class="{ 'admin-sidebar__menuItem--active': route.path === item.path }"
+          @click="menuOpen = false"
         >
           <el-icon class="admin-sidebar__menuIcon"><component :is="item.icon" /></el-icon>
-          <span v-if="!isCollapsed" class="admin-sidebar__menuLabel">{{ item.label }}</span>
+          <span v-if="!isCollapsed || menuOpen" class="admin-sidebar__menuLabel">{{ item.label }}</span>
           <!-- T193：待核实未读角标（服务端 reportTodoCount，不是本地猜的数） -->
           <span
             v-if="item.badgeKey && badgeValue(item.badgeKey)"
@@ -183,29 +217,33 @@ const handleLogout = () => {
 
       <!-- 底部操作 -->
       <div class="admin-sidebar__footer">
-        <router-link to="/seeker/home" class="admin-sidebar__menuItem">
+        <router-link to="/seeker/home" class="admin-sidebar__menuItem" aria-label="返回前台">
           <el-icon class="admin-sidebar__menuIcon"><ArrowLeft /></el-icon>
-          <span v-if="!isCollapsed" class="admin-sidebar__menuLabel">返回前台</span>
+          <span v-if="!isCollapsed || menuOpen" class="admin-sidebar__menuLabel">返回前台</span>
         </router-link>
-        <button class="admin-sidebar__menuItem admin-sidebar__logout" @click="handleLogout">
+        <button class="admin-sidebar__menuItem admin-sidebar__logout" aria-label="退出登录" @click="handleLogout">
           <el-icon class="admin-sidebar__menuIcon"><Promotion /></el-icon>
-          <span v-if="!isCollapsed" class="admin-sidebar__menuLabel">退出登录</span>
+          <span v-if="!isCollapsed || menuOpen" class="admin-sidebar__menuLabel">退出登录</span>
         </button>
       </div>
     </aside>
 
     <!-- 右侧内容区 -->
-    <div class="admin-main">
+    <div class="admin-main" :inert="isNarrow && menuOpen">
       <!-- 顶部 Bar -->
       <header class="admin-header">
         <div class="admin-header__left">
-          <el-button
-            text
+          <button
+            ref="navigationTrigger"
+            type="button"
             class="admin-header__collapse"
-            @click="isCollapsed = !isCollapsed"
+            aria-label="切换管理菜单"
+            aria-controls="admin-sidebar"
+            :aria-expanded="isNarrow ? menuOpen : !isCollapsed"
+            @click="toggleNavigation"
           >
             <el-icon :size="18"><Expand /></el-icon>
-          </el-button>
+          </button>
         </div>
         <div class="admin-header__right">
           <!-- T193：管理员通知中心（含「有 N 条岗位标注待核实」系统消息） -->
@@ -357,7 +395,7 @@ const handleLogout = () => {
   font-size: 14px;
   font-weight: 500;
   text-decoration: none;
-  transition: all 0.15s ease;
+  transition: background-color 0.15s ease, color 0.15s ease;
   cursor: pointer;
   border: none;
   background: none;
@@ -430,6 +468,7 @@ const handleLogout = () => {
 /* Main */
 .admin-main {
   flex: 1;
+  min-width: 0;
   margin-left: 220px;
   display: flex;
   flex-direction: column;
@@ -456,8 +495,17 @@ const handleLogout = () => {
 }
 
 .admin-header__collapse {
+  display: grid;
+  place-items: center;
+  padding: 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
   color: #78716c;
+  cursor: pointer;
 }
+
+.admin-header__collapse:hover { background: #f5f5f4; }
 
 .admin-header__right {
   display: flex;
@@ -557,16 +605,38 @@ const handleLogout = () => {
 /* Content */
 .admin-content {
   flex: 1;
+  min-width: 0;
   padding: 24px;
 }
 
+.admin-backdrop { display: none; }
+
 /* 响应式 */
 @media (max-width: 768px) {
-  .admin-sidebar {
+  .admin-sidebar, .admin-layout--collapsed .admin-sidebar {
+    width: min(220px, calc(100vw - 48px));
+    height: 100dvh;
+    overflow-y: auto;
+    overscroll-behavior: contain;
     transform: translateX(-100%);
+    visibility: hidden;
   }
-  .admin-main {
+  .admin-layout--menu-open .admin-sidebar {
+    transform: translateX(0);
+    visibility: visible;
+  }
+  .admin-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 90;
+    border: 0;
+    padding: 0;
+    background: rgb(28 25 23 / 30%);
+  }
+  .admin-main, .admin-layout--collapsed .admin-main {
     margin-left: 0;
   }
+  .admin-header, .admin-content { padding-inline: 14px; }
 }
 </style>

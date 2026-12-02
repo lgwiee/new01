@@ -50,6 +50,7 @@ export const getJobManageList = (params) =>
 export const deleteJob = (id) => request.delete(`/job/${id}`)
 export const updateJobStatus = (id, status) => request.put(`/job/${id}/status`, { status })
 export const getJobTypeDistribution = () => request.get('/job/type-distribution')
+export const getIndustryDistribution = () => request.get('/job/admin/industry-distribution')
 export const getUserManageList = (params) => request.get('/admin/users', { params })
 // 注意第二个参数必须是对象：直接传数字会让 axios 把 body 序列化成裸的 0/1，
 // 后端 @RequestBody 收不到 status 字段，接口会报解析失败。

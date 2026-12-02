@@ -136,6 +136,8 @@ public interface JobService {
     /** 岗位类型分布（饼图数据）。 */
     List<Map<String, Object>> typeDistribution();
 
+    List<Map<String, Object>> industryDistribution();
+
     /** 采集概况：今日、本周、来源数、成功率。 */
     Map<String, Object> crawlSummary();
 

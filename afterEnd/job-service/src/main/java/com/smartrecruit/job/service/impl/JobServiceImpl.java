@@ -1712,6 +1712,11 @@ public class JobServiceImpl implements JobService {
     }
 
     @Override
+    public List<Map<String, Object>> industryDistribution() {
+        return jobMapper.countByIndustry();
+    }
+
+    @Override
     public Map<String, Object> crawlSummary() {
         return jobMapper.crawlSummary();
     }

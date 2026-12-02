@@ -1,29 +1,13 @@
 <script setup>
 import { ref, computed, nextTick, onMounted, onBeforeUnmount, watch } from 'vue'
-// ───────────────────────────────────────────────────────────────────────────
-// T207：ECharts 按需引入（改前 `import * as echarts from 'echarts'` = 1010kB / gzip 334kB）
-//
-// 本页只有 4 张图，按实际用到的类型精确取：
-//   ① 采集与解析趋势  → 两列 bar
-//   ② 岗位类型分布    → pie（环形，label 关掉了，所以不需要 LabelLayout）
-//   ③ 投递漏斗        → 横向 bar（不是 echarts 的 funnel 形状，原因见 initFunnelChart 注释）
-//   ④ 投递趋势        → 4 条 line（smooth）
-// 组件侧：grid/xAxis/yAxis 来自 GridComponent，tooltip 来自 TooltipComponent
-// （它内部会连带装上 axisPointer，所以漏斗图 tooltip 的 axisPointer:shadow 不用单独引），
-// legend 来自 LegendComponent。没引 TitleComponent —— 本页没有 title 配置项。
-//
-// 少引一个的表现是**图表白屏 / 渲染成空白 div**（控制台报 "Component xxx is used but not imported"），
-// 多引一个只是浪费体积。改这里必须回看截图，别只看 DOM 里有没有 canvas。
-// ───────────────────────────────────────────────────────────────────────────
 import * as echarts from 'echarts/core'
-import { BarChart, LineChart, PieChart } from 'echarts/charts'
+import { BarChart, LineChart } from 'echarts/charts'
 import { GridComponent, TooltipComponent, LegendComponent } from 'echarts/components'
 import { CanvasRenderer } from 'echarts/renderers'
 
 echarts.use([
   BarChart,
   LineChart,
-  PieChart,
   GridComponent,
   TooltipComponent,
   LegendComponent,
@@ -43,21 +27,19 @@ import {
   getParseStats,
   getCrawlSummary,
   getCrawlStats,
-  getJobTypeDistribution,
   getApplicationFunnel,
   getApplicationFunnelTrend,
   getApplicationWeeklyDigest
 } from '@/api/admin'
 import { getFreshnessStats } from '@/api/job'
+import JobDistribution from '@/components/admin/JobDistribution.vue'
 
 const loading = ref(true)
 const importing = ref(false)
 const showImport = ref(false)
 const importText = ref('')
 const trendRef = ref(null)
-const jobTypeRef = ref(null)
 let trendChart = null
-let jobTypeChart = null
 const chartDays = ref(7)
 
 // ---- T63：投递漏斗 / 趋势 / 周报 ----
@@ -145,59 +127,6 @@ const initTrendChart = (crawlData = [], parsedData = [], dateLabels = []) => {
         data: parsed,
         itemStyle: { color: '#10b981', borderRadius: [4, 4, 0, 0] },
         barMaxWidth: 28
-      }
-    ]
-  })
-}
-
-const initJobTypeChart = (data = []) => {
-  if (!jobTypeRef.value) return
-  jobTypeChart = echarts.init(jobTypeRef.value)
-  // T85-P2：分类一多（实测 9 类）外侧两行标签 + 底部横排图例必然互相压住。
-  // 改为「饼图左移 + 右侧垂直图例（名称+数值都在图例里）」：
-  // 图例每项独占一行，9 类 × ~22px ≈ 200px < 卡片高 240px，1440/1366 都放得下；
-  // 扇区不再画标签，数值细节由 tooltip 兜底。
-  const colors = ['#3b82f6', '#10b981', '#f97316', '#8b5cf6', '#06b6d4', '#ec4899', '#84cc16', '#f59e0b', '#6366f1', '#d4d4d4']
-  const isEmpty = data.length === 0
-  const chartData = isEmpty ? [{ name: '暂无数据', value: 1 }] : data
-  chartData.forEach((d, i) => { d.itemStyle = { color: colors[i % colors.length] } })
-  // 名称 → 数值映射，图例 formatter 用它把数值带进每一行；占位数据不带数值
-  const valueMap = {}
-  if (!isEmpty) chartData.forEach(d => { valueMap[d.name] = d.value })
-  jobTypeChart.setOption({
-    tooltip: {
-      trigger: 'item',
-      backgroundColor: '#fff',
-      borderColor: '#e7e5e4',
-      textStyle: { color: '#57534e', fontSize: 13 },
-      formatter: '{b}: {c} 个 ({d}%)'
-    },
-    legend: {
-      orient: 'vertical',
-      right: 6,
-      top: 'middle',
-      itemWidth: 10,
-      itemHeight: 10,
-      itemGap: 8,
-      textStyle: { color: '#57534e', fontSize: 12 },
-      formatter: (name) => {
-        const v = valueMap[name]
-        return v === undefined ? name : `${name}  ${v}`
-      }
-    },
-    series: [
-      {
-        type: 'pie',
-        radius: ['48%', '72%'],
-        center: ['32%', '50%'],
-        itemStyle: { borderRadius: 6, borderColor: '#fff', borderWidth: 2 },
-        label: { show: false },
-        labelLine: { show: false },
-        data: chartData,
-        emphasis: {
-          scaleSize: 6,
-          itemStyle: { shadowBlur: 10, shadowColor: 'rgba(0,0,0,0.08)' }
-        }
       }
     ]
   })
@@ -416,7 +345,6 @@ const dCls = (n) => (n > 0 ? 'delta--up' : n < 0 ? 'delta--down' : 'delta--flat'
 
 const handleResize = () => {
   trendChart?.resize()
-  jobTypeChart?.resize()
   funnelChart?.resize()
   funnelTrendChart?.resize()
 }
@@ -524,18 +452,6 @@ onMounted(async () => {
   // 趋势图表 - 默认7天
   await loadTrendChart(7)
 
-  // 岗位类型分布 - 真实数据
-  try {
-    const td = await getJobTypeDistribution()
-    if (td?.code === 200 && td.data) {
-      initJobTypeChart(td.data)
-    } else {
-      initJobTypeChart([])
-    }
-  } catch {
-    initJobTypeChart([])
-  }
-
   // T63：投递漏斗 / 趋势 / 周报。
   // 三个接口各自在 load 函数里 try 包住了，任一挂掉只让那一块显示"暂无数据"，
   // 不会把整个大盘拖成白屏。三个并发，不串行等。
@@ -552,7 +468,6 @@ watch([funnelDays, funnelGran], () => loadFunnelTrend())
 onBeforeUnmount(() => {
   window.removeEventListener('resize', handleResize)
   trendChart?.dispose()
-  jobTypeChart?.dispose()
   funnelChart?.dispose()
   funnelTrendChart?.dispose()
 })
@@ -719,18 +634,7 @@ onBeforeUnmount(() => {
         <div v-else ref="trendRef" class="chart"></div>
       </el-card>
 
-      <el-card class="chart-card" shadow="never">
-        <template #header>
-          <div class="chart-card__header">
-            <span class="chart-card__title">岗位类型分布</span>
-            <el-tag size="small" type="info">当前在招</el-tag>
-          </div>
-        </template>
-        <div v-if="loading" class="chart-placeholder">
-          <el-icon class="is-loading" :size="28" color="#d4d4d4"><Loading /></el-icon>
-        </div>
-        <div v-else ref="jobTypeRef" class="chart"></div>
-      </el-card>
+      <JobDistribution />
     </div>
 
     <!-- ==========================================================
@@ -1171,7 +1075,8 @@ onBeforeUnmount(() => {
 
 .dashboard__charts {
   display: grid;
-  grid-template-columns: 3fr 2fr;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  align-items: start;
   gap: 16px;
   margin-top: 24px;
 }

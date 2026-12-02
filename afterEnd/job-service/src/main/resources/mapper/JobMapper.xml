@@ -736,6 +736,14 @@
         ORDER BY value DESC
     </select>
 
+    <select id="countByIndustry" resultType="java.util.Map">
+        SELECT COALESCE(NULLIF(TRIM(industry), ''), '') AS name, COUNT(*) AS value
+        FROM job
+        WHERE status = 1
+        GROUP BY COALESCE(NULLIF(TRIM(industry), ''), '')
+        ORDER BY value DESC, name ASC
+    </select>
+
     <!-- 采集概况：一次查询算出前端大盘要的四个指标。
          successRate 取 spider_log 里 status=1 的占比——spider_log 只记已处理的
          URL（重复的直接跳过不落表），所以它反映的是"入库无异常率"。
