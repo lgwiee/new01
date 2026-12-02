@@ -190,6 +190,23 @@ export const uploadReleasePackage = (formData, onUploadProgress) =>
 export const rebuildReleaseManifest = (notes) =>
   request.post('/admin/release/manifest', { notes }, { timeout: 120000 })
 
+/**
+ * T243：全量覆盖下载页「附加下载」（`/downloads/latest.json` 里的 `extras`）。
+ *
+ * <p>为什么传整表而不是逐条增删：这份列表是有序的（页面按数组顺序渲染），
+ * 逐条接口在两个人同时编辑时会互相踩（各删一条，结果删了两条不同的）。
+ * 页面本来也是"改完所有条再点一次保存"，整表覆盖没有中间态。
+ *
+ * <p>发 `{ extras }` 而不是裸数组：留出以后加开关（比如"同时刷新页面缓存"）的位置。
+ * 后端两种形态都收。
+ *
+ * <p>校验失败是真 HTTP 400 + body.code=400，和 upload/manifest 一个口径。
+ * 也就是说：响应拦截器对"HTTP≥400 但带数字 code"的响应会 resolve，
+ * 调用方读 `res.message` 就能拿到那句具体原因（第几条、哪个字段）。
+ */
+export const saveReleaseExtras = (extras) =>
+  request.post('/admin/release/extras', { extras }, { timeout: 30000 })
+
 // ── T218：审计日志查询（对应 T217 的 GET /api/admin/audit-logs）─────────
 /**
  * 查询危险操作留痕。

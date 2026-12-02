@@ -114,6 +114,17 @@ public class ReleaseService {
 
     private static final Pattern SHA256_HEX = Pattern.compile("^[0-9a-f]{64}$");
 
+    /** T243：附加下载里 kind / name / note 的长度上限（够用就好，防一条脏数据把页面撑坏）。 */
+    private static final int MAX_EXTRA_KIND_LENGTH = 32;
+
+    private static final int MAX_EXTRA_NAME_LENGTH = 200;
+
+    private static final int MAX_EXTRA_NOTE_LENGTH = 500;
+
+    /** T243：url 允许的第二种形态（绝对地址）。站内形态由 {@code validateExtraUrl} 单独判。 */
+    private static final Pattern ABSOLUTE_HTTP_URL =
+            Pattern.compile("^https?://[^\\s/]+(/[^\\s]*)?$", Pattern.CASE_INSENSITIVE);
+
     private static final DateTimeFormatter BACKUP_STAMP = DateTimeFormatter.ofPattern("yyyyMMddHHmmss");
 
     /**
@@ -159,6 +170,16 @@ public class ReleaseService {
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("distDir", dist.toString());
         data.put("limits", limits());
+
+        // T243：附加下载（latest.json 的 extras）。
+        // 读失败只进 warnings，不影响这一屏的其他信息 —— 「下载页清单坏了」不该让管理员
+        // 连上传安装包的按钮都看不见。这也是为什么这里用宽松的 readWebManifestOrNull
+        // 而不是抛异常：概览是只读屏，坏数据应该被看见而不是把页面打成空白。
+        Path webManifestPath = settings.getWebManifest();
+        JsonNode webManifest = readWebManifestOrNull(webManifestPath, warnings);
+        data.put("webManifest", webManifestPath.toString());
+        data.put("webManifestFile", Files.isRegularFile(webManifestPath) ? fileInfo(webManifestPath) : null);
+        data.put("extras", extrasOf(webManifest, warnings));
 
         boolean exists = Files.isDirectory(dist);
         data.put("distExists", exists);
@@ -577,6 +598,357 @@ public class ReleaseService {
     }
 
     // ==================================================================
+    // 3b. 附加下载（T243）：latest.json 的 extras 字段
+    // ==================================================================
+
+    /**
+     * 当前「附加下载」列表（只读，容错）。
+     *
+     * <p>给管理员页面回显用：<b>坏条目也照实返回</b>（url 不见了、kind 是空的），
+     * 因为管理员的下一步通常是「把它改对」。把坏条目悄悄过滤掉，
+     * 页面就会显示"这里只有 1 条"，而磁盘上明明有 2 条 —— 改不对也查不出。
+     */
+    public List<Map<String, Object>> extras() {
+        return extrasOf(readWebManifestOrNull(settings.getWebManifest(), null), null);
+    }
+
+    /**
+     * 全量覆盖「附加下载」列表。
+     *
+     * <p>为什么是<b>整表覆盖</b>而不是逐条增删改：这份列表是**有序**的（页面上按顺序渲染），
+     * 逐条接口在并发下很容易出现"两个人各删一条，结果删了两条不同的"；
+     * 而且前端本来就是先把三条都编辑好再点一次保存。整表覆盖没有中间态。
+     *
+     * @param body       原始请求体：数组本身，或 {@code {"extras":[...]}}；null 视为清空
+     * @param operatorId 操作者 userId（审计日志）
+     */
+    public Map<String, Object> saveExtras(JsonNode body, Long operatorId) {
+        // 只接受**显式**的两种形态：数组本身，或 {"extras":[...]}。
+        // 刻意不把 null / {} 当成"清空"：清空是破坏性动作，必须由调用方明确写出来
+        // （`[]` 或 `{"extras":[]}`）。空 body 就清空的话，一个漏传 body 的客户端
+        // 会安静地把下载页上所有附加下载删掉。
+        if (body == null || body.isNull()) {
+            throw reject("请求体不能为空：清空请传 []，否则传 {extras:[{kind,name,url,size?,sha256?,note?}]}");
+        }
+        JsonNode list;
+        if (body.isArray()) {
+            list = body;
+        } else if (body.isObject()) {
+            if (!body.has("extras")) {
+                throw reject("请求体是对象时必须带 extras 字段（清空请传 [] 或 {\"extras\":[]}）");
+            }
+            list = body.get("extras");
+            if (list == null || list.isNull()) {
+                throw reject("extras 不能是 null：清空请传 []");
+            }
+        } else {
+            throw reject("请求体必须是数组或对象，收到：" + body.getNodeType());
+        }
+        if (!list.isArray()) {
+            throw reject("extras 必须是数组：[{kind,name,url,size?,sha256?,note?}]");
+        }
+
+        Path path = settings.getWebManifest();
+        JsonNode manifest = requireWebManifest(path);
+
+        ArrayNode normalized = normalizeExtras(list);
+        ObjectNode out = (ObjectNode) manifest.deepCopy();
+        // set 而不是 put：extras 已存在时会**留在原位置**（version/files 在前，extras 在后），
+        // 不会因为这次写入把文件字段顺序打乱 —— 这份文件是跨语言被读的，
+        // 顺序没有语义，但人一眼扫的时候位置变了会以为改了很多。
+        out.set("extras", normalized);
+
+        String json;
+        try {
+            json = objectMapper.writer(MANIFEST_PRETTY_PRINTER).writeValueAsString(out) + "\n";
+        } catch (Exception e) {
+            throw new IllegalStateException("序列化下载页清单失败：" + rootMessage(e), e);
+        }
+
+        String backupName = null;
+        try {
+            Path dir = path.getParent();
+            if (Files.isRegularFile(path)) {
+                backupName = nextBackupName(dir, path.getFileName().toString());
+                Files.copy(path, dir.resolve(backupName));
+            }
+            // 与全站写清单同一套：先落临时文件再原子改名。
+            // 这份文件正被 nginx 直出，绝不能出现"读到一半的半份 JSON"。
+            Path temp = Files.createTempFile(dir, ".latest-", ".json.part");
+            try {
+                Files.writeString(temp, json, StandardCharsets.UTF_8);
+                moveReplacing(temp, path);
+            } finally {
+                Files.deleteIfExists(temp);
+            }
+        } catch (IOException e) {
+            throw new IllegalStateException("写入下载页清单失败：" + rootMessage(e), e);
+        }
+
+        List<Map<String, Object>> saved = extrasOf(out, null);
+        log.info("附加下载已保存：operator={} 共 {} 条 [{}]，文件={} backup={}",
+                operatorLabel(operatorId), saved.size(),
+                saved.stream().map(m -> String.valueOf(m.get("kind"))).collect(Collectors.joining(",")),
+                path, backupName);
+
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("extras", saved);
+        data.put("count", saved.size());
+        data.put("webManifest", path.toString());
+        data.put("webManifestFile", fileInfo(path));
+        data.put("backupName", backupName);
+        data.put("message", saved.isEmpty()
+                ? "已清空附加下载（" + path.getFileName() + " 里 extras 为空数组）"
+                : "已保存 " + saved.size() + " 条附加下载");
+        return data;
+    }
+
+    /**
+     * 读下载页清单；不存在/不是对象/解析不了都返回 null 并往 {@code warnings} 里说一句。
+     *
+     * @param warnings 可为 null（不需要告警时）
+     */
+    private JsonNode readWebManifestOrNull(Path path, List<String> warnings) {
+        if (path == null) {
+            return null;
+        }
+        if (!Files.isRegularFile(path)) {
+            addWarning(warnings, "下载页清单不存在：" + path
+                    + "（「附加下载」要写进这份文件；检查 app.release.web-manifest 配置）");
+            return null;
+        }
+        try {
+            String text = Files.readString(path, StandardCharsets.UTF_8);
+            JsonNode node = objectMapper.readTree(text);
+            if (node == null || !node.isObject()) {
+                addWarning(warnings, "下载页清单不是一个 JSON 对象：" + path);
+                return null;
+            }
+            return node;
+        } catch (Exception e) {
+            addWarning(warnings, "下载页清单解析失败（" + rootMessage(e) + "）：" + path);
+            return null;
+        }
+    }
+
+    /**
+     * 写 extras 前必须拿到一份**能理解**的清单。
+     *
+     * <p>这里刻意比 {@link #readWebManifestOrNull} 严格：读不到就拒绝写。
+     * 理由很实在 —— 如果文件不存在还照写，会生成一份只有 {@code {"extras":[...]}} 的
+     * 残缺 JSON，下载页随即变成「清单不可用」；如果文件坏了还照写，等于拿一份我们没读懂的内容
+     * 覆盖掉它，管理员连原来有什么都找不回来。宁可 400，让人先去看一眼。
+     */
+    private JsonNode requireWebManifest(Path path) {
+        if (path == null || !Files.isRegularFile(path)) {
+            throw reject("下载页清单不存在：" + path
+                    + "。附加下载要写进这份文件，请先确认 app.release.web-manifest 指向正确"
+                    + "（或先手工放入一份 latest.json），再保存");
+        }
+        try {
+            JsonNode node = objectMapper.readTree(Files.readString(path, StandardCharsets.UTF_8));
+            if (node == null || !node.isObject()) {
+                throw reject("下载页清单不是一个 JSON 对象：" + path + "，拒绝覆盖");
+            }
+            return node;
+        } catch (IllegalArgumentException e) {
+            throw e;
+        } catch (Exception e) {
+            throw reject("下载页清单解析失败（" + rootMessage(e) + "）：" + path
+                    + "，拒绝覆盖 —— 先修好这份文件再保存附加下载");
+        }
+    }
+
+    /** 把清单里的 extras 转成页面要的扁平结构（坏条目也返回，见 {@link #extras()} 的说明）。 */
+    static List<Map<String, Object>> extrasOf(JsonNode manifest, List<String> warnings) {
+        List<Map<String, Object>> out = new ArrayList<>();
+        if (manifest == null) {
+            return out;
+        }
+        JsonNode arr = manifest.get("extras");
+        if (arr == null || arr.isNull()) {
+            return out;
+        }
+        if (!arr.isArray()) {
+            addWarning(warnings, "下载页清单里的 extras 不是数组，已忽略（页面不会渲染附加下载）");
+            return out;
+        }
+        int index = 0;
+        for (JsonNode item : arr) {
+            index++;
+            if (item == null || !item.isObject()) {
+                addWarning(warnings, "extras 第 " + index + " 条不是对象，已忽略");
+                continue;
+            }
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("kind", text(item, "kind"));
+            row.put("name", text(item, "name"));
+            row.put("url", text(item, "url"));
+            Long size = longOrNull(item.get("size"));
+            row.put("size", size);
+            row.put("sizeText", size == null ? "-" : humanSize(size));
+            String sha = text(item, "sha256");
+            row.put("sha256", sha);
+            row.put("sha256Prefix", prefix12(sha));
+            row.put("note", text(item, "note"));
+            out.add(row);
+        }
+        return out;
+    }
+
+    /**
+     * 校验并规范化一条条 extras。
+     *
+     * <p>校验口径与工单逐条对应，且每条失败都<b>指名第几条、错在哪</b>——
+     * 页面上只显示一句话，说不清位置等于让人逐条猜。
+     */
+    private ArrayNode normalizeExtras(JsonNode list) {
+        ArrayNode out = objectMapper.createArrayNode();
+        LinkedHashSet<String> kinds = new LinkedHashSet<>();
+        int index = 0;
+        for (JsonNode item : list) {
+            index++;
+            if (item == null || !item.isObject()) {
+                throw reject("第 " + index + " 条不是对象：需要 {kind,name,url,size?,sha256?,note?}");
+            }
+
+            String kind = trimToNull(text(item, "kind"));
+            if (kind == null) {
+                throw reject("第 " + index + " 条的 kind 不能为空（它是这条附加下载的唯一标识，如 mcp / mcp-wheel）");
+            }
+            if (kind.length() > MAX_EXTRA_KIND_LENGTH) {
+                throw reject("第 " + index + " 条的 kind 太长（" + kind.length() + " 字符，上限 "
+                        + MAX_EXTRA_KIND_LENGTH + "）：" + kind);
+            }
+            if (!kinds.add(kind)) {
+                throw reject("kind 重复：" + kind + "（每个 kind 只能有一条，否则前端按 kind 渲染会撞车）");
+            }
+
+            String name = trimToNull(text(item, "name"));
+            if (name == null) {
+                throw reject("第 " + index + " 条（kind=" + kind + "）的 name 不能为空");
+            }
+            if (name.length() > MAX_EXTRA_NAME_LENGTH) {
+                throw reject("第 " + index + " 条的 name 太长（" + name.length() + " 字符，上限 "
+                        + MAX_EXTRA_NAME_LENGTH + "）");
+            }
+
+            String url = trimToNull(text(item, "url"));
+            if (url == null) {
+                throw reject("第 " + index + " 条（kind=" + kind + "）的 url 不能为空");
+            }
+            validateExtraUrl(url, index, kind);
+
+            String sha = trimToNull(text(item, "sha256"));
+            if (sha != null) {
+                String lower = sha.toLowerCase(Locale.ROOT);
+                if (!SHA256_HEX.matcher(lower).matches()) {
+                    throw reject("第 " + index + " 条（kind=" + kind + "）的 sha256 不是 64 位十六进制：「"
+                            + sha + "」（长度 " + sha.length() + "）");
+                }
+                sha = lower;
+            }
+
+            Long size = longOrNull(item.get("size"));
+            if (size == null && item.hasNonNull("size")) {
+                throw reject("第 " + index + " 条（kind=" + kind + "）的 size 不是非负整数：「"
+                        + item.get("size").asText() + "」");
+            }
+
+            String note = trimToNull(text(item, "note"));
+            if (note != null && note.length() > MAX_EXTRA_NOTE_LENGTH) {
+                throw reject("第 " + index + " 条的 note 太长（" + note.length() + " 字符，上限 "
+                        + MAX_EXTRA_NOTE_LENGTH + "）");
+            }
+
+            ObjectNode node = out.addObject();
+            node.put("kind", kind);
+            node.put("name", name);
+            node.put("url", url);
+            if (size != null) {
+                node.put("size", size);
+            }
+            if (sha != null) {
+                node.put("sha256", sha);
+            }
+            if (note != null) {
+                node.put("note", note);
+            }
+        }
+        return out;
+    }
+
+    /**
+     * url 只接受两种形态：站内 {@code /downloads/} 下的路径，或 {@code http(s)://} 绝对地址。
+     *
+     * <p>为什么不接受任意站内路径（比如 {@code /api/admin/...}）：这个字段会被下载页直接
+     * 渲染成 {@code <a href>}，管理员填错一个值就等于给页面开了一个指向任意接口的链接。
+     * 限定在 {@code /downloads/} 下，越权面就收窄到"静态文件目录"。
+     *
+     * <p>{@code ..} 单独拦一道：{@code /downloads/../../etc/passwd} 形式仍然以
+     * {@code /downloads/} 开头，光靠前缀判断是拦不住的。
+     */
+    private void validateExtraUrl(String url, int index, String kind) {
+        String where = "第 " + index + " 条（kind=" + kind + "）的 url";
+        if (url.startsWith("/downloads/")) {
+            if (url.contains("..")) {
+                throw reject(where + " 不能包含 ..（站内路径不能跳出 /downloads/）：「" + url + "」");
+            }
+            return;
+        }
+        if (ABSOLUTE_HTTP_URL.matcher(url).matches()) {
+            return;
+        }
+        throw reject(where + " 必须是 /downloads/ 开头的站内路径或 http(s):// 绝对地址，收到：「"
+                + url + "」");
+    }
+
+    private static String trimToNull(String value) {
+        if (value == null) {
+            return null;
+        }
+        String trimmed = value.trim();
+        return trimmed.isEmpty() ? null : trimmed;
+    }
+
+    /** 数字或数字字符串 → 非负 long；不合法返回 null（调用方用 {@code hasNonNull} 区分"没给"和"给错了"）。 */
+    private static Long longOrNull(JsonNode node) {
+        if (node == null || node.isNull() || node.isMissingNode()) {
+            return null;
+        }
+        if (node.isIntegralNumber()) {
+            long value = node.asLong();
+            return value < 0 ? null : value;
+        }
+        if (node.isFloatingPointNumber()) {
+            double value = node.asDouble();
+            if (value < 0 || value != Math.floor(value) || value > Long.MAX_VALUE) {
+                return null;
+            }
+            return (long) value;
+        }
+        if (node.isTextual()) {
+            String raw = node.asText().trim();
+            if (raw.isEmpty()) {
+                return null;
+            }
+            try {
+                long value = Long.parseLong(raw);
+                return value < 0 ? null : value;
+            } catch (NumberFormatException e) {
+                return null;
+            }
+        }
+        return null;
+    }
+
+    private static void addWarning(List<String> warnings, String message) {
+        if (warnings != null) {
+            warnings.add(message);
+        }
+    }
+
+    // ==================================================================
     // dist 目录扫描
     // ==================================================================
 
@@ -925,11 +1297,16 @@ public class ReleaseService {
     }
 
     private String nextBackupName(Path dist) {
+        return nextBackupName(dist, MANIFEST_NAME);
+    }
+
+    /** 同上，但备份名前缀可指定（T243：下载页清单叫 latest.json，不能也备份成 version.json.bak-*）。 */
+    private String nextBackupName(Path dir, String fileName) {
         String stamp = OffsetDateTime.now().format(BACKUP_STAMP);
-        String candidate = MANIFEST_NAME + ".bak-" + stamp;
+        String candidate = fileName + ".bak-" + stamp;
         int seq = 1;
-        while (Files.exists(dist.resolve(candidate))) {
-            candidate = MANIFEST_NAME + ".bak-" + stamp + "-" + seq++;
+        while (Files.exists(dir.resolve(candidate))) {
+            candidate = fileName + ".bak-" + stamp + "-" + seq++;
         }
         return candidate;
     }

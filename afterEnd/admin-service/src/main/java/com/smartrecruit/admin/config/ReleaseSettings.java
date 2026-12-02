@@ -37,11 +37,29 @@ public class ReleaseSettings {
     /** 发布目录默认值。与 {@code 刷新发布清单.ps1} 的 -DistDir 默认值一致。 */
     private static final String DEFAULT_DIST_DIR = "E:\\TSG-UserTool\\dist";
 
+    /**
+     * 下载页清单（{@code latest.json}）的默认路径（T243）。
+     *
+     * <p><b>为什么它和 dist-dir 是两个东西，不能合并</b>：
+     * dist 里的 {@code version.json} 是<b>启动器</b>读的（{@code appUrl}/{@code runtimeUrl}/notes，
+     * 扁平结构）；{@code latest.json} 是<b>网页下载页</b>读的（{@code files[]} 数组，带 setup 推荐位）。
+     * 两份文件 schema 不同、消费者不同、维护者也不同 ——
+     * 后者一直由 {@code TSG-UserTool/installer/build-installer.ps1} 在发布 setup 时更新。
+     * 所以「附加下载」写进 latest.json，而重建清单仍然只写 dist 下的 version.json：
+     * <b>两条链路互不覆盖</b>，这也是 extras 不会因为重建清单而丢失的结构性原因。
+     *
+     * <p>默认值与 nginx 的 {@code location /downloads/ { alias E:/ds/downloads/; }} 对齐。
+     */
+    private static final String DEFAULT_WEB_MANIFEST = "E:\\ds\\downloads\\latest.json";
+
     private static final long DEFAULT_MAX_APP_SIZE_MB = 20L;
 
     private static final long DEFAULT_MAX_RUNTIME_SIZE_MB = 400L;
 
     private final Path distDir;
+
+    /** 网页下载页读的那份清单（T243：附加下载 extras 就写在这里）。 */
+    private final Path webManifest;
 
     private final long maxAppSizeMb;
 
@@ -50,20 +68,29 @@ public class ReleaseSettings {
     public ReleaseSettings(
             @Value("${app.release.dist-dir:}") String distDir,
             @Value("${app.release.max-app-size-mb:20}") long maxAppSizeMb,
-            @Value("${app.release.max-runtime-size-mb:400}") long maxRuntimeSizeMb) {
+            @Value("${app.release.max-runtime-size-mb:400}") long maxRuntimeSizeMb,
+            @Value("${app.release.web-manifest:}") String webManifest) {
         String effective = (distDir == null || distDir.isBlank()) ? DEFAULT_DIST_DIR : distDir.trim();
         this.distDir = Paths.get(effective).toAbsolutePath().normalize();
+        String effectiveWeb = (webManifest == null || webManifest.isBlank())
+                ? DEFAULT_WEB_MANIFEST : webManifest.trim();
+        this.webManifest = Paths.get(effectiveWeb).toAbsolutePath().normalize();
         this.maxAppSizeMb = positiveOr(maxAppSizeMb, DEFAULT_MAX_APP_SIZE_MB);
         this.maxRuntimeSizeMb = positiveOr(maxRuntimeSizeMb, DEFAULT_MAX_RUNTIME_SIZE_MB);
         // 启动时打一行：这是"配置到底生效了没有"唯一的证伪手段
         // （本项目踩过"环境变量名写错、静默不生效、以为在测降级其实打真实服务"的坑）。
-        log.info("发布管理：dist 目录 = {}，App 上限 = {} MB，Runtime 上限 = {} MB",
-                this.distDir, this.maxAppSizeMb, this.maxRuntimeSizeMb);
+        log.info("发布管理：dist 目录 = {}，下载页清单 = {}，App 上限 = {} MB，Runtime 上限 = {} MB",
+                this.distDir, this.webManifest, this.maxAppSizeMb, this.maxRuntimeSizeMb);
     }
 
     /** 发布物所在目录（已规范化为绝对路径）。 */
     public Path getDistDir() {
         return distDir;
+    }
+
+    /** 网页下载页读的清单文件（{@code latest.json}）的绝对路径。 */
+    public Path getWebManifest() {
+        return webManifest;
     }
 
     /** App 包大小上限（字节）。 */

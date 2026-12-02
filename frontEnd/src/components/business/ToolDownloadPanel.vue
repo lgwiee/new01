@@ -14,12 +14,17 @@ import { computed, onMounted, ref } from 'vue'
 //   现在：setup 存在 → 顶部渲染「推荐：一键安装」主卡；两个 zip 降级进可折叠的「手动安装」区。
 //   setup 缺失 / 字段不全 → 整张主卡不渲染（**绝不渲染空白卡**），页面退化成老样子。
 //   setup 是**可选**条目：它缺失不构成"清单不可用"，只有 app/runtime 缺失才报错（老规矩不变）。
+// T243：清单里多了可选的 extras[]（例如 MCP Server 安装包）。
+//   规则与 setup 一致：属于**可选**条目 —— 缺失/为空整块不渲染（绝不出现空卡片），
+//   条目字段不全就跳过并 console.warn，不能让一条脏数据把整页打成"清单不可用"。
 const MANIFEST_URL = '/downloads/latest.json'
 
 const manifest = ref(null)
 const errorMsg = ref('')
 const loading = ref(true)
 const copiedKey = ref('')
+const extraList = ref([])
+const copiedExtra = ref('')
 
 // T215：本机采集端协议握手。只判断"够不够新"，不读 /api/session/status
 // 那一大坨登录态字段（里面有 cookie 名、账号昵称，握手根本用不上）。
@@ -69,6 +74,50 @@ const pickFile = (kind) => {
 const setupFile = computed(() => pickFile('setup'))
 const appFile = computed(() => pickFile('app'))
 const runtimeFile = computed(() => pickFile('runtime'))
+
+// ── T243：附加下载 ────────────────────────────────────────────────
+//
+// 只认 {name,url} 有效的数据：url 要么是 /downloads/ 下的站内路径，要么是 http(s):// 绝对地址
+// （后端存之前已经这么校验过；这里是第二道，防的是有人手改 latest.json）。
+// 坏条目**跳过并 warn**，不抛错 —— 一条脏数据不该把整个下载页打掉。
+const isUsableExtra = (item) => {
+  if (!item || typeof item !== 'object') return false
+  if (typeof item.name !== 'string' || !item.name.trim()) return false
+  if (typeof item.url !== 'string' || !item.url.trim()) return false
+  return item.url.startsWith('/downloads/') || /^https?:\/\//i.test(item.url)
+}
+
+const extraBytes = (item) => {
+  const n = Number(item && item.size)
+  return Number.isFinite(n) && n > 0 ? n : 0
+}
+
+// 小文件用 KB 才有意义（20155 B 显示成 "0.0 MB" 等于没显示）
+const formatHumanSize = (bytes) => {
+  const n = Number(bytes)
+  if (!Number.isFinite(n) || n <= 0) return ''
+  if (n < 1024) return `${n} B`
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`
+  if (n < 1024 * 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)} MB`
+  return `${(n / 1024 / 1024 / 1024).toFixed(2)} GB`
+}
+
+const extraHash = (item) =>
+  (item && typeof item.sha256 === 'string' && /^[0-9a-f]{64}$/i.test(item.sha256) ? item.sha256 : '')
+
+// 用独立前缀，避免和 app/runtime/setup 的 copiedKey 撞车（kind 是同一个命名空间）
+const extraKeyOf = (item) => `extra:${item.kind || item.name}`
+
+const copyExtraHash = async (item) => {
+  if (!item) return
+  try {
+    await navigator.clipboard.writeText(item.sha256)
+    copiedExtra.value = extraKeyOf(item)
+    setTimeout(() => { copiedExtra.value = '' }, 2000)
+  } catch (e) {
+    // 剪贴板被拒时降级：哈希已经明文展示不出来，用户可以去清单里查
+  }
+}
 
 // 体积：优先 size（后端最早约定的字段，runtime 条目只有它），没有再退 bytes。
 // 两个字段不一致时**用 size**：它对应服务器上真正会被下载的那个文件
@@ -141,12 +190,22 @@ const loadManifest = async () => {
     const list = Array.isArray(data.files) ? data.files : []
     if (!isUsableFile(list.find((f) => f && f.kind === 'app'))) throw new Error('缺少可用的 app 条目')
     if (!isUsableFile(list.find((f) => f && f.kind === 'runtime'))) throw new Error('缺少可用的 runtime 条目')
-    // 注意：**不校验 setup** —— 它是可选条目。缺了/坏了只是不渲染主卡，页面照常给 zip。
+    // 注意：**不校验 setup / extras** —— 它们是可选条目。缺了/坏了只是不渲染那一块，页面照常给 zip。
     manifest.value = data
+
+    // T243：附加下载。extras 缺失 / 不是数组 → 空列表（模板整块 v-if 掉）。
+    // 过滤只做一次（在这里而不是 computed 里）：否则每次重渲染都会重复 warn。
+    const rawExtras = Array.isArray(data.extras) ? data.extras : []
+    extraList.value = rawExtras.filter((item, index) => {
+      if (isUsableExtra(item)) return true
+      console.warn(`[ToolDownloadPanel] 跳过第 ${index + 1} 条无效的 extras（需要 name 与 url）`, item)
+      return false
+    })
   } catch (e) {
     // 失败即失败：清空清单 + 给明确文案，页面不渲染任何下载按钮（避免给错版本）
     // 这里只放**技术原因**，人话标题交给模板（否则会出现"…请联系管理员。…请联系管理员"重复两遍）
     manifest.value = null
+    extraList.value = []
     errorMsg.value = `拉取 ${MANIFEST_URL} 失败：${(e && e.message) || '未知错误'}`
   } finally {
     loading.value = false
@@ -356,6 +415,47 @@ const kindLabel = (f) => {
           </p>
         </details>
       </template>
+    </section>
+
+    <!-- ③b T243：附加下载（MCP Server 等可选组件）。
+         extraList 为空 / 缺失时**整块 v-if 掉** —— 不留空卡片；坏条目已在脚本里跳过。 -->
+    <section v-if="!loading && !errorMsg && extraList.length" class="tool-dl__card">
+      <h3 class="tool-dl__title">附加下载</h3>
+      <p class="tool-dl__text">
+        这些是<b>可选</b>的附加组件，不属于上面的采集工具本体，按需单独下载安装。
+      </p>
+      <ul class="tool-dl__extras">
+        <li
+          v-for="(item, idx) in extraList"
+          :key="item.kind || item.url || idx"
+          class="tool-dl__extra"
+        >
+          <div class="tool-dl__extraMain">
+            <span class="tool-dl__extraName">{{ item.name }}</span>
+            <span v-if="item.note" class="tool-dl__extraNote">{{ item.note }}</span>
+          </div>
+          <div class="tool-dl__extraSide">
+            <span v-if="extraBytes(item)" class="tool-dl__extraSize">
+              {{ formatHumanSize(extraBytes(item)) }}
+            </span>
+            <button
+              v-if="extraHash(item)"
+              type="button"
+              class="tool-dl__copy"
+              @click="copyExtraHash(item)"
+            >
+              {{ copiedExtra === extraKeyOf(item) ? '已复制' : '复制 sha256' }}
+            </button>
+            <!-- 刻意**不写 download 属性**：extras 的 name 是给人看的标题（"TSG MCP Server 免安装包…"），
+                 不是文件名。写了 download 会让浏览器把它当落盘文件名，下出来一个没有 .zip 后缀的文件
+                 （T243 实测：suggestedFilename 变成"…（含 Windows_macOS 安装脚本）"）。
+                 不给 download，浏览器就用 URL 最后一段的真实文件名。 -->
+            <a class="tool-dl__btn tool-dl__btn--sm" :href="item.url">
+              下载
+            </a>
+          </div>
+        </li>
+      </ul>
     </section>
 
     <!-- ④ 怎么校验 sha256（有 setup 就把它排在最前） -->
@@ -713,6 +813,75 @@ const kindLabel = (f) => {
 .tool-dl__copy:hover {
   border-color: #f97316;
   color: #f97316;
+}
+
+/* T243：附加下载 —— 一行一条，左侧名称+说明，右侧体积/复制/下载。
+   手机上（≤560px）右侧自动换行到下一行，不做横向滚动。 */
+.tool-dl__extras {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.tool-dl__extra {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 14px;
+  border: 1px solid #f5f5f4;
+  background: #fafaf9;
+  border-radius: 10px;
+}
+
+.tool-dl__extraMain {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 200px;
+  flex: 1;
+}
+
+.tool-dl__extraName {
+  font-size: 13px;
+  font-weight: 600;
+  color: #18181b;
+  line-height: 1.5;
+}
+
+.tool-dl__extraNote {
+  font-size: 12px;
+  color: #a8a29e;
+  line-height: 1.5;
+}
+
+.tool-dl__extraSide {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.tool-dl__extraSize {
+  font-size: 12px;
+  color: #78716c;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 附加下载的按钮比主按钮小一号：它是可选路径，不该跟「立即下载」抢注意力 */
+.tool-dl__btn--sm {
+  padding: 6px 14px;
+  font-size: 12px;
+  border-radius: 8px;
+  box-shadow: none;
+}
+
+.tool-dl__btn--sm:hover {
+  box-shadow: 0 3px 10px rgba(249, 115, 22, 0.25);
 }
 
 .tool-dl__steps {

@@ -20,7 +20,7 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus/es/components/message/index.mjs'
 import { UploadFilled, Refresh, DocumentCopy, Box, Tickets } from '@element-plus/icons-vue'
-import { getReleaseOverview, uploadReleasePackage, rebuildReleaseManifest } from '@/api/admin'
+import { getReleaseOverview, uploadReleasePackage, rebuildReleaseManifest, saveReleaseExtras } from '@/api/admin'
 import { checkPackageFile } from '@/constants/release'
 
 const loading = ref(false)
@@ -34,6 +34,167 @@ const notes = ref('')
 const rebuilding = ref(false)
 const rebuildError = ref('')
 const rebuildResult = ref(null)
+
+// ── T243：附加下载（写进下载页的 latest.json，不是 dist 里的 version.json）─────
+//
+// 为什么这一块是「先改草稿、最后一次保存」，而不是每动一下就发请求：
+// 这份列表是有序的，整表覆盖是最不容易出错的语义（见 api/admin.js 的说明）。
+// 草稿态还有个好处 —— 删错了不用去翻备份，点「放弃未保存改动」就回来了。
+const extraDraft = ref([])
+const extraDirty = ref(false)
+const extraSaving = ref(false)
+const extraError = ref('')
+
+const emptyExtraForm = () => ({
+  kind: '', name: '', url: '/downloads/', size: '', sha256: '', note: ''
+})
+
+const extraDialog = reactive({
+  visible: false,
+  index: -1, // -1 = 新增
+  form: emptyExtraForm(),
+  error: ''
+})
+
+/** 后端返回的行 → 草稿行（size 统一成字符串，避免 input 里出现 null / 0 的歧义）。 */
+const toDraftRow = (row) => ({
+  kind: row?.kind || '',
+  name: row?.name || '',
+  url: row?.url || '',
+  size: row?.size === null || row?.size === undefined ? '' : String(row.size),
+  sha256: row?.sha256 || '',
+  note: row?.note || ''
+})
+
+/** 与后端同一套校验（后端才是权威；这里只是让错误在弹窗里当场出现，不用等一次往返）。 */
+function validateExtra (row) {
+  const kind = String(row.kind || '').trim()
+  if (!kind) return 'kind 不能为空（唯一标识，如 mcp / mcp-wheel）'
+  if (kind.length > 32) return 'kind 太长，上限 32 个字符'
+  const name = String(row.name || '').trim()
+  if (!name) return '名称不能为空'
+  if (name.length > 200) return '名称太长，上限 200 个字符'
+  const url = String(row.url || '').trim()
+  if (!url) return '链接不能为空'
+  if (url.startsWith('/downloads/')) {
+    if (url.includes('..')) return '站内链接不能包含 ..（不能跳出 /downloads/）'
+  } else if (!/^https?:\/\/[^\s]+$/i.test(url)) {
+    return '链接必须是 /downloads/ 开头的站内路径，或 http(s):// 绝对地址'
+  }
+  const sha = String(row.sha256 || '').trim()
+  if (sha && !/^[0-9a-f]{64}$/i.test(sha)) return 'sha256 必须是 64 位十六进制（可不填）'
+  const size = String(row.size ?? '').trim()
+  if (size && !/^\d+$/.test(size)) return '体积必须是非负整数（单位：字节，可不填）'
+  return ''
+}
+
+function openExtraDialog (index) {
+  extraDialog.index = typeof index === 'number' ? index : -1
+  extraDialog.form = index >= 0 && extraDraft.value[index]
+    ? { ...extraDraft.value[index] }
+    : emptyExtraForm()
+  extraDialog.error = ''
+  extraDialog.visible = true
+}
+
+function submitExtraDialog () {
+  const form = extraDialog.form
+  const problem = validateExtra(form)
+  if (problem) {
+    extraDialog.error = problem
+    return
+  }
+  // 同一份草稿里 kind 不许重复 —— 后端也会拒，但在这里说清"跟哪一条撞了"更有用
+  const clash = extraDraft.value.findIndex((row, i) =>
+    i !== extraDialog.index && String(row.kind || '').trim() === String(form.kind || '').trim())
+  if (clash >= 0) {
+    extraDialog.error = `kind「${String(form.kind).trim()}」已经用在第 ${clash + 1} 条上了，换一个`
+    return
+  }
+
+  const next = toDraftRow({
+    ...form,
+    kind: String(form.kind).trim(),
+    name: String(form.name).trim(),
+    url: String(form.url).trim(),
+    sha256: String(form.sha256 || '').trim().toLowerCase(),
+    size: String(form.size ?? '').trim(),
+    note: String(form.note || '').trim()
+  })
+  const rows = [...extraDraft.value]
+  if (extraDialog.index >= 0) {
+    rows[extraDialog.index] = next
+  } else {
+    rows.push(next)
+  }
+  extraDraft.value = rows
+  extraDirty.value = true
+  extraDialog.visible = false
+}
+
+function removeExtra (index) {
+  const row = extraDraft.value[index]
+  extraDraft.value = extraDraft.value.filter((_, i) => i !== index)
+  extraDirty.value = true
+  ElMessage.info(`已从草稿里移除「${row?.name || row?.kind || '未命名'}」，点「保存并生效」才真正写入`)
+}
+
+function resetExtraDraft () {
+  extraDraft.value = (overview.value?.extras || []).map(toDraftRow)
+  extraDirty.value = false
+  extraError.value = ''
+}
+
+/** 草稿 → 请求体：空字段**不传**（后端把空字符串当"没给"，不传比传空更干净）。 */
+function extraPayload () {
+  return extraDraft.value.map((row) => {
+    const item = {
+      kind: String(row.kind).trim(),
+      name: String(row.name).trim(),
+      url: String(row.url).trim()
+    }
+    const size = String(row.size ?? '').trim()
+    if (size) item.size = Number(size)
+    const sha = String(row.sha256 || '').trim()
+    if (sha) item.sha256 = sha.toLowerCase()
+    const note = String(row.note || '').trim()
+    if (note) item.note = note
+    return item
+  })
+}
+
+async function saveExtras () {
+  extraSaving.value = true
+  extraError.value = ''
+  try {
+    const rows = extraDraft.value
+    for (let i = 0; i < rows.length; i++) {
+      const problem = validateExtra(rows[i])
+      if (problem) {
+        extraError.value = `第 ${i + 1} 条：${problem}`
+        ElMessage.error(extraError.value)
+        return
+      }
+    }
+    const res = await saveReleaseExtras(extraPayload())
+    if (res && res.code === 200) {
+      extraDirty.value = false
+      ElMessage.success(res.data?.message || '附加下载已保存')
+      // 用服务端回显覆盖草稿：它已经把 kind/name 去空格、sha256 转小写、空字段剔掉了，
+      // 让页面显示的和磁盘上的一致，避免"页面看着是这样、curl 出来是那样"。
+      extraDraft.value = (res.data?.extras || []).map(toDraftRow)
+      await load()
+    } else {
+      extraError.value = res?.message || '保存失败（服务端未给出原因）'
+      ElMessage.error(extraError.value)
+    }
+  } catch (e) {
+    extraError.value = e?.response?.data?.message || e?.message || '保存失败'
+    ElMessage.error(extraError.value)
+  } finally {
+    extraSaving.value = false
+  }
+}
 
 const emptyUploadState = () => ({
   file: null, uploading: false, percent: 0, result: null, error: '', errorTitle: ''
@@ -123,6 +284,11 @@ async function load () {
     const res = await getReleaseOverview()
     if (res && res.code === 200) {
       overview.value = res.data
+      // 有未保存的改动就别拿服务端数据盖掉它 —— 点一下「刷新」把手打的几条冲没了，
+      // 是这类页面最招人骂的行为。想重新拉，先点「放弃未保存改动」。
+      if (!extraDirty.value) {
+        extraDraft.value = (res.data?.extras || []).map(toDraftRow)
+      }
     } else {
       loadError.value = res?.message || '接口未返回数据，或当前身份无权访问 /api/admin/release'
     }
@@ -475,6 +641,146 @@ onMounted(load)
       />
     </div>
 
+    <!-- ③b T243：附加下载（写进下载页的 latest.json，不是 dist 里的 version.json） -->
+    <div class="release-manager__card">
+      <div class="release-manager__cardTitle">
+        <el-icon><DocumentCopy /></el-icon>
+        附加下载
+        <span class="release-manager__cardHint">
+          写进 <code>{{ overview?.webManifest || 'latest.json' }}</code>
+        </span>
+      </div>
+
+      <p class="release-manager__note">
+        MCP Server 这类<b>不属于 App / Runtime / Setup</b> 的安装包放这里，会显示在用户端下载页的
+        「附加下载」区块。
+        <b>换版本只改这里的链接，不用重新构建前端</b>——下载页每次打开都重新拉这份清单。
+      </p>
+
+      <el-table
+        :data="extraDraft"
+        size="small"
+        :border="false"
+        empty-text="还没有附加下载。点下面的「新增一条」"
+      >
+        <el-table-column prop="name" label="名称" min-width="220" show-overflow-tooltip>
+          <template #default="{ row }">
+            {{ row.name || '（未命名）' }}
+            <div v-if="row.note" class="release-manager__extraNote">{{ row.note }}</div>
+          </template>
+        </el-table-column>
+        <el-table-column prop="kind" label="kind" width="110">
+          <template #default="{ row }">
+            <code class="release-manager__shaCell">{{ row.kind || '-' }}</code>
+          </template>
+        </el-table-column>
+        <el-table-column prop="url" label="链接" min-width="240" show-overflow-tooltip>
+          <template #default="{ row }">
+            <code class="release-manager__shaCell">{{ row.url || '-' }}</code>
+          </template>
+        </el-table-column>
+        <el-table-column label="体积" width="100">
+          <template #default="{ row }">
+            {{ row.size === '' || row.size === null ? '-' : formatSize(Number(row.size)) }}
+          </template>
+        </el-table-column>
+        <el-table-column label="sha256" width="140">
+          <template #default="{ row }">
+            <code class="release-manager__shaCell">{{ row.sha256 ? shortSha(row.sha256) : '-' }}</code>
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" width="130" fixed="right">
+          <template #default="{ $index }">
+            <el-button text size="small" @click="openExtraDialog($index)">编辑</el-button>
+            <el-button text size="small" type="danger" @click="removeExtra($index)">删除</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+
+      <div class="release-manager__actions">
+        <el-button :icon="DocumentCopy" @click="openExtraDialog(-1)">新增一条</el-button>
+        <el-button
+          type="primary"
+          :loading="extraSaving"
+          :disabled="!extraDirty"
+          @click="saveExtras"
+        >
+          保存并生效
+        </el-button>
+        <el-button v-if="extraDirty" text @click="resetExtraDraft">放弃未保存改动</el-button>
+        <span v-if="extraDirty" class="release-manager__dirty">有未保存的改动（还没写进清单）</span>
+        <span v-else class="release-manager__hint">
+          保存时会先把旧清单备份成 <code>latest.json.bak-时间戳</code>
+        </span>
+      </div>
+
+      <el-alert
+        v-if="extraError"
+        class="release-manager__result"
+        type="error"
+        :closable="false"
+        show-icon
+        title="保存失败"
+        :description="extraError"
+      />
+
+      <el-dialog
+        v-model="extraDialog.visible"
+        :title="extraDialog.index >= 0 ? '编辑附加下载' : '新增附加下载'"
+        width="600px"
+        append-to-body
+      >
+        <el-form label-width="86px" label-position="right">
+          <el-form-item label="kind" required>
+            <el-input v-model="extraDialog.form.kind" placeholder="唯一标识，如 mcp / mcp-wheel" />
+          </el-form-item>
+          <el-form-item label="名称" required>
+            <el-input v-model="extraDialog.form.name" placeholder="下载页上显示的名字" />
+          </el-form-item>
+          <el-form-item label="链接" required>
+            <el-input
+              v-model="extraDialog.form.url"
+              placeholder="/downloads/xxx.zip 或 https://example.com/xxx.zip"
+            />
+            <div class="release-manager__fieldHint">
+              只接受 <code>/downloads/</code> 下的站内路径，或 <code>http(s)://</code> 绝对地址
+            </div>
+          </el-form-item>
+          <el-form-item label="体积">
+            <el-input v-model="extraDialog.form.size" placeholder="字节数，可空" />
+            <div class="release-manager__fieldHint">可空。填了就显示在下载页上（例：20155）</div>
+          </el-form-item>
+          <el-form-item label="sha256">
+            <el-input v-model="extraDialog.form.sha256" placeholder="64 位十六进制，可空" />
+            <div class="release-manager__fieldHint">可空。给了就必须是 64 位十六进制，下载页会显示复制按钮</div>
+          </el-form-item>
+          <el-form-item label="说明">
+            <el-input
+              v-model="extraDialog.form.note"
+              type="textarea"
+              :rows="2"
+              maxlength="200"
+              show-word-limit
+              placeholder="一句话说明，可空（例：解压后跑 install-mcp.ps1）"
+            />
+          </el-form-item>
+        </el-form>
+        <el-alert
+          v-if="extraDialog.error"
+          type="error"
+          :closable="false"
+          show-icon
+          :title="extraDialog.error"
+        />
+        <template #footer>
+          <el-button @click="extraDialog.visible = false">取消</el-button>
+          <el-button type="primary" @click="submitExtraDialog">
+            {{ extraDialog.index >= 0 ? '保存到草稿' : '添加到草稿' }}
+          </el-button>
+        </template>
+      </el-dialog>
+    </div>
+
     <!-- ④ 历史记录 -->
     <div class="release-manager__card release-manager__card--table">
       <div class="release-manager__cardTitle">
@@ -732,6 +1038,48 @@ onMounted(load)
 .release-manager__hint {
   font-size: 12px;
   color: #a8a29e;
+}
+
+.release-manager__hint code,
+.release-manager__note code,
+.release-manager__fieldHint code {
+  background: #f5f5f4;
+  border-radius: 4px;
+  padding: 1px 5px;
+  font-size: 12px;
+  color: #57534e;
+}
+
+/* T243：附加下载区块的说明文字 —— 这段是工单要求的"换版本只改链接"，要看得清 */
+.release-manager__note {
+  margin: -4px 0 14px;
+  padding: 10px 12px;
+  background: #fafaf9;
+  border: 1px solid #f5f5f4;
+  border-radius: 8px;
+  font-size: 12px;
+  color: #57534e;
+  line-height: 1.7;
+}
+
+.release-manager__extraNote {
+  margin-top: 2px;
+  font-size: 12px;
+  color: #a8a29e;
+  line-height: 1.5;
+}
+
+.release-manager__dirty {
+  font-size: 12px;
+  font-weight: 600;
+  color: #ea580c;
+}
+
+.release-manager__fieldHint {
+  margin-top: 4px;
+  font-size: 12px;
+  color: #a8a29e;
+  line-height: 1.5;
 }
 
 .release-manager__shaCell {

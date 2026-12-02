@@ -1,5 +1,6 @@
 package com.smartrecruit.admin.controller;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.smartrecruit.admin.service.ReleaseService;
 import com.smartrecruit.common.result.Result;
 import com.smartrecruit.common.security.TokenAuth;
@@ -22,11 +23,12 @@ import java.util.Map;
 /**
  * 发布管理（T128）：让"更新安装包"这件事不需要命令行。
  *
- * <p>三个端点：
+ * <p>四个端点：
  * <ul>
  *   <li>{@code GET  /api/admin/release} —— 当前 version.json + dist 里的包列表；</li>
  *   <li>{@code POST /api/admin/release/upload} —— multipart（{@code kind=app|runtime} + {@code file}）；</li>
- *   <li>{@code POST /api/admin/release/manifest} —— 依据现有包重写 version.json（等价于脚本 -Apply）。</li>
+ *   <li>{@code POST /api/admin/release/manifest} —— 依据现有包重写 version.json（等价于脚本 -Apply）；</li>
+ *   <li>{@code POST /api/admin/release/extras} —— T243：全量覆盖下载页 latest.json 里的 extras。</li>
  * </ul>
  *
  * <p><b>安全</b>：整组端点挂在 {@code /api/admin/**} 下，由 {@code SecurityConfig} 注册的
@@ -97,6 +99,34 @@ public class ReleaseController {
                     releaseService.rebuildManifest(notes == null ? null : String.valueOf(notes), operator)));
         } catch (IllegalArgumentException e) {
             log.warn("重建发布清单失败：operator={}，原因={}", operator, e.getMessage());
+            return ResponseEntity.status(HttpStatus.BAD_REQUEST)
+                    .body(Result.error(HttpStatus.BAD_REQUEST.value(), e.getMessage()));
+        }
+    }
+
+    /**
+     * T243：全量覆盖「附加下载」（下载页 {@code /downloads/latest.json} 里的 {@code extras}）。
+     *
+     * <p>body 两种形态都收：裸数组 {@code [{kind,name,url,...}]}，或 {@code {"extras":[...]}}。
+     * 前端发后者（留出以后加开关的位置），裸数组是为了 {@code curl} 手调时少写一层括号 ——
+     * 两种都由 Service 归一。
+     *
+     * <p>空数组 {@code []}（或 {@code {"extras":[]}}）= 清空：下载页会把整块「附加下载」收起来
+     * （不是渲染空卡片）。但<b>空 body / {@code {}} 不算清空</b> —— 那是 400：
+     * 清空是破坏性动作，必须由调用方明确写出来，不能让漏传 body 的客户端悄悄删光。
+     *
+     * <p>校验失败仍然返回**真 HTTP 400** + 那句具体原因（第几条、哪个字段、收到的是什么），
+     * 口径与 upload/manifest 一致。
+     */
+    @PostMapping("/extras")
+    public ResponseEntity<Result<Map<String, Object>>> saveExtras(
+            @RequestBody(required = false) JsonNode body,
+            @RequestHeader(value = JwtUtils.HEADER_NAME, required = false) String authorization) {
+        Long operator = TokenAuth.userId(authorization);
+        try {
+            return ResponseEntity.ok(Result.success(releaseService.saveExtras(body, operator)));
+        } catch (IllegalArgumentException e) {
+            log.warn("保存附加下载失败：operator={}，原因={}", operator, e.getMessage());
             return ResponseEntity.status(HttpStatus.BAD_REQUEST)
                     .body(Result.error(HttpStatus.BAD_REQUEST.value(), e.getMessage()));
         }

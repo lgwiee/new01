@@ -51,6 +51,22 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class ReleaseServiceTest {
 
+    /**
+     * 下载页清单（{@code latest.json}）的真实形状：顶层 version/minRuntime/recommended +
+     * files[]（含 setup 推荐位）+ extras[]。T243 的写入必须只碰 extras，
+     * 其余字段逐字保留 —— 这份文件是下载页唯一的数据来源。
+     */
+    private static final String WEB_MANIFEST_BASE = "{\n"
+            + "  \"version\": \"1.3.5\",\n"
+            + "  \"minRuntime\": \"1.2.2\",\n"
+            + "  \"recommended\": \"setup\",\n"
+            + "  \"files\": [\n"
+            + "    {\"kind\": \"app\", \"name\": \"a.zip\", \"url\": \"/downloads/a.zip\","
+            + " \"size\": 387994, \"sha256\": \"a7e27a8c12992bee1d9b815ddf666d94691bc1f47f00c8b51c920a4fbd365950\"}\n"
+            + "  ],\n"
+            + "  \"extras\": []\n"
+            + "}\n";
+
     @TempDir
     Path dist;
 
@@ -60,8 +76,12 @@ class ReleaseServiceTest {
 
     @BeforeEach
     void setUp() {
-        // maxApp=20MB / maxRuntime=400MB —— 与 application.yaml 一致
-        service = new ReleaseService(new ReleaseSettings(dist.toString(), 20, 400), new ObjectMapper());
+        // maxApp=20MB / maxRuntime=400MB —— 与 application.yaml 一致。
+        // T243：web-manifest 显式指到临时目录里的 latest.json —— 绝不能落到
+        // E:\ds\downloads\latest.json（那份文件正被 8088 直出给用户下载页）。
+        service = new ReleaseService(
+                new ReleaseSettings(dist.toString(), 20, 400, dist.resolve("latest.json").toString()),
+                new ObjectMapper());
     }
 
     // ── 1. 假 zip ────────────────────────────────────────────────────
@@ -441,14 +461,198 @@ class ReleaseServiceTest {
     @DisplayName("概览：目录不存在时给一句人话，而不是抛异常")
     void overviewOnMissingDirIsSoftFailure() {
         ReleaseService missing = new ReleaseService(
-                new ReleaseSettings(dist.resolve("not-here").toString(), 20, 400), new ObjectMapper());
+                new ReleaseSettings(dist.resolve("not-here").toString(), 20, 400,
+                        dist.resolve("not-here/latest.json").toString()),
+                new ObjectMapper());
         Map<String, Object> res = missing.overview();
         assertEquals(Boolean.FALSE, res.get("distExists"));
         assertNull(res.get("manifest"));
         assertTrue(join(res.get("warnings")).contains("发布目录不存在"));
     }
 
-    // ── 7. 纯函数 ───────────────────────────────────────────────────
+    // ── 7. 附加下载（T243） ──────────────────────────────────────────
+
+    @Test
+    @DisplayName("附加下载：写入成功且不动 version/files，sha256 归一为小写，备份生成")
+    void saveExtrasWritesAndKeepsOtherFields() throws IOException {
+        seedWebManifest(WEB_MANIFEST_BASE);
+
+        String body = "[{\"kind\":\" mcp \",\"name\":\" TSG MCP Server 免安装包 \","
+                + "\"url\":\"/downloads/tsg-mcp-1.0.0.zip\",\"size\":20155,"
+                + "\"sha256\":\"86B48EAC41F82F0D33B17B9D88D0A1B427BC80046AA5784F4102AFBEEA809B23\","
+                + "\"note\":\"解压后跑 install-mcp.ps1\"},"
+                + "{\"kind\":\"mcp-wheel\",\"name\":\"whl\",\"url\":\"https://example.com/tsg-1.0.0.whl\"}]";
+
+        Map<String, Object> res = service.saveExtras(json(body), 54L);
+        assertEquals(2, res.get("count"), "应保存 2 条");
+        assertTrue(String.valueOf(res.get("message")).contains("已保存 2 条"), "回给页面的话：" + res.get("message"));
+        assertNotNull(res.get("backupName"), "改已有清单必须先备份");
+
+        JsonNode written = readWebManifest();
+        // ① 别的字段一个都不能丢（下载页读的就是它们）
+        assertEquals("1.3.5", written.path("version").asText(), "version 不能被附加下载改掉");
+        assertEquals("1.2.2", written.path("minRuntime").asText());
+        assertEquals("setup", written.path("recommended").asText());
+        assertEquals("app", written.path("files").get(0).path("kind").asText(), "files 必须原样保留");
+        assertTrue(written.path("files").get(0).path("sha256").asText()
+                .startsWith("a7e27a8c"), "files[0].sha256 不许被动");
+
+        // ② extras 的规范化：kind/name 去掉首尾空格、sha256 转小写、可选字段缺就不写空值
+        JsonNode extras = written.path("extras");
+        assertEquals(2, extras.size());
+        assertEquals("mcp", extras.get(0).path("kind").asText());
+        assertEquals("TSG MCP Server 免安装包", extras.get(0).path("name").asText());
+        assertEquals(20155L, extras.get(0).path("size").asLong());
+        assertEquals("86b48eac41f82f0d33b17b9d88d0a1b427bc80046aa5784f4102afbeea809b23",
+                extras.get(0).path("sha256").asText(), "sha256 统一小写，避免前端大小写比对口径不一致");
+        assertEquals("mcp-wheel", extras.get(1).path("kind").asText());
+        assertTrue(extras.get(1).path("sha256").isMissingNode(), "没给 sha256 就不要写空字符串");
+        assertTrue(extras.get(1).path("size").isMissingNode(), "没给 size 就不要写 0");
+
+        // ③ 临时文件不能留在 dist 里（nginx 直接对外，.part 会被当成真文件下载到）
+        assertTrue(partFiles().isEmpty(), ".part 残留：" + partFiles());
+    }
+
+    @Test
+    @DisplayName("附加下载：坏 URL 拒绝 —— 站内但跳出 /downloads、非 http(s)、相对路径都不行")
+    void saveExtrasRejectsBadUrl() throws IOException {
+        seedWebManifest(WEB_MANIFEST_BASE);
+        String before = Files.readString(dist.resolve("latest.json"), StandardCharsets.UTF_8);
+
+        for (String bad : new String[]{
+                "/etc/passwd",                       // 站内但不在 /downloads 下
+                "/downloads/../../secret.txt",       // 前缀合法，实际跳出目录
+                "ftp://example.com/a.zip",           // 非 http(s)
+                "downloads/a.zip",                   // 相对路径
+                "javascript:alert(1)"}) {            // 会被渲染成 <a href> 的东西
+            IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                    () -> service.saveExtras(json("[{\"kind\":\"mcp\",\"name\":\"n\",\"url\":\"" + bad + "\"}]"), 54L),
+                    "这个 url 必须被拒：" + bad);
+            assertTrue(e.getMessage().contains("url"), "原因里要点名 url，实际：" + e.getMessage());
+        }
+
+        assertEquals(before, Files.readString(dist.resolve("latest.json"), StandardCharsets.UTF_8),
+                "被拒之后清单必须一个字节都没动");
+    }
+
+    @Test
+    @DisplayName("附加下载：坏 sha256 拒绝（长度 / 非十六进制），并报出收到的是什么")
+    void saveExtrasRejectsBadSha256() throws IOException {
+        seedWebManifest(WEB_MANIFEST_BASE);
+
+        for (String bad : new String[]{"abc123", "86b48eac41f82f0d33b17b9d88d0a1b4", "z".repeat(64)}) {
+            IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                    () -> service.saveExtras(json("[{\"kind\":\"mcp\",\"name\":\"n\","
+                            + "\"url\":\"/downloads/a.zip\",\"sha256\":\"" + bad + "\"}]"), 54L));
+            assertTrue(e.getMessage().contains("sha256"), "实际原因：" + e.getMessage());
+            assertTrue(e.getMessage().contains("64 位"), "要说清正确格式，实际：" + e.getMessage());
+        }
+    }
+
+    @Test
+    @DisplayName("附加下载：kind 空 / 重复、name 空 都拒绝（前端的 key 依赖 kind 唯一）")
+    void saveExtrasRejectsBadKindAndName() throws IOException {
+        seedWebManifest(WEB_MANIFEST_BASE);
+
+        IllegalArgumentException noKind = assertThrows(IllegalArgumentException.class,
+                () -> service.saveExtras(json("[{\"kind\":\"  \",\"name\":\"n\",\"url\":\"/downloads/a.zip\"}]"), 54L));
+        assertTrue(noKind.getMessage().contains("kind 不能为空"), "实际：" + noKind.getMessage());
+
+        IllegalArgumentException dup = assertThrows(IllegalArgumentException.class,
+                () -> service.saveExtras(json("[{\"kind\":\"mcp\",\"name\":\"a\",\"url\":\"/downloads/a.zip\"},"
+                        + "{\"kind\":\"mcp\",\"name\":\"b\",\"url\":\"/downloads/b.zip\"}]"), 54L));
+        assertTrue(dup.getMessage().contains("kind 重复"), "实际：" + dup.getMessage());
+
+        IllegalArgumentException noName = assertThrows(IllegalArgumentException.class,
+                () -> service.saveExtras(json("[{\"kind\":\"mcp\",\"name\":\"\",\"url\":\"/downloads/a.zip\"}]"), 54L));
+        assertTrue(noName.getMessage().contains("name 不能为空"), "实际：" + noName.getMessage());
+    }
+
+    @Test
+    @DisplayName("附加下载：空数组 = 清空（不是把 extras 字段删掉，页面据此收起整块）")
+    void saveExtrasClearsWithEmptyArray() throws IOException {
+        seedWebManifest(WEB_MANIFEST_BASE.replace("\"extras\": []",
+                "\"extras\": [{\"kind\":\"mcp\",\"name\":\"n\",\"url\":\"/downloads/a.zip\"}]"));
+
+        Map<String, Object> res = service.saveExtras(json("[]"), 54L);
+        assertEquals(0, res.get("count"));
+        assertTrue(String.valueOf(res.get("message")).contains("已清空"), "实际：" + res.get("message"));
+
+        JsonNode written = readWebManifest();
+        assertTrue(written.path("extras").isArray(), "extras 仍然存在，只是空数组");
+        assertEquals(0, written.path("extras").size());
+        assertEquals("1.3.5", written.path("version").asText(), "清空也不能连带删掉别的字段");
+    }
+
+    @Test
+    @DisplayName("附加下载：清单不存在 → 拒绝且**不创建**文件（否则下载页会变成「清单不可用」）")
+    void saveExtrasRefusesWhenWebManifestMissing() {
+        ReleaseService noManifest = new ReleaseService(
+                new ReleaseSettings(dist.toString(), 20, 400, dist.resolve("nope/latest.json").toString()),
+                new ObjectMapper());
+
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> noManifest.saveExtras(json("[{\"kind\":\"mcp\",\"name\":\"n\",\"url\":\"/downloads/a.zip\"}]"), 54L));
+        assertTrue(e.getMessage().contains("下载页清单不存在"), "实际：" + e.getMessage());
+        assertFalse(Files.exists(dist.resolve("nope/latest.json")),
+                "写不出来就别写 —— 半份清单比没有更糟");
+    }
+
+    @Test
+    @DisplayName("附加下载：空 body / {} 不算清空 —— 拒绝，避免漏传 body 把列表删光")
+    void saveExtrasRefusesEmptyBody() throws IOException {
+        seedWebManifest(WEB_MANIFEST_BASE.replace("\"extras\": []",
+                "\"extras\": [{\"kind\":\"mcp\",\"name\":\"n\",\"url\":\"/downloads/a.zip\"}]"));
+        String before = Files.readString(dist.resolve("latest.json"), StandardCharsets.UTF_8);
+
+        IllegalArgumentException nullBody = assertThrows(IllegalArgumentException.class,
+                () -> service.saveExtras(null, 54L));
+        assertTrue(nullBody.getMessage().contains("请求体不能为空"), "实际：" + nullBody.getMessage());
+
+        IllegalArgumentException emptyObject = assertThrows(IllegalArgumentException.class,
+                () -> service.saveExtras(json("{}"), 54L));
+        assertTrue(emptyObject.getMessage().contains("必须带 extras 字段"), "实际：" + emptyObject.getMessage());
+
+        assertEquals(before, Files.readString(dist.resolve("latest.json"), StandardCharsets.UTF_8),
+                "两种拒绝都不能动文件");
+    }
+
+    @Test
+    @DisplayName("附加下载：重建 version.json 之后 extras 仍在（两条链路互不覆盖）")
+    void rebuildManifestKeepsExtras() throws IOException {
+        seedApp("1.2.4");
+        seedRuntime("1.2.2");
+        seedWebManifest(WEB_MANIFEST_BASE.replace("\"extras\": []",
+                "\"extras\": [{\"kind\":\"mcp\",\"name\":\"MCP 免安装包\","
+                        + "\"url\":\"/downloads/tsg-mcp-1.0.0.zip\",\"size\":20155}]"));
+        String webBefore = Files.readString(dist.resolve("latest.json"), StandardCharsets.UTF_8);
+
+        service.rebuildManifest("T243 验收：重建一次", 54L);
+
+        String webAfter = Files.readString(dist.resolve("latest.json"), StandardCharsets.UTF_8);
+        assertEquals(webBefore, webAfter, "重建清单只该写 version.json，latest.json 一个字节都不该变");
+        JsonNode web = readWebManifest();
+        assertEquals(1, web.path("extras").size());
+        assertEquals("mcp", web.path("extras").get(0).path("kind").asText());
+        // 顺带证明 version.json 也真的写出来了（不是"什么都没发生"）
+        assertTrue(Files.readString(dist.resolve("version.json"), StandardCharsets.UTF_8).contains("\"version\": \"1.2.4\""));
+    }
+
+    @Test
+    @DisplayName("附加下载：extras 被写成非数组 / 混进非对象条目 → 概览给告警但不崩")
+    void overviewToleratesBrokenExtras() throws IOException {
+        seedWebManifest("{\"version\":\"1.3.5\",\"extras\":\"oops\"}");
+        Map<String, Object> res = service.overview();
+        assertEquals(0, ((List<?>) res.get("extras")).size());
+        assertTrue(join(res.get("warnings")).contains("extras 不是数组"), "实际告警：" + res.get("warnings"));
+
+        seedWebManifest("{\"version\":\"1.3.5\",\"extras\":[{\"kind\":\"mcp\",\"name\":\"n\",\"url\":\"/downloads/a.zip\"},7]}");
+        Map<String, Object> res2 = service.overview();
+        assertEquals(1, ((List<?>) res2.get("extras")).size(), "对象条目照常返回");
+        assertTrue(join(res2.get("warnings")).contains("第 2 条不是对象"), "实际告警：" + res2.get("warnings"));
+    }
+
+    // ── 8. 纯函数 ───────────────────────────────────────────────────
 
     @Test
     @DisplayName("版本比较按数字比：1.2.10 > 1.2.9（不是字符串序）")
@@ -552,6 +756,25 @@ class ReleaseServiceTest {
             if (expected[i] != actual[i]) {
                 throw new AssertionError("第 " + i + " 个字节不一致（备份内容被改动了）");
             }
+        }
+    }
+
+    // ── T243：附加下载用的夹具 ───────────────────────────────────────
+
+    /** 把下载页清单写进临时目录（不碰 E:\ds\downloads 那份真文件）。 */
+    private void seedWebManifest(String json) throws IOException {
+        Files.writeString(dist.resolve("latest.json"), json, StandardCharsets.UTF_8);
+    }
+
+    private JsonNode readWebManifest() throws IOException {
+        return mapper.readTree(Files.readString(dist.resolve("latest.json"), StandardCharsets.UTF_8));
+    }
+
+    private JsonNode json(String raw) {
+        try {
+            return mapper.readTree(raw);
+        } catch (IOException e) {
+            throw new IllegalStateException("测试里的 JSON 写错了：" + raw, e);
         }
     }
 
