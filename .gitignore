@@ -25,3 +25,7 @@ __pycache__/
 secrets/
 _t/
 afterEnd/.t112/
+
+# 历史任务留下的本地备份目录（2026-12-03 清出仓库）
+.bak-t*/
+.bak-*/
