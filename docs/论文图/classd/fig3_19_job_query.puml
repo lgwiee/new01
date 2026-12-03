@@ -1,0 +1,90 @@
+@startuml
+skinparam dpi 150
+skinparam shadowing false
+skinparam classAttributeIconSize 0
+skinparam class {
+  BackgroundColor #F7F9FC
+  BorderColor #9AA7B8
+  ArrowColor #55677A
+  HeaderBackgroundColor #E2E8F0
+  FontName Microsoft YaHei
+  FontSize 11
+}
+skinparam packageStyle rectangle
+skinparam nodesep 26
+skinparam ranksep 48
+hide empty members
+
+package "控制器层 controller" {
+  class JobController {
+    - jobService : JobService
+    - jobIngestService : JobIngestService
+    - jobSubmitService : JobSubmitService
+    - offlineReportService : JobOfflineReportService
+    + searchJobs(request) : Result<JobListPageVO>
+    + filterOptions() : Result<FilterOptionsResponse>
+    + ingest(request) : Result<IngestResponse>
+    + backfillCredibility(false) : Result<Map<String, Object>>
+    + adminList(request) : Result<IPage<Job>>
+  }
+  class CrawlBudgetController {
+    - crawlBudgetService : CrawlBudgetService
+    + finish(request) : Result<SettleResponse>
+    + sweep("olderThanMinutes"…) : Result<Integer>
+  }
+}
+
+package "实体层 entity" {
+  class Job {
+    - id : Long
+    - source : String
+    - sourceUrl : String
+    - sourceJobId : String
+  }
+  class JobSkill {
+    - id : Long
+    - jobId : Long
+    - skillId : Long
+    - weight : Integer
+  }
+  class SkillTag {
+    - id : Long
+    - tagName : String
+    - category : String
+  }
+}
+
+package "数据访问层 mapper" {
+  interface JobMapper {
+  }
+  interface JobSkillMapper {
+  }
+  interface SkillTagMapper {
+  }
+}
+
+package "服务接口层 service" {
+  interface JobService {
+  }
+}
+
+package "服务实现层 service/impl" {
+  class JobServiceImpl {
+    - jobMapper : JobMapper
+    - jobSkillMapper : JobSkillMapper
+    - skillTagMapper : SkillTagMapper
+    - spiderLogMapper : SpiderLogMapper
+    + searchJobs(request) : JobListPageVO
+    + getJobDetail(jobId…) : JobDetailResponse
+    + filterOptions() : FilterOptionsResponse
+    + adminList(request) : IPage<Job>
+    + deleteJob(jobId) : void
+  }
+}
+
+JobService <|.. JobServiceImpl
+JobController --> JobService : jobService
+JobServiceImpl --> JobMapper : jobMapper
+JobServiceImpl --> JobSkillMapper : jobSkillMapper
+JobServiceImpl --> SkillTagMapper : skillTagMapper
+@enduml

@@ -1,0 +1,114 @@
+@startuml
+skinparam dpi 150
+skinparam shadowing false
+skinparam classAttributeIconSize 0
+skinparam class {
+  BackgroundColor #F7F9FC
+  BorderColor #9AA7B8
+  ArrowColor #55677A
+  HeaderBackgroundColor #E2E8F0
+  FontName Microsoft YaHei
+  FontSize 11
+}
+skinparam packageStyle rectangle
+skinparam nodesep 26
+skinparam ranksep 48
+hide empty members
+
+package "控制器层 controller" {
+  class AdminController {
+    - crawlTaskService : CrawlTaskService
+    - jobFeignClient : JobFeignClient
+    - resumeFeignClient : ResumeFeignClient
+    - userFeignClient : UserFeignClient
+    + dashboard() : Result<Map<String, Object>>
+    + dataQuality() : Result<Map<String, Object>>
+    + stopSpider(id) : Result<Void>
+    + tasks() : Result<List<CrawlTask>>
+    + users(false) : Result<Map<String, Object>>
+  }
+  class AdminAuditLogController {
+    - DATE_TIME : DateTimeFormatter
+    - auditMapper : AdminAuditMapper
+  }
+  class ReleaseController {
+    - releaseService : ReleaseService
+    + overview() : Result<Map<String, Object>>
+  }
+  class ApplicationFunnelController {
+    - applicationFunnelService : ApplicationFunnelService
+    + applicationFunnel() : Result<ApplicationFunnelResponse>
+    + applicationWeeklyDigest() : Result<WeeklyDigestResponse>
+  }
+}
+
+package "实体层 entity" {
+  class AdminAuditLog {
+    - id : Long
+    - operatorId : Long
+    - operatorName : String
+    - action : String
+  }
+  class CrawlTask {
+    - STATUS_RUNNING : int
+    - STATUS_SUCCESS : int
+    - STATUS_FAILED : int
+    - STATUS_STOPPED : int
+    + getStatusText() : String
+  }
+  class TitleFlagLog {
+    - id : Long
+    - taskId : Long
+    - ruleId : Long
+    - pattern : String
+  }
+}
+
+package "数据访问层 mapper" {
+  interface AdminAuditMapper {
+  }
+  interface CrawlTaskMapper {
+  }
+}
+
+package "服务接口层 service" {
+  class ReleaseService {
+    - KIND_APP : String
+    - KIND_RUNTIME : String
+    - PRODUCT : String
+    - MANIFEST_NAME : String
+    + overview() : Map<String, Object>
+    + upload(file…) : Map<String, Object>
+    + rebuildManifest(notes…) : Map<String, Object>
+    + extras() : List<Map<String, Object>>
+    + saveExtras(body…) : Map<String, Object>
+  }
+  class ApplicationFunnelService {
+    - applicationStatMapper : ApplicationStatMapper
+    - DEFAULT_TREND_DAYS : int
+    - MIN_TREND_DAYS : int
+    - MAX_TREND_DAYS : int
+    + funnel() : ApplicationFunnelResponse
+    + trend(days…) : FunnelTrendResponse
+    + weeklyDigest() : WeeklyDigestResponse
+  }
+}
+
+package "服务实现层 service/impl" {
+  class CrawlTaskServiceImpl {
+    - crawlTaskMapper : CrawlTaskMapper
+    - collectorClient : CollectorClient
+    - jobFeignClient : JobFeignClient
+    - objectMapper : ObjectMapper
+    + start(request…) : CrawlTask
+    + stop(taskId) : void
+    + listTasks() : List<CrawlTask>
+    + shutdown() : void
+  }
+}
+
+AdminAuditLogController --> AdminAuditMapper : auditMapper
+ReleaseController --> ReleaseService : releaseService
+ApplicationFunnelController --> ApplicationFunnelService : applicationFunnelService
+CrawlTaskServiceImpl --> CrawlTaskMapper : crawlTaskMapper
+@enduml
