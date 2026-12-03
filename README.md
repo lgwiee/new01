@@ -73,8 +73,9 @@ final-project-training/
 │   ├── 01-系统架构与设计.md
 │   ├── 02-本地部署与运维.md
 │   └── 03-接口清单.md         # 160 个接口，自动生成
-├── smart_resume.sql          # 2026-09-14 核心结构和种子数据
-└── index.html
+├── smart_resume.sql          # 2026-09-14 核心结构和种子数据（T222 修过，部署用）
+├── tools/mcp_server/         # MCP Server（含 dist/ 安装包：zip + wheel）
+└── .env.example              # 环境变量样例（真实值不入库）
 ```
 
 ## 4. 快速启动（Windows）
