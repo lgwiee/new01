@@ -12,7 +12,7 @@ import java.time.LocalDateTime;
  * 面试题库的一行（T67 §B，表 {@code interview_question}）。
  *
  * <p>这张表是**只读资料**：业务代码里没有任何写入口，数据只由
- * {@code afterEnd/e2_interview_question.sql} 这个随仓库走的种子脚本灌入。
+ * {@code afterEnd/sql/e2_interview_question.sql} 这个随仓库走的种子脚本灌入。
  * 这样做的理由见该脚本头部 —— 题目手写、可 review、可版本控制、零 AI 额度。
  *
  * <p>{@link #direction} 与 {@link #difficulty} 在库里是英文码，

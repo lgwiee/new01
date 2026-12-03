@@ -35,7 +35,7 @@ import java.util.Map;
  * 保持一致：一律要求登录（未登录 401）。代价只是演示前先登个录，很小。
  *
  * <p><b>全部只读</b>：没有 POST/PUT/DELETE。题库是随仓库走的静态种子
- * （{@code afterEnd/e2_interview_question.sql}），改题就改那个文件并重跑，
+ * （{@code afterEnd/sql/e2_interview_question.sql}），改题就改那个文件并重跑，
  * 于是"题库的每次变化"都留在 git 历史里。
  *
  * <p><b>不调任何 AI 接口</b>：答案与解析都是种子里手写的，接口只做查询，

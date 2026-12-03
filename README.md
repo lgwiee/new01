@@ -65,7 +65,9 @@ final-project-training/
 │   ├── common/               # 统一 Result / 异常 / 鉴权 / JWT / 状态码映射
 │   ├── gateway/  user-service/  resume-service/
 │   ├── job-service/  match-service/  admin-service/
-│   └── sql/                  # 迁移与回滚脚本（t1xx_*.sql）
+│   ├── sql/                  # 迁移 + 配套回滚（tNNN_*.sql / *_rollback.sql）
+│   ├── scripts/              # 演示种子与修复脚本（t16/t32/t33、skill_relation 等）
+│   └── data/                 # 数据快照（tech-tags-allowlist.json）
 ├── frontEnd/                 # Vue3 + Vite（24 个页面 / 17 个组件）
 │   ├── src/views/{seeker,admin,login}/ ...
 │   └── dist/                 # 构建产物（nginx 挂载的就是它）

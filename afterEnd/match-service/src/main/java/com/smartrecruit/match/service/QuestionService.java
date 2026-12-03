@@ -7,7 +7,7 @@ import com.smartrecruit.match.dto.QuestionPageView;
  * 面试题库的只读访问（T67 §B）。
  *
  * <p>刻意只有两个方法，都是读：题库是随仓库走的静态种子，业务侧没有写入口 ——
- * 想改题目就去改 {@code afterEnd/e2_interview_question.sql} 并重跑，
+ * 想改题目就去改 {@code afterEnd/sql/e2_interview_question.sql} 并重跑，
  * 这样"题库内容的每一次变化"都留在版本历史里，可 review、可追溯。
  */
 public interface QuestionService {

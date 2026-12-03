@@ -8,7 +8,7 @@
  * 这样做不只是为了界面好看 —— 列表接口不返回答案，是后端层面的设计，
  * 前端想"偷偷把答案一起显示出来"也做不到。
  *
- * 题库内容来自仓库里的静态种子（afterEnd/e2_interview_question.sql，47 题，手写），
+ * 题库内容来自仓库里的静态种子（afterEnd/sql/e2_interview_question.sql，47 题，手写），
  * 全程不调用任何 AI 接口，不消耗任何额度。
  */
 import { ref, reactive, computed, watch, onMounted, onUnmounted } from 'vue'

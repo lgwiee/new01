@@ -3,7 +3,7 @@ import request from './request'
 // ============================================================
 // 面试题库（T67 §B）
 //
-// 题库是**内置静态种子**（afterEnd/e2_interview_question.sql），后端只有只读接口，
+// 题库是**内置静态种子**（afterEnd/sql/e2_interview_question.sql），后端只有只读接口，
 // 所以这里没有任何增删改 —— 想改题目就改那个 SQL 文件并重跑。
 //
 // 接口要求登录（与其它业务端点一致），身份由 request.js 统一注入 Authorization 头。

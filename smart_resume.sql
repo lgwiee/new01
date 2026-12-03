@@ -600,7 +600,7 @@ INSERT INTO `user_oauth` VALUES (1, 5, 'gitee', '15920912', 'a36987985371013897d
 -- ----------------------------
 -- Table structure for user_ai_config
 -- T16/P2 新增：每用户自带 DeepSeek API Key + 一次性免费额度。
--- 详细字段说明见 afterEnd/user_ai_config.sql。
+-- 详细字段说明见 afterEnd/sql/archive/user_ai_config.sql。
 -- ----------------------------
 DROP TABLE IF EXISTS `user_ai_config`;
 CREATE TABLE `user_ai_config`  (
