@@ -236,6 +236,128 @@ def admin():
     save(img, "fig3_12_admin_clean.png")
 
 
+def apply_new():
+    img, d = canvas()
+    page_frame(d)
+    text(d, 64, 46, "智能招聘系统", 26, bold=True)
+    text(d, 64, 120, "新建投递", 30, bold=True)
+    # 选定简历
+    text(d, 64, 190, "本轮使用的简历", 22)
+    rect(d, 64, 226, 700, 64, r=10, fill=WHITE, outline=LINE)
+    rect(d, 84, 246, 320, 24, r=6, fill=FILL2, outline=LINE)
+    text(d, 700, 246, "版本 2", 20, fill=(120, 130, 145))
+    # 检索条件
+    labels = [("关键词", 64, 300), ("城市", 64, 380), ("薪资", 64, 460), ("经验", 64, 540), ("学历", 64, 620)]
+    for name, x, y in labels:
+        text(d, x, y, name, 22)
+        rect(d, x + 120, y - 6, 420, 50, r=8, fill=FILL, outline=LINE)
+    # 平台
+    text(d, 64, 700, "招聘平台", 22)
+    x = 190
+    for n in ("BOSS直聘", "智联招聘", "猎聘"):
+        rect(d, x, 688, 170, 48, r=24, fill=FILL2, outline=LINE)
+        text(d, x + 85, 712, n, 20, anchor="mm")
+        x += 190
+    button(d, 64, 800, 260, 62, "开始检索")
+    save(img, "fig3_8_apply_form_clean.png")
+
+
+def platform_result():
+    img, d = canvas()
+    page_frame(d)
+    text(d, 64, 46, "平台检索结果", 30, bold=True)
+    y = 130
+    for name, cand, excl in (("BOSS直聘", 2, 3), ("智联招聘", 1, 0), ("猎聘", 0, 0)):
+        rect(d, 64, y, 1420, 210, r=12, fill=WHITE, outline=LINE)
+        text(d, 96, y + 26, name, 24, bold=True)
+        text(d, 340, y + 28, "候选 %d" % cand, 20)
+        text(d, 460, y + 28, "排除 %d" % excl, 20)
+        # 排除行
+        for k in range(min(excl, 2)):
+            rect(d, 96, y + 80 + k * 46, 620, 26, r=6, fill=FILL, outline=LINE)
+            rect(d, 740, y + 80 + k * 46, 240, 26, r=6, fill=FILL, outline=LINE)
+        if excl:
+            text(d, 1180, y + 150, "入库：新增 2 · 已存在 0", 18, fill=(120, 130, 145))
+        y += 240
+    save(img, "fig3_9_platform_clean.png")
+
+
+def confirm_dialog():
+    img, d = canvas()
+    page_frame(d)
+    rect(d, 220, 130, 1160, 720, r=16, fill=WHITE, outline=LINE)
+    text(d, 800, 180, "核对投递清单", 30, bold=True, anchor="mm")
+    line(d, 260, 226, 1340, 226, color=FILL2)
+    text(d, 280, 270, "Java后端实习简历.pdf", 24, bold=True)
+    text(d, 900, 272, "版本 2", 20)
+    text(d, 1010, 272, "2 个岗位", 20)
+    rows = [("Java 后端开发实习生", "BOSS直聘"), ("后端开发实习生", "智联招聘")]
+    y = 350
+    for title, plat in rows:
+        line(d, 280, y + 86, 1340, y + 86, color=FILL2)
+        text(d, 280, y + 24, title, 22)
+        text(d, 760, y + 24, plat, 20)
+        text(d, 1180, y + 24, "需在平台提交", 20, fill=(120, 130, 145))
+        y += 110
+    text(d, 280, 640, "确认后保存这份简历和所选岗位。", 20, fill=(120, 130, 145))
+    rect(d, 900, 730, 180, 56, r=10, fill=WHITE, outline=LINE)
+    text(d, 990, 758, "返回选岗", 22, anchor="mm")
+    rect(d, 1100, 730, 220, 56, r=10, fill=FILL2, outline=LINE)
+    text(d, 1210, 758, "确认投递清单", 22, bold=True, anchor="mm")
+    save(img, "fig3_10_confirm_clean.png")
+
+
+def confirmed_list():
+    img, d = canvas()
+    page_frame(d)
+    rect(d, 80, 90, 1440, 820, r=16, fill=WHITE, outline=LINE)
+    text(d, 116, 130, "本批投递清单", 28, bold=True)
+    text(d, 116, 172, "Java后端实习简历.pdf", 20)
+    text(d, 520, 172, "版本 2", 20)
+    text(d, 720, 172, "2 个岗位", 20)
+    rect(d, 1260, 130, 200, 48, r=10, fill=WHITE, outline=LINE)
+    text(d, 1360, 154, "开始新一轮", 20, anchor="mm")
+    rows = [("Java 后端开发实习生", "BOSS直聘", "示例信息科技"), ("后端开发实习生", "智联招聘", "示例软件服务")]
+    y = 240
+    for title, plat, comp in rows:
+        line(d, 116, y + 130, 1484, y + 130, color=FILL2)
+        text(d, 116, y + 16, title, 22, bold=True)
+        text(d, 116, y + 60, plat + " · " + comp, 18, fill=(120, 130, 145))
+        rect(d, 1140, y + 30, 150, 44, r=22, fill=FILL, outline=LINE)
+        text(d, 1215, y + 52, "需在平台提交", 18, anchor="mm")
+        text(d, 1400, y + 52, "打开原岗位", 18, anchor="ra")
+        y += 160
+    save(img, "fig3_11_confirmed_clean.png")
+
+
+def audit():
+    img, d = canvas()
+    page_frame(d)
+    rect(d, 40, 40, 300, 920, r=12, fill=(248, 249, 251), outline=LINE)
+    text(d, 70, 70, "智能招聘系统", 24, bold=True)
+    for i, m in enumerate(["数据大盘", "岗位管理", "标注核实", "求职者管理", "采集控制", "审计日志"]):
+        text(d, 80, 160 + i * 70, m, 22)
+    text(d, 380, 70, "审计日志", 30, bold=True)
+    # 筛选条
+    for i, w in ((0, 180), (1, 160), (2, 200)):
+        rect(d, 380 + i * 220, 130, w, 48, r=8, fill=FILL, outline=LINE)
+    rect(d, 1080, 130, 150, 48, r=8, fill=FILL2, outline=LINE)
+    text(d, 1155, 154, "查询", 20, anchor="mm")
+    # 表头
+    y = 220
+    rect(d, 380, y, 1140, 52, r=6, fill=FILL2, outline=LINE)
+    cols = ["时间", "操作人", "动作", "对象", "结果"]
+    xs = [400, 640, 860, 1120, 1340]
+    for c, x in zip(cols, xs):
+        text(d, x, y + 16, c, 20, bold=True)
+    for k in range(6):
+        yy = y + 60 + k * 62
+        line(d, 380, yy + 52, 1520, yy + 52, color=FILL2)
+        for x in xs:
+            rect(d, x, yy + 14, 130, 22, r=6, fill=FILL, outline=LINE)
+    save(img, "fig3_13_audit_clean.png")
+
+
 if __name__ == "__main__":
     login()
     register()
@@ -243,4 +365,9 @@ if __name__ == "__main__":
     match()
     resume()
     admin()
+    apply_new()
+    platform_result()
+    confirm_dialog()
+    confirmed_list()
+    audit()
     print("done ->", OUT)
