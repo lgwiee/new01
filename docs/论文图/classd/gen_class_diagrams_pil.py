@@ -25,6 +25,8 @@ def font(px, bold=False):
 
 
 MODULES = {
+    "user-service": os.path.join(ROOT, "user-service", "src", "main", "java"),
+    "resume-service": os.path.join(ROOT, "resume-service", "src", "main", "java"),
     "job-service": os.path.join(ROOT, "job-service", "src", "main", "java"),
     "match-service": os.path.join(ROOT, "match-service", "src", "main", "java"),
     "admin-service": os.path.join(ROOT, "admin-service", "src", "main", "java"),
@@ -33,7 +35,46 @@ MODULES = {
 }
 
 DIAGRAMS = {
-    "fig3_18_job_domain": {
+    "fig3_14_user": {
+        "title": "用户注册与登录业务类图",
+        "columns": {
+            "控制器层": [("user-service", "UserController")],
+            "服务接口与实现": [("user-service", "UserService"), ("user-service", "UserServiceImpl")],
+            "数据访问层": [("user-service", "UserMapper")],
+            "实体与公共组件": [("user-service", "User"), ("common", "JwtUtils"),
+                        ("common", "LoginRequiredAuthFilter"), ("common", "PasswordUtils")],
+        },
+    },
+    "fig3_15_resume": {
+        "title": "简历上传与解析业务类图",
+        "columns": {
+            "控制器层": [("resume-service", "ResumeController")],
+            "服务接口与实现": [("resume-service", "ResumeService"), ("resume-service", "ResumeServiceImpl")],
+            "异步解析服务": [("resume-service", "ResumeParseService"), ("resume-service", "ResumeParseServiceImpl")],
+            "数据访问与实体": [("resume-service", "ResumeMapper"), ("resume-service", "Resume")],
+        },
+    },
+    "fig3_16_match": {
+        "title": "智能匹配业务类图",
+        "columns": {
+            "控制器层": [("match-service", "MatchController")],
+            "服务接口与实现": [("match-service", "MatchService"), ("match-service", "MatchServiceImpl")],
+            "打分与缓存": [("match-service", "MatchScoringEngine"), ("match-service", "SkillRelationGraph"),
+                      ("match-service", "ScoringDataLoader"), ("match-service", "RecommendCacheService")],
+            "数据访问与实体": [("match-service", "MatchRecordMapper"), ("match-service", "MatchRecord")],
+        },
+    },
+    "fig3_17_ingest": {
+        "title": "多平台检索与自动入库业务类图",
+        "columns": {
+            "控制器层": [("match-service", "ApplyBatchController")],
+            "检索与匹配": [("match-service", "ApplyBatchService"), ("match-service", "ApplyKeywordMatcher")],
+            "采集端客户端": [("match-service", "SearchJobIngestClient")],
+            "入库与数据访问": [("job-service", "JobIngestService"), ("job-service", "JobIngestServiceImpl"),
+                        ("match-service", "ApplyQueueMapper")],
+        },
+    },
+    "fig3_18_job": {
         "title": "岗位数据业务类图",
         "columns": {
             "控制器层": [("job-service", "JobController"), ("job-service", "SearchJobIngestController"),
@@ -46,7 +87,7 @@ DIAGRAMS = {
                     ("job-service", "SkillTag"), ("job-service", "SpiderLog")],
         },
     },
-    "fig3_19_apply_domain": {
+    "fig3_19_apply": {
         "title": "AI 投递与回执业务类图",
         "columns": {
             "控制器层": [("match-service", "ApplyBatchController"), ("match-service", "ApplyQueueController"),
@@ -59,7 +100,7 @@ DIAGRAMS = {
                     ("match-service", "MatchRecord")],
         },
     },
-    "fig3_20_admin_domain": {
+    "fig3_20_admin": {
         "title": "管理后台与审计业务类图",
         "columns": {
             "控制器层": [("admin-service", "AdminController"), ("admin-service", "AdminAuditLogController"),
@@ -150,6 +191,21 @@ def arrow(d, x1, y1, x2, y2):
                 (y2 - 10 * math.sin(ang - sgn * 0.45)) * SS], fill=ARROW, width=2 * SS)
 
 
+def elbow(d, x1, y1, x2, y2, mid=None):
+    """右出 → 竖直 → 右进 的正交折线 + 箭头。"""
+    if x2 <= x1 + 8:
+        return
+    mx = mid if mid is not None else (x1 + x2) / 2
+    d.line([x1 * SS, y1 * SS, mx * SS, y1 * SS], fill=ARROW, width=2 * SS)
+    d.line([mx * SS, y1 * SS, mx * SS, y2 * SS], fill=ARROW, width=2 * SS)
+    d.line([mx * SS, y2 * SS, x2 * SS, y2 * SS], fill=ARROW, width=2 * SS)
+    ang = math.atan2(0, 1)
+    for sgn in (1, -1):
+        d.line([x2 * SS, y2 * SS,
+                (x2 - 10 * math.cos(ang - sgn * 0.45)) * SS,
+                (y2 - 10 * math.sin(ang - sgn * 0.45)) * SS], fill=ARROW, width=2 * SS)
+
+
 def render(key, spec):
     data, cols = {}, []
     for cname, items in spec["columns"].items():
@@ -166,24 +222,27 @@ def render(key, spec):
 
     col_w, pad, gx, gy = 378, 18, 8, 10
     title_h, head_h = 56, 38
+    def box_h(nf, nm):
+        return 42 + 22 * (nf + nm) + 12
+
     heights = []
     for _, names in cols:
         h = 0
         for n in names:
             _, _, f, m, _ = data[n]
-            h += 44 + 21 * (len(f) + len(m)) + 10 + gy
+            h += box_h(len(f), len(m)) + gy
         heights.append(h)
     body_h = max(heights)
-    H = title_h + head_h + body_h + 26
+    H = title_h + 2 + head_h + 12 + body_h + 40
     img = Image.new("RGB", (W * SS, H * SS), "white")
     d = ImageDraw.Draw(img)
-    d.rounded_rectangle([12 * SS, 10 * SS, (W - 12) * SS, (H - 10) * SS], radius=10 * SS, outline=LINE, width=2 * SS)
+    d.rounded_rectangle([12 * SS, 10 * SS, (W - 12) * SS, (H - 12) * SS], radius=10 * SS, outline=LINE, width=2 * SS)
     d.text((30 * SS, 20 * SS), spec["title"], font=font(24, True), fill=INK)
 
     xs, x = [], pad
     for cname, names in cols:
         xs.append(x)
-        d.rounded_rectangle([x * SS, (title_h + 2) * SS, (x + col_w) * SS, (H - 20) * SS],
+        d.rounded_rectangle([x * SS, (title_h + 2) * SS, (x + col_w) * SS, (H - 12) * SS],
                             radius=8 * SS, outline=LINE, width=1 * SS, fill=(252, 253, 255))
         d.rectangle([x * SS, (title_h + 2) * SS, (x + col_w) * SS, (title_h + 2 + head_h) * SS], fill=HEAD, outline=LINE)
         d.text(((x + col_w / 2) * SS, (title_h + 2 + head_h / 2) * SS), cname, font=font(18, True), fill=INK, anchor="mm")
@@ -194,7 +253,7 @@ def render(key, spec):
         y = title_h + 2 + head_h + 12
         for n in names:
             kind, name, f, m, parents = data[n]
-            bh = 44 + 21 * (len(f) + len(m)) + 10
+            bh = box_h(len(f), len(m))
             bx = xs[ci]
             d.rounded_rectangle([(bx + 8) * SS, y * SS, (bx + col_w - 8) * SS, (y + bh) * SS],
                                 radius=7 * SS, fill=FILL, outline=LINE, width=2 * SS)
